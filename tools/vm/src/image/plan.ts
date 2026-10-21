@@ -1,4 +1,4 @@
-import {BASE_IMAGE} from '../config'
+import {LEGACY_BASE} from '../naming'
 import {IMAGE_STEPS, type ImageStep, type Marker, type Markers, type StepInputs} from './steps'
 
 export const APPROVE_MAX_AGE_DAYS = 28
@@ -12,7 +12,7 @@ export function approvalWarning(marker: Marker | undefined, now: Date): string |
   const age = marker === undefined ? undefined : markerAgeDays(marker.at, now)
   if (age !== undefined && isCurrentAge(age)) return undefined
   const state = age === undefined ? 'missing' : Number.isFinite(age) ? `${Math.floor(age)} days old` : 'unreadable'
-  return `WARNING: the screen-capture approval in ${BASE_IMAGE} is ${state}; recordings can show a permission prompt. Run vm image approve.`
+  return `WARNING: the screen-capture approval in ${LEGACY_BASE} is ${state}; recordings can show a permission prompt. Run vm image approve.`
 }
 
 const sameInputs = (left: StepInputs, right: StepInputs) => {

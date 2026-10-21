@@ -2,7 +2,8 @@ import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'no
 import {dirname} from 'node:path'
 import {bootVm} from '../platform/mac/boot'
 import {quitChrome} from '../platform/mac/chrome'
-import {BASE_IMAGE, EXIT, IMAGE_STATE_FILE} from '../config'
+import {EXIT, IMAGE_STATE_FILE} from '../config'
+import {LEGACY_BASE} from '../naming'
 import {VmError} from '../errors'
 import {run, type RunResult} from '../proc'
 import {tartExec} from '../platform/mac/tart-exec'
@@ -48,7 +49,7 @@ function stopVm(vm: string): void {
 
 // Every exit path stops the image, including Ctrl-C while a step waits for Enter. A running
 // pr-qa-base cannot be cloned safely, so a leaked boot breaks every later vm up.
-export async function withBaseImage<Result>(options: {window: boolean}, step: (vm: string) => Result | Promise<Result>, vm: string = BASE_IMAGE): Promise<Result> {
+export async function withBaseImage<Result>(options: {window: boolean}, step: (vm: string) => Result | Promise<Result>, vm: string = LEGACY_BASE): Promise<Result> {
   const state = baseImageState(run(['tart', 'get', vm, '--format', 'json']))
   if (state === 'missing')
     throw new VmError(`no ${vm}: run tart clone ghcr.io/cirruslabs/macos-tahoe-base:latest ${vm}, then tart set ${vm} --display 1680x1050pt`, EXIT.noInput)

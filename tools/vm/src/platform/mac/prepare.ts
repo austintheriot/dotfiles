@@ -1,6 +1,7 @@
 import {mkdirSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
-import {BASE_IMAGE, PULL_DIR, VIDEO_DIR} from '../../config'
+import {PULL_DIR, VIDEO_DIR} from '../../config'
+import {LEGACY_BASE} from '../../naming'
 import {startChrome} from './chrome'
 import {readHostImageState} from '../../image/base-image'
 import {rewriteReplaydApproval} from '../../image/grant'
@@ -18,7 +19,7 @@ import {tartExec} from './tart-exec'
 // Core Audio, so getUserMedia never resolves. The VM runs with --no-audio and BlackHole 2ch as its only input.
 function ensureLoopbackMic(vm: string): void {
   if (tartExec(vm, 'system_profiler SPAudioDataType 2>/dev/null | grep -q BlackHole').code === 0) return
-  console.error(`installing BlackHole 2ch in ${vm}; rebuild ${BASE_IMAGE} to bake it into the image`)
+  console.error(`installing BlackHole 2ch in ${vm}; rebuild ${LEGACY_BASE} to bake it into the image`)
   tartExec(vm, 'brew install --quiet --cask blackhole-2ch && sudo killall coreaudiod')
   if (tartExec(vm, 'sleep 3; system_profiler SPAudioDataType 2>/dev/null | grep -q BlackHole').code !== 0)
     warn(`${vm} has no BlackHole input, so desktop recording steps will hang at getUserMedia`)

@@ -32,7 +32,7 @@ export const CORE_FILES = [
   'video/recording-state.ts'
 ]
 
-export const LATER_TASK_FILES = ['src/naming.ts', 'src/admission.ts', 'src/teardown.ts', 'src/host-paths.ts', 'video/cli-core.ts']
+export const LATER_TASK_FILES = ['src/admission.ts', 'src/teardown.ts', 'src/host-paths.ts', 'video/cli-core.ts']
 
 const CORE_RULES: GraphRules = {
   label: 'platform code',

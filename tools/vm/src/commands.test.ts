@@ -60,27 +60,27 @@ const downShell = (leases: string[], fonts: string[]) => {
 
 describe('down', () => {
   test('deletes the VM, its lease, and its fonts, and leaves other VMs alone', () => {
-    const tart = createFakeTart({'pr-qa-1': 'running', 'pr-qa-2': 'running'})
-    const world = downShell(['pr-qa-1', 'pr-qa-2'], ['pr-qa-1', 'pr-qa-2'])
+    const tart = createFakeTart({'pr-qa-1-mac': 'running', 'pr-qa-2-mac': 'running'})
+    const world = downShell(['pr-qa-1-mac', 'pr-qa-2-mac'], ['pr-qa-1-mac', 'pr-qa-2-mac'])
     down(createMacHypervisor(tart.runner), 1, world.shell)
-    expect([...tart.table.keys()]).toEqual(['pr-qa-2'])
-    expect([...world.heldLeases]).toEqual(['pr-qa-2'])
-    expect([...world.heldFonts]).toEqual(['pr-qa-2'])
+    expect([...tart.table.keys()]).toEqual(['pr-qa-2-mac'])
+    expect([...world.heldLeases]).toEqual(['pr-qa-2-mac'])
+    expect([...world.heldFonts]).toEqual(['pr-qa-2-mac'])
   })
 
   test('throws and keeps the lease and fonts when tart cannot delete the VM', () => {
-    const tart = createFakeTart({'pr-qa-1': 'running'})
+    const tart = createFakeTart({'pr-qa-1-mac': 'running'})
     tart.failures.delete = 'fails'
-    const world = downShell(['pr-qa-1'], ['pr-qa-1'])
-    expect(() => down(createMacHypervisor(tart.runner), 1, world.shell)).toThrow('tart delete pr-qa-1 failed: failed to delete "pr-qa-1": resource busy')
-    expect([...tart.table.keys()]).toEqual(['pr-qa-1'])
-    expect([...world.heldLeases]).toEqual(['pr-qa-1'])
-    expect([...world.heldFonts]).toEqual(['pr-qa-1'])
+    const world = downShell(['pr-qa-1-mac'], ['pr-qa-1-mac'])
+    expect(() => down(createMacHypervisor(tart.runner), 1, world.shell)).toThrow('tart delete pr-qa-1-mac failed: failed to delete "pr-qa-1-mac": resource busy')
+    expect([...tart.table.keys()]).toEqual(['pr-qa-1-mac'])
+    expect([...world.heldLeases]).toEqual(['pr-qa-1-mac'])
+    expect([...world.heldFonts]).toEqual(['pr-qa-1-mac'])
   })
 
   test('removes the lease and fonts of a VM that no longer exists', () => {
     const tart = createFakeTart({})
-    const world = downShell(['pr-qa-1'], ['pr-qa-1'])
+    const world = downShell(['pr-qa-1-mac'], ['pr-qa-1-mac'])
     down(createMacHypervisor(tart.runner), 1, world.shell)
     expect([...world.heldLeases]).toEqual([])
     expect([...world.heldFonts]).toEqual([])

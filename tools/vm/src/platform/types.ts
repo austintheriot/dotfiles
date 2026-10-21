@@ -2,7 +2,8 @@ import type {MarkKind} from '../args'
 import type {CdpCookie} from '../image/session'
 import type {ImageStep} from '../image/steps'
 import type {Profile} from '../profile-core'
-import type {Capacity, GuestCommand, GuestRun, GuestSetup, HypervisorVm, OsAction, PlatformFacts, PlatformName, StopOutcome} from '../vm-types'
+import type {PlatformName} from '../naming'
+import type {Capacity, GuestCommand, GuestRun, GuestSetup, HypervisorVm, OsAction, PlatformFacts, StopOutcome} from '../vm-types'
 
 export type StepPolicy = {step: string}
 export type ImageRequest = {checkout: string | undefined; profile: Profile}

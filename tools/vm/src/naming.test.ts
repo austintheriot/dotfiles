@@ -1,0 +1,51 @@
+import {describe, expect, test} from 'bun:test'
+import {VmError} from './errors'
+import {baseName, LEGACY_BASE, parseVmName, vmName, type PlatformName} from './naming'
+
+const PLATFORMS: PlatformName[] = ['mac', 'win']
+
+describe('vmName and parseVmName', () => {
+  for (const pr of [1, 42, 990001]) {
+    for (const platform of PLATFORMS) {
+      test(`round trips pr ${pr} on ${platform}`, () => {
+        const id = {pr, platform}
+        expect(vmName(id)).toBe(`pr-qa-${pr}-${platform}`)
+        expect(parseVmName(vmName(id))).toEqual({kind: 'current', id})
+      })
+    }
+  }
+
+  test('reads the legacy name as mac', () => {
+    expect(parseVmName('pr-qa-12')).toEqual({kind: 'legacy', id: {pr: 12, platform: 'mac'}})
+  })
+
+  for (const name of ['pr-qa-base', 'pr-qa-base-mac', 'pr-qa-base-win-1', 'pr-qa-12-linux', 'pr-qa-012-mac', 'pr-qa--mac', 'pr-qa-12-mac.pvm', 'xpr-qa-12-mac']) {
+    test(`${name} is not a QA VM`, () => {
+      expect(parseVmName(name)).toBeUndefined()
+    })
+  }
+})
+
+describe('baseName', () => {
+  test('names the mac base without a slot', () => {
+    expect(baseName('mac')).toBe('pr-qa-base-mac')
+  })
+
+  test('names a win base slot', () => {
+    expect(baseName('win', 2)).toBe('pr-qa-base-win-2')
+  })
+
+  test('refuses a win base without a slot', () => {
+    try {
+      baseName('win')
+      throw new Error('baseName did not throw')
+    } catch (error) {
+      expect(error).toBeInstanceOf(VmError)
+      expect((error as VmError).exitCode).toBe(64)
+    }
+  })
+
+  test('keeps the live legacy base name', () => {
+    expect(LEGACY_BASE).toBe('pr-qa-base')
+  })
+})

@@ -1,7 +1,8 @@
 import {copyFileSync, existsSync, mkdirSync, readdirSync, rmSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import type {Command} from './args'
-import {BASE_IMAGE, EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir, vmName} from './config'
+import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
+import {LEGACY_BASE, vmName} from './naming'
 import {loadSession} from './image/session-store'
 import {baseState, confirmStopped, describeVms, formatVmList, planRestart, qaVms} from './lease'
 import {prepareLease, processTable, readLeases, readOwnership, releaseLease, takeLease} from './leases'
@@ -56,10 +57,10 @@ export function destroyAfterFailedBoot(hypervisor: IHypervisor, vm: string, repo
 }
 
 function up(platform: IPlatform, pr: number, worktree: string, window: boolean, env: Env, profile: Profile): void {
-  const vm = vmName(pr)
+  const vm = vmName({pr, platform: 'mac'})
   const {hypervisor} = platform
   if (!existsSync(worktree)) throw new VmError(`no worktree at ${worktree}`, EXIT.usage)
-  if (baseState(hypervisor.listVms(), BASE_IMAGE) === 'running') throw new VmError(`${BASE_IMAGE} is running (a vm image step is using it); retry when it stops`, EXIT.inUse)
+  if (baseState(hypervisor.listVms(), LEGACY_BASE) === 'running') throw new VmError(`${LEGACY_BASE} is running (a vm image step is using it); retry when it stops`, EXIT.inUse)
   try {
     prepareLease(vm, readOwnership(env, hypervisor), hypervisor)
   } catch (error) {
@@ -67,7 +68,7 @@ function up(platform: IPlatform, pr: number, worktree: string, window: boolean, 
     throw new VmError(`could not check who owns ${vm}, so it was not replaced: ${errorText(error)}`, EXIT.unavailable, {cause: error})
   }
   replaceOldClone(hypervisor, vm, releaseLease)
-  hypervisor.clone(BASE_IMAGE, vm)
+  hypervisor.clone(LEGACY_BASE, vm)
   try {
     hypervisor.start(vm, {window, network: 'isolated'})
   } catch (error) {
@@ -90,7 +91,7 @@ function readOwnershipOrRefuse(vm: string, env: Env, hypervisor: IHypervisor): R
 }
 
 function restart(platform: IPlatform, pr: number, window: boolean, env: Env, profile: Profile): void {
-  const vm = vmName(pr)
+  const vm = vmName({pr, platform: 'mac'})
   const {hypervisor} = platform
   const {vms, leases, table, owner} = readOwnershipOrRefuse(vm, env, hypervisor)
   const plan = planRestart(vm, vms, leases, table, owner)
@@ -111,7 +112,7 @@ type DownShell = {releaseLease: (vm: string) => void; removeFonts: (vm: string) 
 const DOWN_SHELL: DownShell = {releaseLease, removeFonts}
 
 export function down(hypervisor: IHypervisor, pr: number, shell: DownShell = DOWN_SHELL): void {
-  const vm = vmName(pr)
+  const vm = vmName({pr, platform: 'mac'})
   if (!hypervisor.listVms().some(entry => entry.name === vm)) {
     shell.releaseLease(vm)
     shell.removeFonts(vm)
@@ -126,7 +127,7 @@ export function down(hypervisor: IHypervisor, pr: number, shell: DownShell = DOW
 }
 
 function pull(platform: IPlatform, pr: number, path: string, to: string | undefined): void {
-  const vm = vmName(pr)
+  const vm = vmName({pr, platform: 'mac'})
   mkdirSync(to ?? PULL_DIR, {recursive: true})
   const target = to === undefined ? join(PULL_DIR, `${vm}-${basename(path)}`) : join(to, basename(path))
   platform.guest.pull(vm, path, target)
@@ -159,7 +160,7 @@ function list(hypervisor: IHypervisor): void {
 }
 
 async function exec(platform: IPlatform, pr: number, commandLine: string): Promise<number> {
-  const vm = vmName(pr)
+  const vm = vmName({pr, platform: 'mac'})
   const result = await platform.guest.exec(vm, {commandLine, cwd: 'checkout', stdinPiped: hostStdinCarriesData()})
   if (shouldDiagnoseNetwork(result)) {
     const diagnosis = platform.guest.explainExecFailure(vm)
@@ -180,21 +181,21 @@ export async function execute(command: Exclude<Command, {kind: 'doctor'}>, env: 
       pull(platform, command.pr, command.path, command.to)
       return 0
     case 'record-start':
-      return platform.recorder.start(vmName(command.pr), command.step, command.caption)
+      return platform.recorder.start(vmName({pr: command.pr, platform: 'mac'}), command.step, command.caption)
     case 'record-stop': {
-      const vm = vmName(command.pr)
+      const vm = vmName({pr: command.pr, platform: 'mac'})
       return renderStep(platform, vm, platform.recorder.stop(vm))
     }
     case 'record-rerender': {
-      const vm = vmName(command.pr)
+      const vm = vmName({pr: command.pr, platform: 'mac'})
       return renderStep(platform, vm, join(videoDir(vm), `step-${command.step}`))
     }
     case 'record-mark':
-      return platform.recorder.mark(vmName(command.pr), command.mark, command.text)
+      return platform.recorder.mark(vmName({pr: command.pr, platform: 'mac'}), command.mark, command.text)
     case 'record-pause':
-      return platform.recorder.pause(vmName(command.pr), command.reason)
+      return platform.recorder.pause(vmName({pr: command.pr, platform: 'mac'}), command.reason)
     case 'record-resume':
-      return platform.recorder.resume(vmName(command.pr))
+      return platform.recorder.resume(vmName({pr: command.pr, platform: 'mac'}))
     case 'restart':
       restart(platform, command.pr, command.window, env, readProfile())
       return 0
@@ -202,7 +203,7 @@ export async function execute(command: Exclude<Command, {kind: 'doctor'}>, env: 
       down(platform.hypervisor, command.pr)
       return 0
     case 'browser':
-      return platform.guest.browser(vmName(command.pr))
+      return platform.guest.browser(vmName({pr: command.pr, platform: 'mac'}))
     case 'list':
       list(platform.hypervisor)
       return 0
@@ -211,7 +212,7 @@ export async function execute(command: Exclude<Command, {kind: 'doctor'}>, env: 
       return 0
     case 'image-provision':
       await platform.image.runStep('provision', {checkout: undefined, profile: readProfile()})
-      console.log(`provisioned ${BASE_IMAGE}. Next: vm image grant`)
+      console.log(`provisioned ${LEGACY_BASE}. Next: vm image grant`)
       return 0
     case 'image-grant':
       await platform.image.runStep('grant', {checkout: undefined, profile: readProfile()})
@@ -226,14 +227,14 @@ export async function execute(command: Exclude<Command, {kind: 'doctor'}>, env: 
       const profile = readProfile()
       if (profile.warm === undefined) throw new VmError('the vm profile defines no warm step, so there is nothing to warm', EXIT.config)
       await platform.image.runStep('warm', {checkout: command.checkout, profile})
-      console.log(`warmed ${BASE_IMAGE}`)
+      console.log(`warmed ${LEGACY_BASE}`)
       return 0
     }
     case 'session-inject-electron': {
       const stored = loadSession()
       if (stored.kind === 'missing') throw new VmError('no stored Google session: run vm image signin', EXIT.noInput)
       if (stored.kind === 'invalid') throw new VmError(`stored Google session not usable: ${stored.reason}. Run vm image signin`, EXIT.noInput)
-      platform.guest.injectSession(vmName(command.pr), stored.record.cookies, {port: command.port, url: command.url})
+      platform.guest.injectSession(vmName({pr: command.pr, platform: 'mac'}), stored.record.cookies, {port: command.port, url: command.url})
       console.log(`wrote ${stored.record.cookies.length} Google cookies into the Electron app on port ${command.port}`)
       return 0
     }

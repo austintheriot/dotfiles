@@ -1,6 +1,7 @@
 import {existsSync, statSync} from 'node:fs'
 import {arch} from 'node:os'
-import {BASE_IMAGE, SESSION_FILE} from '../../config'
+import {SESSION_FILE} from '../../config'
+import {LEGACY_BASE} from '../../naming'
 import {readHostImageState} from '../../image/base-image'
 import {run, succeeds} from '../../proc'
 import type {PlatformFacts} from '../../vm-types'
@@ -31,7 +32,7 @@ export function macDoctorFacts(): PlatformFacts {
       ffmpeg: found('ffmpeg'),
       ffprobe: found('ffprobe'),
       chrome: Bun.file(CHROME).size > 0,
-      baseImage: tart !== undefined && succeeds(['tart', 'get', BASE_IMAGE]),
+      baseImage: tart !== undefined && succeeds(['tart', 'get', LEGACY_BASE]),
       onPath: found('vm'),
       image: readHostImageState(),
       sessionStored: existsSync(SESSION_FILE)

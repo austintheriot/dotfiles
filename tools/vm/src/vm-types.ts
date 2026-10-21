@@ -1,7 +1,6 @@
 import type {Point} from '../video/core'
 import type {MacHostFacts} from './doctor-core'
 
-export type PlatformName = 'mac' | 'win'
 export type VmState = 'stopped' | 'running' | 'suspended' | 'paused' | 'transitioning' | 'missing'
 export type HypervisorVm = {name: string; state: VmState}
 export type StopOutcome = {ok: true} | {ok: false; detail: string}

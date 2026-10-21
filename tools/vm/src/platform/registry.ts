@@ -1,5 +1,5 @@
 import {EXIT} from '../config'
-import type {PlatformName} from '../vm-types'
+import type {PlatformName} from '../naming'
 import type {IPlatform} from './types'
 
 export type Registry = {enabled: readonly PlatformName[]; platforms: Partial<Record<PlatformName, IPlatform>>}

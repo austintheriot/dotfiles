@@ -1,4 +1,4 @@
-import {prOf} from '../../lease'
+import {prAndPlatform} from '../../lease'
 
 export type NetworkProbe = {gateway: string | undefined; dnsResolves: boolean; hostAnswers: boolean}
 
@@ -24,7 +24,7 @@ export function parseProbe(text: string): NetworkProbe | undefined {
 }
 
 export function diagnoseNetwork(vm: string, probe: NetworkProbe): string | undefined {
-  const fix = `Run vm restart ${prOf(vm)}.`
+  const fix = `Run vm restart ${prAndPlatform(vm)}.`
   if (probe.gateway === undefined) return `${vm} has no network: no default route. ${fix}`
   if (!probe.dnsResolves) return `${vm} has no DNS: ${PROBE_HOST} does not resolve through gateway ${probe.gateway}. ${fix}`
   if (!probe.hostAnswers) return `${vm} has no network: ${PROBE_HOST}:443 does not answer through gateway ${probe.gateway}. ${fix}`

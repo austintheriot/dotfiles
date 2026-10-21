@@ -67,7 +67,7 @@ describe('prepareLease for vm up', () => {
     expect(refusalFrom(() => world.prepare(1))).toEqual({
       exitCode: EXIT.tempFail,
       message:
-        'refusing pr-qa-1-mac: pr-qa-1-mac is running and its owner, pid 300, exited. A resumed session gets a new pid and can still use it. If nothing uses it, run vm down 1, then vm up'
+        'refusing pr-qa-1-mac: pr-qa-1-mac is running and its owner, pid 300, exited. A resumed session gets a new pid and can still use it. If nothing uses it, run vm down 1 mac, then vm up'
     })
     expect([...world.tart.table]).toEqual([['pr-qa-1-mac', 'running']])
     expect(heldLeases(world)).toEqual([exitedLease(1)])
@@ -116,7 +116,7 @@ describe('prepareLease for vm up', () => {
     world.prepare(2)
     expect([...world.tart.table]).toEqual([['pr-qa-1-mac', 'running']])
     expect(heldLeases(world)).toEqual([exitedLease(1), stored(macLease(2, SELF))])
-    expect(world.sinks.warnings).toEqual(['pr-qa-1-mac is running and its owner, pid 300, exited. vm up leaves it alone. If nothing uses it, run vm down 1'])
+    expect(world.sinks.warnings).toEqual(['pr-qa-1-mac is running and its owner, pid 300, exited. vm up leaves it alone. If nothing uses it, run vm down 1 mac'])
   })
 
   test('reclaims a stopped VM of another PR whose owner exited, and releases its lease', () => {
@@ -314,7 +314,7 @@ describe('the lease files', () => {
       const store = fileLeaseStore(dir, message => void warnings.push(message))
       store.write(macLease(12, undefined))
       expect(JSON.parse(readFileSync(join(dir, 'pr-qa-12-mac.json'), 'utf8'))).toEqual({version: 2, platform: 'mac', pr: 12, audio: BOOTED_AUDIO})
-      expect(warnings).toEqual(['no owner found for pr-qa-12-mac, so vm up never reclaims it while it runs. Run vm down when done'])
+      expect(warnings).toEqual(['no owner found for pr-qa-12-mac, so vm up never reclaims it while it runs. Run vm down 12 mac when done'])
     })
   })
 })

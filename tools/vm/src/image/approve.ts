@@ -16,7 +16,7 @@ export function remainingPrompts(scripted: {replayd: boolean; localNetwork: bool
 }
 
 export function terminalRefusal(step: 'approve' | 'signin', stdinIsTerminal: boolean): VmError | undefined {
-  return stdinIsTerminal ? undefined : new VmError(`needs a terminal: run vm image ${step} yourself`, EXIT.unavailable)
+  return stdinIsTerminal ? undefined : new VmError(`needs a terminal: run vm image ${step} mac yourself`, EXIT.unavailable)
 }
 
 export const isConfirmed = (answer: string | undefined): boolean => ['y', 'yes'].includes((answer ?? '').trim().toLowerCase())
@@ -86,6 +86,6 @@ export async function approveStep(vm: string, mediaOrigins: readonly string[]): 
   const confirmed = await askConfirmation('Did you click Allow on every prompt? [y/N] ')
   tartExec(vm, 'pkill -INT -x screencapture; rm -f /tmp/approve.mov; true')
   if (!quitChrome(vm)) throw new VmError(`Chrome in ${vm} did not quit, so its answers may not be saved`, EXIT.unavailable)
-  if (!confirmed) throw new VmError('approve not confirmed; rerun vm image approve', EXIT.unavailable)
+  if (!confirmed) throw new VmError('approve not confirmed; rerun vm image approve mac', EXIT.unavailable)
   recordApproval(vm, agent, chrome)
 }

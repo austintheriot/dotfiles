@@ -45,20 +45,22 @@ const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const PR_FIRST_VERBS = ['up', 'exec', 'pull', 'push', 'restart', 'down', 'browser']
 const PR_SECOND_VERBS = ['record', 'session']
 
-export const micHostAllowed = (stdinIsTty: boolean): boolean => stdinIsTty
+const requestsHostMic = (command: Command): boolean => (command.kind === 'up' ? command.audio.mic === 'host' : command.kind === 'restart' && command.mic === 'host')
 
-export function requestsHostMic(command: Command): boolean {
-  if (command.kind === 'up') return command.audio.mic === 'host'
-  return command.kind === 'restart' && command.mic === 'host'
+export function hostMicRefusal(command: Command, stdinIsTty: boolean): string | undefined {
+  if (!requestsHostMic(command) || stdinIsTty) return undefined
+  return '--mic host connects the real microphone, so it needs a terminal on stdin. Use --mic loopback in a script.'
 }
 
+const shellQuote = (word: string): string => (/^[A-Za-z0-9._/:=@%+-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)
+
 // An old caller that leaves the platform out must fail. A default platform would act on the wrong VM.
-function preChangeForm(argv: readonly string[]): string | undefined {
+function preChangeForm(argv: readonly string[]): {prIndex: number; hint: string} | undefined {
   const verb = argv[0] ?? ''
   const prIndex = PR_FIRST_VERBS.includes(verb) ? 1 : PR_SECOND_VERBS.includes(verb) ? 2 : undefined
   if (prIndex === undefined || !/^\d+$/.test(argv[prIndex] ?? '')) return undefined
   if (isPlatformName(argv[prIndex + 1] ?? '')) return undefined
-  return ['vm', ...argv.slice(0, prIndex + 1), 'mac', ...argv.slice(prIndex + 1)].join(' ')
+  return {prIndex, hint: ['vm', ...argv.slice(0, prIndex + 1), 'mac', ...argv.slice(prIndex + 1)].map(shellQuote).join(' ')}
 }
 
 function parsePr(value: string): Pr {
@@ -349,8 +351,9 @@ export async function parseArgs(argv: string[], env: Record<string, string | und
   const output = {writeOut: (text: string) => void (stdout += text), writeErr: (text: string) => void (stderr += text)}
   const program = buildProgram(env, output, parsed => (command = parsed))
   const oldForm = preChangeForm(argv)
+  if (oldForm !== undefined && argv.some(word => word === '--help' || word === '-h')) return parseArgs([...argv.slice(0, oldForm.prIndex), '--help'], env)
   if (oldForm !== undefined) {
-    const message = `every VM command now names the platform (${PLATFORM_NAMES.join(' or ')}) after the PR number. Run: ${oldForm}\n`
+    const message = `every VM command now names the platform (${PLATFORM_NAMES.join(' or ')}) after the PR number. Run: ${oldForm.hint}\n`
     return {kind: 'exit', code: EX_USAGE, stdout, stderr: `error: ${message}`}
   }
   try {

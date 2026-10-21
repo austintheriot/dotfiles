@@ -27,7 +27,7 @@ describe('terminalRefusal', () => {
   test('refuses without a terminal, with exit 69 and the command to run', () => {
     const refusal = terminalRefusal('signin', false)
     expect(refusal?.exitCode).toBe(69)
-    expect(refusal?.message).toBe('needs a terminal: run vm image signin yourself')
+    expect(refusal?.message).toBe('needs a terminal: run vm image signin mac yourself')
   })
 
   test('allows a terminal', () => {

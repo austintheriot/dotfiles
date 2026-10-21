@@ -42,7 +42,7 @@ describe('diagnose', () => {
     expect(failed).toEqual([
       ['tart', 'brew install cirruslabs/cli/tart'],
       ['ffmpeg', 'brew install ffmpeg'],
-      ['base image', 'vm image build (see setup/README.md)']
+      ['base image', 'vm image build mac (see setup/README.md)']
     ])
   })
 
@@ -76,12 +76,12 @@ describe('diagnose', () => {
 
   test('names the fix for a missing image step marker', () => {
     const {approve, ...steps} = healthy.image.steps
-    expect(diagnose({...healthy, image: {...healthy.image, steps}}).find(check => check.name === 'image approve')).toMatchObject({ok: false, fix: 'vm image approve'})
+    expect(diagnose({...healthy, image: {...healthy.image, steps}}).find(check => check.name === 'image approve')).toMatchObject({ok: false, fix: 'vm image approve mac'})
   })
 
-  test('refuses a missing grant marker with vm image grant', () => {
+  test('refuses a missing grant marker with vm image grant mac', () => {
     const {grant, ...steps} = healthy.image.steps
-    expect(diagnose({...healthy, image: {...healthy.image, steps}}).find(check => check.name === 'image grant')).toMatchObject({ok: false, fix: 'vm image grant'})
+    expect(diagnose({...healthy, image: {...healthy.image, steps}}).find(check => check.name === 'image grant')).toMatchObject({ok: false, fix: 'vm image grant mac'})
   })
 
   test('does not check warm, because it is optional', () => {
@@ -90,11 +90,11 @@ describe('diagnose', () => {
 
   test('refuses a signed-out Google session', () => {
     const image = {...healthy.image, google: {state: 'signed-out' as const, at: '2026-10-10T10:00:00.000Z'}}
-    expect(diagnose({...healthy, image}).find(check => check.name === 'Google session')).toMatchObject({ok: false, fix: 'vm image signin'})
+    expect(diagnose({...healthy, image}).find(check => check.name === 'Google session')).toMatchObject({ok: false, fix: 'vm image signin mac'})
   })
 
   test('refuses a missing sealed session', () => {
-    expect(diagnose({...healthy, sessionStored: false}).find(check => check.name === 'Google session')).toMatchObject({ok: false, fix: 'vm image signin'})
+    expect(diagnose({...healthy, sessionStored: false}).find(check => check.name === 'Google session')).toMatchObject({ok: false, fix: 'vm image signin mac'})
   })
 
   test('refuses a Google session that was never checked', () => {
@@ -107,7 +107,7 @@ describe('diagnose', () => {
     expect(diagnose({...healthy, image: {...healthy.image, steps}}).find(check => check.name === 'image approve')).toMatchObject({
       ok: false,
       detail: expect.stringContaining('30 days'),
-      fix: 'vm image approve'
+      fix: 'vm image approve mac'
     })
   })
 

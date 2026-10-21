@@ -10,6 +10,7 @@ import {
   parseProcessTable,
   parseStoredLease,
   planReclaim,
+  prAndPlatform,
   sameVmId,
   shouldRelease,
   staleLeases,
@@ -97,7 +98,7 @@ export interface ILeaseStore {
 export const fileLeaseStore = (dir: string, report: (message: string) => void = warn): ILeaseStore => ({
   read: () => readLeases(dir),
   write: lease => {
-    if (lease.owner === undefined) report(`no owner found for ${vmName(leaseId(lease))}, so vm up never reclaims it while it runs. Run vm down when done`)
+    if (lease.owner === undefined) report(`no owner found for ${vmName(leaseId(lease))}, so vm up never reclaims it while it runs. Run vm down ${prAndPlatform(vmName(leaseId(lease)))} when done`)
     return writeLease(dir, lease)
   },
   release: checked => releaseLease(dir, checked)

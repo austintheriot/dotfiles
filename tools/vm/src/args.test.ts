@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {micHostAllowed, parseArgs, requestsHostMic, type Command} from './args'
+import {hostMicRefusal, parseArgs, type Command} from './args'
 
 const run = async (argv: string[], env: Record<string, string | undefined> = {}): Promise<Command> => {
   const parsed = await parseArgs(argv, env)
@@ -15,27 +15,29 @@ const exit = async (argv: string[]) => {
 const MAC_7 = {pr: 7, platform: 'mac'} as const
 const WIN_7 = {pr: 7, platform: 'win'} as const
 
-describe('micHostAllowed', () => {
-  test('allows the real microphone only when stdin is a terminal', () => {
-    expect(micHostAllowed(true)).toBe(true)
-    expect(micHostAllowed(false)).toBe(false)
+describe('hostMicRefusal', () => {
+  const upHost = (): Promise<Command> => run(['up', '--mic', 'host', '7', 'win', '/tmp/wt'])
+
+  test('refuses --mic host on up and restart when stdin is not a terminal', async () => {
+    expect(hostMicRefusal(await upHost(), false)).toContain('terminal')
+    expect(hostMicRefusal(await run(['restart', '--mic', 'host', '7', 'win']), false)).toContain('terminal')
+  })
+
+  test('allows --mic host from a terminal', async () => {
+    expect(hostMicRefusal(await upHost(), true)).toBeUndefined()
+  })
+
+  test('never refuses another device or another command', async () => {
+    expect(hostMicRefusal(await run(['up', '--mic', 'loopback', '7', 'win', '/tmp/wt']), false)).toBeUndefined()
+    expect(hostMicRefusal(await run(['restart', '7', 'win']), false)).toBeUndefined()
+    expect(hostMicRefusal(await run(['down', '7', 'win']), false)).toBeUndefined()
   })
 })
 
-describe('requestsHostMic', () => {
-  test('is true for up and restart with the host microphone, and false for everything else', async () => {
-    expect(requestsHostMic(await run(['up', '--mic', 'host', '7', 'win', '/tmp/wt']))).toBe(true)
-    expect(requestsHostMic(await run(['restart', '--mic', 'host', '7', 'win']))).toBe(true)
-    expect(requestsHostMic(await run(['up', '--mic', 'loopback', '7', 'win', '/tmp/wt']))).toBe(false)
-    expect(requestsHostMic(await run(['restart', '7', 'win']))).toBe(false)
-    expect(requestsHostMic(await run(['down', '7', 'win']))).toBe(false)
-  })
-
-  test('a parse with --mic host succeeds when stdin is not a terminal, and the rule refuses it afterwards', async () => {
-    const command = await run(['up', '--mic', 'host', '7', 'win', '/tmp/wt'])
-    expect(requestsHostMic(command) && !micHostAllowed(false)).toBe(true)
-  })
-})
+const shellWords = (text: string): string[] => {
+  const parsed = Bun.spawnSync(['/bin/sh', '-c', `set -- ${text}; for word in "$@"; do printf '%s\\n' "$word"; done`])
+  return parsed.stdout.toString().split('\n').slice(0, -1)
+}
 
 describe('parseArgs', () => {
   test('up takes a PR and a worktree, and shows the VM window by default', async () => {
@@ -143,7 +145,21 @@ describe('parseArgs', () => {
     expect(up.stderr).toContain('vm up 1234 mac /tmp/wt')
     const record = await exit(['record', 'start', '1234', '2a', 'Open a note'])
     expect(record.code).toBe(64)
-    expect(record.stderr).toContain('vm record start 1234 mac 2a Open a note')
+    expect(record.stderr).toContain("vm record start 1234 mac 2a 'Open a note'")
+  })
+
+  test('the hint quotes guest text, so a shell reads back the words the caller sent', async () => {
+    const refused = await exit(['exec', '1234', 'cd app && echo done'])
+    const hint = /Run: (.*)\n/.exec(refused.stderr)?.[1] ?? ''
+    expect(shellWords(hint)).toEqual(['vm', 'exec', '1234', 'mac', 'cd app && echo done'])
+    const quoted = await exit(['record', 'start', '1234', '2a', "it's open"])
+    expect(shellWords(/Run: (.*)\n/.exec(quoted.stderr)?.[1] ?? '')).toEqual(['vm', 'record', 'start', '1234', 'mac', '2a', "it's open"])
+  })
+
+  test('--help beside an old form shows help, not the old-form message', async () => {
+    const help = await exit(['exec', '7', '--help'])
+    expect(help.code).toBe(0)
+    expect(help.stdout).toContain('Usage: vm exec')
   })
 
   test('the pre-change form never reaches a command, even when a later word is a platform', async () => {

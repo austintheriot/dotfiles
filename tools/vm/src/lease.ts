@@ -204,9 +204,9 @@ const identified = (vms: readonly HypervisorVm[]): IdentifiedVm[] =>
 
 const findVm = (id: VmId, vms: readonly HypervisorVm[]): HypervisorVm | undefined => vms.find(entry => entry.name === vmName(id))
 
-export const prOf = (vm: string): string => {
+export const prAndPlatform = (vm: string): string => {
   const parsed = parseVmName(vm)
-  return parsed === undefined ? vm : String(parsed.id.pr)
+  return parsed === undefined ? vm : `${parsed.id.pr} ${parsed.id.platform}`
 }
 
 const noOwnerText = (leased: boolean) => (leased ? 'its lease names no owner' : 'has no lease')
@@ -239,7 +239,7 @@ const staleMark = (stale: Stale) => `stale (owner ${stale.ownerPid} exited)`
 const ownerExited = (stale: Stale) => `${stale.vm} is ${stale.state} and its owner, pid ${stale.ownerPid}, exited`
 
 export const staleNotices = (stale: Stale[]): string[] =>
-  stale.map(entry => `${ownerExited(entry)}. vm up leaves it alone. If nothing uses it, run vm down ${prOf(entry.vm)}`)
+  stale.map(entry => `${ownerExited(entry)}. vm up leaves it alone. If nothing uses it, run vm down ${prAndPlatform(entry.vm)}`)
 
 // A stale refusal is separate from in-use, because restart accepts a stale VM (it deletes nothing) and up exits 75 for it.
 export type VmClaim = {ok: true} | {ok: false; refusal: 'in-use' | 'stale'; reason: string}
@@ -255,9 +255,9 @@ export function claimVm(id: VmId, vms: readonly HypervisorVm[], leases: readonly
   if (vm === undefined || !occupied(vm.state)) return {ok: true}
   const stale = staleLease(vm, holder)
   if (stale !== undefined)
-    return {ok: false, refusal: 'stale', reason: `${ownerExited(stale)}. A resumed session gets a new pid and can still use it. If nothing uses it, run vm down ${id.pr}, then vm up`}
+    return {ok: false, refusal: 'stale', reason: `${ownerExited(stale)}. A resumed session gets a new pid and can still use it. If nothing uses it, run vm down ${id.pr} ${id.platform}, then vm up`}
   const leased = holder.kind === 'none' && holder.leased
-  return {ok: false, refusal: 'in-use', reason: `${vm.name} is ${vm.state} and ${noOwnerText(leased)}, so its owner is unknown. If nothing uses it, run vm down ${id.pr}, then vm up`}
+  return {ok: false, refusal: 'in-use', reason: `${vm.name} is ${vm.state} and ${noOwnerText(leased)}, so its owner is unknown. If nothing uses it, run vm down ${id.pr} ${id.platform}, then vm up`}
 }
 
 export type VmRow = {vm: string; state: VmState; owner: string; stale: Stale | undefined}

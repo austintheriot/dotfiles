@@ -35,7 +35,7 @@ const DOCTOR_STEPS: readonly ImageStep[] = ['provision', 'grant', 'approve', 'si
 
 function stepCheck(step: ImageStep, facts: HostFacts, now: Date): Check {
   const marker = facts.image.steps[step]
-  const fix = `vm image ${step}`
+  const fix = `vm image ${step} mac`
   if (marker === undefined) return check(`image ${step}`, false, 'not done', fix)
   const age = markerAgeDays(marker.at, now)
   if (step === 'approve' && !(age <= APPROVE_MAX_AGE_DAYS))
@@ -58,7 +58,7 @@ export function diagnose(facts: HostFacts, now: Date): Check[] {
     ),
     check('ffmpeg', facts.ffmpeg && facts.ffprobe, facts.ffmpeg && facts.ffprobe ? 'found' : 'ffmpeg or ffprobe not found', 'brew install ffmpeg'),
     check('Google Chrome', facts.chrome, facts.chrome ? 'found' : 'not found', 'install Google Chrome: the video editor draws its overlays with it'),
-    check('base image', facts.baseImage, facts.baseImage ? 'pr-qa-base' : 'pr-qa-base not found', 'vm image build (see setup/README.md)'),
+    check('base image', facts.baseImage, facts.baseImage ? 'pr-qa-base' : 'pr-qa-base not found', 'vm image build mac (see setup/README.md)'),
     ...DOCTOR_STEPS.map(step => stepCheck(step, facts, now)),
     googleSessionCheck(facts),
     check('vm on PATH', facts.onPath, facts.onPath ? 'found' : 'not found', './install.sh')
@@ -76,5 +76,5 @@ function googleSessionCheck(facts: HostFacts): Check {
   const google = facts.image.google
   const detail = google === undefined ? 'never checked' : `${google.state}, checked ${google.at}`
   const stored = facts.sessionStored ? '' : ', no sealed session on the host'
-  return check('Google session', google?.state === 'signed-in' && facts.sessionStored, `${detail}${stored}`, 'vm image signin')
+  return check('Google session', google?.state === 'signed-in' && facts.sessionStored, `${detail}${stored}`, 'vm image signin mac')
 }

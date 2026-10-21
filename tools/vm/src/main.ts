@@ -1,4 +1,4 @@
-import {micHostAllowed, parseArgs, requestsHostMic} from './args'
+import {hostMicRefusal, parseArgs} from './args'
 import {commandPlatform, execute} from './commands'
 import {EXIT} from './config'
 import {doctor, printChecks} from './doctor'
@@ -19,8 +19,9 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
     process.stderr.write(parsed.stderr)
     return parsed.code
   }
-  if (requestsHostMic(parsed.command) && !micHostAllowed(process.stdin.isTTY === true)) {
-    console.error('--mic host connects the real microphone, so it needs a terminal on stdin. Use --mic loopback in a script.')
+  const micRefusal = hostMicRefusal(parsed.command, process.stdin.isTTY === true)
+  if (micRefusal !== undefined) {
+    console.error(micRefusal)
     return EXIT.unavailable
   }
   const platform = platformFor(buildRegistry(['mac'], {mac: createMacPlatform}), commandPlatform(parsed.command) ?? 'mac')

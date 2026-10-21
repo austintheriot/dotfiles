@@ -67,8 +67,14 @@ function takeLease(vm: string, request: LeaseRequest, env: Env, hypervisor: IHyp
   }
 }
 
-export function up(platform: IPlatform, pr: number, worktree: string, window: boolean, env: Env, profile: Profile, shell: LeaseShell = FILE_SHELL): void {
-  const vm = vmName({pr, platform: 'mac'})
+function requireMac(id: VmId, verb: string): void {
+  if (id.platform !== 'mac') throw new VmError(`vm ${verb} on ${id.platform} is not available in this build`, EXIT.unavailable)
+}
+
+export function up(platform: IPlatform, id: VmId, worktree: string, window: boolean, env: Env, profile: Profile, shell: LeaseShell = FILE_SHELL): void {
+  requireMac(id, 'up')
+  const {pr} = id
+  const vm = vmName(id)
   const {hypervisor} = platform
   if (!existsSync(worktree)) throw new VmError(`no worktree at ${worktree}`, EXIT.usage)
   if (baseState(hypervisor.listVms(), LEGACY_BASE) === 'running') throw new VmError(`${LEGACY_BASE} is running (a vm image step is using it); retry when it stops`, EXIT.inUse)
@@ -100,13 +106,13 @@ function renewLease(id: VmId, env: Env, hypervisor: IHypervisor, shell: LeaseShe
   const vm = vmName(id)
   const {vms, leases, caller} = readOwnershipOrRefuse(vm, env, hypervisor, shell)
   const plan = planRestart(id, vms, leases, caller.table, caller.owner)
-  if (plan.kind === 'missing') throw new VmError(`${vm} does not exist; run vm up ${id.pr} <worktree>`, EXIT.noInput)
+  if (plan.kind === 'missing') throw new VmError(`${vm} does not exist; run vm up ${id.pr} ${id.platform} <worktree>`, EXIT.noInput)
   if (plan.kind === 'refused') throw new VmError(`refusing ${vm}: ${plan.reason}`, EXIT.inUse)
   shell.store.write(restartLease(id, leases, caller.owner, macRequest(id.pr)))
 }
 
-export function restart(platform: IPlatform, pr: number, window: boolean, env: Env, profile: Profile, shell: LeaseShell = FILE_SHELL): void {
-  const id: VmId = {pr, platform: 'mac'}
+export function restart(platform: IPlatform, id: VmId, window: boolean, env: Env, profile: Profile, shell: LeaseShell = FILE_SHELL): void {
+  requireMac(id, 'restart')
   const vm = vmName(id)
   const {hypervisor} = platform
   shell.lock.hold(id, () => renewLease(id, env, hypervisor, shell))
@@ -124,8 +130,8 @@ type DownShell = LeaseShell & {removeFonts: (vm: string) => void}
 const DOWN_SHELL: DownShell = {...FILE_SHELL, removeFonts}
 
 // The owner check and the release run under one lock, so no other command of this vm takes the lease between them.
-export function down(hypervisor: IHypervisor, pr: number, env: Env, shell: DownShell = DOWN_SHELL): void {
-  const id: VmId = {pr, platform: 'mac'}
+export function down(hypervisor: IHypervisor, id: VmId, env: Env, shell: DownShell = DOWN_SHELL): void {
+  requireMac(id, 'down')
   const vm = vmName(id)
   shell.lock.hold(id, () => {
     const checked = guardOwner(id, env, shell)
@@ -170,10 +176,8 @@ function renderStep(platform: IPlatform, id: VmId, dir: string): number {
   return rendered.code
 }
 
-function list(hypervisor: IHypervisor, json: boolean): void {
-  const rows = describeVms(hypervisor.listVms(), FILE_LEASES.read(), processTable())
-  if (json) console.log(JSON.stringify({data: rows}))
-  else formatVmList(rows).forEach(line => console.log(line))
+function list(hypervisor: IHypervisor): void {
+  formatVmList(describeVms(hypervisor.listVms(), FILE_LEASES.read(), processTable())).forEach(line => console.log(line))
 }
 
 async function exec(platform: IPlatform, id: VmId, commandLine: string): Promise<number> {
@@ -189,8 +193,46 @@ async function exec(platform: IPlatform, id: VmId, commandLine: string): Promise
 type VmCommand = Exclude<Command, {kind: 'doctor'}>
 
 export function commandPlatform(command: Command): PlatformName | undefined {
-  if ('id' in command) return command.id.platform
-  return 'platform' in command ? command.platform : undefined
+  switch (command.kind) {
+    case 'up':
+    case 'exec':
+    case 'pull':
+    case 'push':
+    case 'record-start':
+    case 'record-stop':
+    case 'record-rerender':
+    case 'record-mark':
+    case 'record-pause':
+    case 'record-resume':
+    case 'restart':
+    case 'down':
+    case 'browser':
+    case 'session-inject-electron':
+      return command.id.platform
+    case 'image-build':
+    case 'image-provision':
+    case 'image-warm':
+    case 'image-grant':
+    case 'image-approve':
+    case 'image-signin':
+    case 'image-audio':
+    case 'doctor':
+      return command.platform
+    case 'list':
+      return undefined
+    default:
+      return command satisfies never
+  }
+}
+
+export function unbuiltOptionRefusal(command: Command): string | undefined {
+  const later = (option: string) => `${option} on mac arrives in a later build. Leave it out for now.`
+  if (command.kind === 'up' && command.id.platform === 'mac') {
+    if (command.audio.mic !== 'none') return later('--mic')
+    if (command.audio.access !== 'prompt') return later('--mic-access')
+  }
+  if (command.kind === 'restart' && command.id.platform === 'mac' && command.mic !== undefined) return later('--mic')
+  return undefined
 }
 
 export function ownedVm(command: VmCommand): VmId | undefined {
@@ -228,11 +270,13 @@ export function ownedVm(command: VmCommand): VmId | undefined {
 
 // Only the commands that set up a VM or the image read the profile, so a bad profile never breaks exec or record.
 export async function execute(command: VmCommand, env: Env, readProfile: () => Profile, platform: IPlatform, guard: (id: VmId) => void = id => guardOwner(id, env)): Promise<number> {
+  const unbuilt = unbuiltOptionRefusal(command)
+  if (unbuilt !== undefined) throw new VmError(unbuilt, EXIT.unavailable)
   const owned = ownedVm(command)
   if (owned !== undefined) guard(owned)
   switch (command.kind) {
     case 'up':
-      up(platform, command.id.pr, command.worktree, command.window, env, readProfile())
+      up(platform, command.id, command.worktree, command.window, env, readProfile())
       return 0
     case 'exec':
       switch (command.target.platform) {
@@ -261,22 +305,23 @@ export async function execute(command: VmCommand, env: Env, readProfile: () => P
     case 'record-resume':
       return platform.recorder.resume(vmName(command.id))
     case 'restart':
-      restart(platform, command.id.pr, command.window, env, readProfile())
+      restart(platform, command.id, command.window, env, readProfile())
       return 0
     case 'down':
-      down(platform.hypervisor, command.id.pr, env)
+      down(platform.hypervisor, command.id, env)
       return 0
     case 'browser':
       return platform.guest.browser(vmName(command.id))
     case 'list':
-      list(platform.hypervisor, command.json)
+      if (command.json) throw new VmError('vm list --json is not available in this build', EXIT.unavailable)
+      list(platform.hypervisor)
       return 0
     case 'image-build':
       await platform.image.build({checkout: command.checkout, profile: readProfile()})
       return 0
     case 'image-provision':
       await platform.image.runStep('provision', {checkout: undefined, profile: readProfile()})
-      console.log(`provisioned ${LEGACY_BASE}. Next: vm image grant`)
+      console.log(`provisioned ${LEGACY_BASE}. Next: vm image grant mac`)
       return 0
     case 'image-grant':
       await platform.image.runStep('grant', {checkout: undefined, profile: readProfile()})
@@ -298,8 +343,8 @@ export async function execute(command: VmCommand, env: Env, readProfile: () => P
     }
     case 'session-inject-electron': {
       const stored = loadSession()
-      if (stored.kind === 'missing') throw new VmError('no stored Google session: run vm image signin', EXIT.noInput)
-      if (stored.kind === 'invalid') throw new VmError(`stored Google session not usable: ${stored.reason}. Run vm image signin`, EXIT.noInput)
+      if (stored.kind === 'missing') throw new VmError('no stored Google session: run vm image signin mac', EXIT.noInput)
+      if (stored.kind === 'invalid') throw new VmError(`stored Google session not usable: ${stored.reason}. Run vm image signin mac`, EXIT.noInput)
       platform.guest.injectSession(vmName(command.id), stored.record.cookies, {port: command.port, url: command.url})
       console.log(`wrote ${stored.record.cookies.length} Google cookies into the Electron app on port ${command.port}`)
       return 0

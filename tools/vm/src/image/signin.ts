@@ -24,8 +24,8 @@ export function expiryMessage(
   context: {vm: string; previous: GoogleSessionState | undefined}
 ): {level: 'warn' | 'info'; text: string} | undefined {
   if (state === 'signed-out' && context.previous === 'signed-in')
-    return {level: 'warn', text: `Google session in ${context.vm} expired: it was signed in at the last check. Run vm image signin.`}
-  if (state === 'signed-out') return {level: 'warn', text: `Google session in ${context.vm} is signed out. Run vm image signin.`}
+    return {level: 'warn', text: `Google session in ${context.vm} expired: it was signed in at the last check. Run vm image signin mac.`}
+  if (state === 'signed-out') return {level: 'warn', text: `Google session in ${context.vm} is signed out. Run vm image signin mac.`}
   if (state === 'unknown') return {level: 'warn', text: `could not tell whether the Google session in ${context.vm} is signed in`}
   return undefined
 }
@@ -84,7 +84,7 @@ export async function signinStep(vm: string, profile: Profile): Promise<void> {
   guide.tabs.forEach(tab => openTab(vm, tab))
   console.log(guide.lines.join('\n'))
   await waitForEnter(guide.prompt)
-  if (probeGoogle(vm) !== 'signed-in') throw new VmError(`Google still reports signed out in ${vm}; run vm image signin again`, EXIT.unavailable)
+  if (probeGoogle(vm) !== 'signed-in') throw new VmError(`Google still reports signed out in ${vm}; run vm image signin mac again`, EXIT.unavailable)
   finish(vm, 'signed in', keep)
 }
 

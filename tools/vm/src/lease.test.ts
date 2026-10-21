@@ -313,8 +313,8 @@ describe('staleNotices', () => {
 
   test('names each stale VM, one line each, with the fact the stale refusal states', () => {
     expect(staleNotices(stale)).toEqual([
-      'pr-qa-1-mac is running and its owner, pid 300, exited. vm up leaves it alone. If nothing uses it, run vm down 1',
-      'pr-qa-2-mac is suspended and its owner, pid 301, exited. vm up leaves it alone. If nothing uses it, run vm down 2'
+      'pr-qa-1-mac is running and its owner, pid 300, exited. vm up leaves it alone. If nothing uses it, run vm down 1 mac',
+      'pr-qa-2-mac is suspended and its owner, pid 301, exited. vm up leaves it alone. If nothing uses it, run vm down 2 mac'
     ])
   })
 
@@ -361,7 +361,7 @@ describe('claimVm', () => {
     expect(claimVm(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [], table, self)).toEqual({
       ok: false,
       refusal: 'in-use',
-      reason: 'pr-qa-1-mac is running and has no lease, so its owner is unknown. If nothing uses it, run vm down 1, then vm up'
+      reason: 'pr-qa-1-mac is running and has no lease, so its owner is unknown. If nothing uses it, run vm down 1 mac, then vm up'
     })
   })
 
@@ -369,7 +369,7 @@ describe('claimVm', () => {
     expect(claimVm(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [ownerless(1)], table, self)).toEqual({
       ok: false,
       refusal: 'in-use',
-      reason: 'pr-qa-1-mac is running and its lease names no owner, so its owner is unknown. If nothing uses it, run vm down 1, then vm up'
+      reason: 'pr-qa-1-mac is running and its lease names no owner, so its owner is unknown. If nothing uses it, run vm down 1 mac, then vm up'
     })
   })
 
@@ -377,7 +377,7 @@ describe('claimVm', () => {
     expect(claimVm(mac(1), [{name: 'pr-qa-1-mac', state: 'suspended'}], [], table, self)).toEqual({
       ok: false,
       refusal: 'in-use',
-      reason: 'pr-qa-1-mac is suspended and has no lease, so its owner is unknown. If nothing uses it, run vm down 1, then vm up'
+      reason: 'pr-qa-1-mac is suspended and has no lease, so its owner is unknown. If nothing uses it, run vm down 1 mac, then vm up'
     })
   })
 
@@ -390,7 +390,7 @@ describe('claimVm', () => {
       expect(claimVm(mac(1), [{name: 'pr-qa-1-mac', state}], [lease(1, 300)], table, self)).toEqual({
         ok: false,
         refusal: 'stale',
-        reason: `pr-qa-1-mac is ${state} and its owner, pid 300, exited. A resumed session gets a new pid and can still use it. If nothing uses it, run vm down 1, then vm up`
+        reason: `pr-qa-1-mac is ${state} and its owner, pid 300, exited. A resumed session gets a new pid and can still use it. If nothing uses it, run vm down 1 mac, then vm up`
       })
   })
 
@@ -553,7 +553,7 @@ describe('legacy VM names', () => {
 
   test('stale hints name the PR, not the full VM name', () => {
     const notices = staleNotices(staleLeases([{name: 'pr-qa-7', state: 'running'}], [v1Lease('pr-qa-7', 300)], table))
-    expect(notices.join('\n')).toContain('vm down 7')
+    expect(notices.join('\n')).toContain('vm down 7 mac')
   })
 })
 

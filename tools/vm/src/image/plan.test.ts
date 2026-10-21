@@ -53,13 +53,13 @@ describe('approvalWarning', () => {
 
   test('names the age of an old approval', () => {
     expect(approvalWarning(marker({}, daysBefore(40)), now)).toBe(
-      'WARNING: the screen-capture approval in pr-qa-base is 40 days old; recordings can show a permission prompt. Run vm image approve.'
+      'WARNING: the screen-capture approval in pr-qa-base is 40 days old; recordings can show a permission prompt. Run vm image approve mac.'
     )
   })
 
   test('says missing when there is no marker', () => {
     expect(approvalWarning(undefined, now)).toBe(
-      'WARNING: the screen-capture approval in pr-qa-base is missing; recordings can show a permission prompt. Run vm image approve.'
+      'WARNING: the screen-capture approval in pr-qa-base is missing; recordings can show a permission prompt. Run vm image approve mac.'
     )
   })
 

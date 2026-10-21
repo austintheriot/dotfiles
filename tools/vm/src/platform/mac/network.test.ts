@@ -8,19 +8,19 @@ describe('diagnoseNetwork', () => {
 
   test('names a missing default route', () => {
     expect(diagnoseNetwork('pr-qa-63933', {gateway: undefined, dnsResolves: false, hostAnswers: false})).toBe(
-      'pr-qa-63933 has no network: no default route. Run vm restart 63933.'
+      'pr-qa-63933 has no network: no default route. Run vm restart 63933 mac.'
     )
   })
 
   test('names a DNS failure', () => {
     expect(diagnoseNetwork('pr-qa-63933', {gateway: '192.168.2.1', dnsResolves: false, hostAnswers: false})).toBe(
-      'pr-qa-63933 has no DNS: github.com does not resolve through gateway 192.168.2.1. Run vm restart 63933.'
+      'pr-qa-63933 has no DNS: github.com does not resolve through gateway 192.168.2.1. Run vm restart 63933 mac.'
     )
   })
 
   test('names a probe host that resolves but does not accept a connection', () => {
     expect(diagnoseNetwork('pr-qa-63933', {gateway: '192.168.2.1', dnsResolves: true, hostAnswers: false})).toBe(
-      'pr-qa-63933 has no network: github.com:443 does not answer through gateway 192.168.2.1. Run vm restart 63933.'
+      'pr-qa-63933 has no network: github.com:443 does not answer through gateway 192.168.2.1. Run vm restart 63933 mac.'
     )
   })
 })

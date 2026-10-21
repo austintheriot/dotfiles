@@ -60,7 +60,7 @@ export const leaseFileExists = (): boolean => existsSync(LEASE_FILE)
 
 function refuseLeftovers(): void {
   if (leaseFileExists() || tartRows().some(row => row.name === RESERVED_VM))
-    throw new Error(`${RESERVED_VM} or its lease is left over from an earlier run. Run: vm down ${CONTRACT_PR}`)
+    throw new Error(`${RESERVED_VM} or its lease is left over from an earlier run. Run: vm down ${CONTRACT_PR} mac`)
 }
 
 function skipReason(target: Target): string | undefined {

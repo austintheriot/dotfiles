@@ -1,7 +1,7 @@
 import {describe, expect, test} from 'bun:test'
 import {readdirSync} from 'node:fs'
 import {join} from 'node:path'
-import {applyExceptions, findProblems, isDirectoryOnDisk, readFromDisk, type GraphRules, type IsDirectory, type ModuleException, type ReadSource} from './import-graph'
+import {applyExceptions, findProblems, isDirectoryOnDisk, readFromDisk, type Finding, type GraphRules, type IsDirectory, type ModuleException, type ReadSource} from './import-graph'
 
 const SHELL_FILES = ['src/commands.ts', 'src/leases.ts', 'src/doctor.ts', 'src/main.ts']
 
@@ -40,8 +40,11 @@ const DISK: Tree = {readSource: readFromDisk, isDirectory: isDirectoryOnDisk, im
 const findingsFrom = (roots: readonly string[], tree: Tree) => roots.flatMap(file => findProblems(file, SHELL_RULES, tree.readSource, tree.isDirectory))
 
 function boundaryProblems(tree: Tree): string[] {
+  const shellFindings = findingsFrom(SHELL_FILES, tree)
+  const startsAtRoot = (finding: Finding) => finding.core === COMPOSITION_ROOT.file
   return [
-    ...applyExceptions(findingsFrom(SHELL_FILES, tree), [COMPOSITION_ROOT], 'COMPOSITION_ROOT'),
+    ...applyExceptions(shellFindings.filter(startsAtRoot), [COMPOSITION_ROOT], 'COMPOSITION_ROOT'),
+    ...applyExceptions(shellFindings.filter(finding => !startsAtRoot(finding)), [], 'COMPOSITION_ROOT'),
     ...applyExceptions(findingsFrom(tree.imageFiles, tree), IMAGE_EXCEPTIONS, 'IMAGE_EXCEPTIONS')
   ]
 }
@@ -74,5 +77,55 @@ describe('shell files reach the mac platform only through IPlatform', () => {
 
   test('every shell file exists and is read by the walker', () => {
     expect(SHELL_FILES.filter(file => readFromDisk(file) === undefined)).toEqual([])
+  })
+
+  test('the composition root exception covers only findings whose root is src/main.ts', () => {
+    const tree: Tree = {
+      readSource: sourceTable({
+        'src/leases.ts': "import {main} from './main'\n",
+        'src/main.ts': "import {createMacPlatform} from './platform/mac/index'\n",
+        'src/platform/mac/index.ts': 'export const createMacPlatform = 1\n'
+      }),
+      isDirectory: () => false,
+      imageFiles: []
+    }
+    expect(boundaryProblems(tree)).toContain('src/leases.ts reaches mac platform code: src/leases.ts -> src/main.ts -> src/platform/mac/index.ts')
+  })
+})
+
+const WALKER_FILE = 'src/import-graph.ts'
+
+const PRODUCTION_ROOTS = ['src', 'video'].flatMap(directory =>
+  readdirSync(join(import.meta.dir, '..', directory), {recursive: true})
+    .map(entry => `${directory}/${entry}`)
+    .filter(path => path.endsWith('.ts') && !path.endsWith('.test.ts') && !path.startsWith('src/test-support/') && path !== WALKER_FILE)
+)
+
+const TEST_SUPPORT_RULES: GraphRules = {label: 'test support code', forbiddenFiles: [], forbiddenPrefixes: ['src/test-support/'], forbiddenModules: []}
+
+const testSupportProblems = (roots: readonly string[], tree: Pick<Tree, 'readSource' | 'isDirectory'>) =>
+  roots.flatMap(file => findProblems(file, TEST_SUPPORT_RULES, tree.readSource, tree.isDirectory).map(finding => finding.message))
+
+describe('production code does not reach src/test-support/', () => {
+  test('no non-test file under src/ or video/ imports test support, directly or through another file', () => {
+    expect(testSupportProblems(PRODUCTION_ROOTS, DISK)).toEqual([])
+  })
+
+  test('the fence sees the production files it guards', () => {
+    expect(PRODUCTION_ROOTS).toContain('src/commands.ts')
+    expect(PRODUCTION_ROOTS.some(path => path.startsWith('video/'))).toBe(true)
+    expect(PRODUCTION_ROOTS.filter(path => path.startsWith('src/test-support/'))).toEqual([])
+  })
+
+  test('reports a production file that reaches test support through another production file', () => {
+    const tree = {
+      readSource: sourceTable({
+        'src/commands.ts': "import {helper} from './helper'\n",
+        'src/helper.ts': "import {createFakeTart} from './test-support/fake-tart'\n",
+        'src/test-support/fake-tart.ts': 'export const createFakeTart = 1\n'
+      }),
+      isDirectory: () => false
+    }
+    expect(testSupportProblems(['src/commands.ts'], tree)).toEqual(['src/commands.ts reaches test support code: src/commands.ts -> src/helper.ts -> src/test-support/fake-tart.ts'])
   })
 })

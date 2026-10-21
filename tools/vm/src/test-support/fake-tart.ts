@@ -6,7 +6,6 @@ export type FakeTart = {table: Map<string, string>; failures: TartFailures; runn
 
 const exited = (code: number, stdout = '', stderr = ''): RunResult => ({code, stdout, stderr})
 
-// Speaks the tart CLI wire format over an in-memory VM table. Tests flip `failures` to reach each error path.
 export function createFakeTart(vms: Record<string, string>, failures: Partial<TartFailures> = {}): FakeTart {
   const table = new Map(Object.entries(vms))
   const toggles: TartFailures = {list: 'works', delete: 'works', ...failures}
@@ -14,7 +13,7 @@ export function createFakeTart(vms: Record<string, string>, failures: Partial<Ta
   const list = (): RunResult => {
     if (toggles.list === 'cannot-start') throw new Error('Executable not found in $PATH: "tart"')
     if (toggles.list === 'fails') return exited(1, '', 'tart list: the VM store is locked\n')
-    return exited(0, JSON.stringify([...table].map(([name, state]) => ({Name: name, State: state}))))
+    return exited(0, JSON.stringify([...table].map(([name, state]) => ({Name: name, State: state, Source: 'local'}))))
   }
 
   const remove = (vm: string): RunResult => {

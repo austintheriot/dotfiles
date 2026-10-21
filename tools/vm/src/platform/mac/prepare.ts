@@ -6,6 +6,7 @@ import {readHostImageState} from '../../image/base-image'
 import {rewriteReplaydApproval} from '../../image/grant'
 import {approvalWarning} from '../../image/plan'
 import {reportGoogleSession} from '../../image/signin'
+import {errorText} from '../../errors'
 import {warn, zsh} from '../../proc'
 import type {GuestSetup} from '../../vm-types'
 import {inputShimScript} from './checkout'
@@ -78,7 +79,7 @@ function reportApprovalAge(): void {
     const warning = approvalWarning(readHostImageState().steps.approve, new Date())
     if (warning) console.error(warning)
   } catch (error) {
-    warn(`could not check the screen-capture approval age: ${error instanceof Error ? error.message : String(error)}`)
+    warn(`could not check the screen-capture approval age: ${errorText(error)}`)
   }
 }
 

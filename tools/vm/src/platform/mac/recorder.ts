@@ -71,8 +71,8 @@ const SEGMENT_FILE = /^segment-(.*)\.mov$/
 const SEGMENT_NUMBER = /^\d+$/
 
 function segmentIndex(file: string): number | undefined {
-  const number = SEGMENT_FILE.exec(file)?.[1]
-  if (number === undefined) return undefined
-  if (!SEGMENT_NUMBER.test(number)) throw new VmError(`${file} looks like a kept segment but has no segment number`, EXIT.ioErr)
-  return Number(number)
+  const suffix = SEGMENT_FILE.exec(file)?.[1]
+  if (suffix === undefined) return undefined
+  if (!SEGMENT_NUMBER.test(suffix)) throw new VmError(`${file} looks like a kept segment but has no segment number`, EXIT.ioErr)
+  return Number(suffix)
 }

@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import type {RunResult} from '../../proc'
 import {brokenPipeSink, collectingSink} from '../../test-support/sinks'
-import {canRetryTartRun, isTransientAgentError, runExecWithRetry, shouldRetryExec, withTransientRetry} from './agent-retry'
+import {canRetryTartRun, isTransientAgentError, retryNote, runExecWithRetry, shouldRetryExec, withTransientRetry} from './agent-retry'
 
 const AGENT_ERROR = 'Error: GRPC.GRPCConnectionPoolError(wrapped: ...). Is the Tart Guest Agent running?'
 
@@ -125,5 +125,25 @@ describe('runExecWithRetry', () => {
   test('returns a guest exit code of 141 as an ordinary code', async () => {
     const result = await runExecWithRetry(['/bin/sh', '-c', 'exit 141'], false, {stdout: collectingSink().sink, stderr: collectingSink().sink})
     expect(result).toEqual({code: 141, stdoutClosed: false})
+  })
+})
+
+describe('retryNote', () => {
+  test('carries no escape sequence when stderr is not a TTY', () => {
+    const note = retryNote(false)
+    expect(note).not.toContain('\x1b')
+    expect(note).toBe('vm: guest agent not ready, retrying once\n')
+  })
+
+  test('dims the note on a TTY', () => {
+    expect(retryNote(true)).toContain('\x1b[2m')
+  })
+
+  test('writes the plain note to a sink that is not a TTY', async () => {
+    const marker = join(mkdtempSync(join(tmpdir(), 'vm-retry-')), 'seen')
+    const script = `if [ -f "${marker}" ]; then echo ok; else touch "${marker}"; echo GRPCConnectionPoolError >&2; exit 1; fi`
+    const err = collectingSink()
+    await runExecWithRetry(['/bin/sh', '-c', script], false, {stdout: collectingSink().sink, stderr: err.sink})
+    expect(err.text()).not.toContain('\x1b')
   })
 })

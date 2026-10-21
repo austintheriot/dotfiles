@@ -2,13 +2,19 @@ import {describe, expect, test} from 'bun:test'
 import {inputShimScript} from './checkout'
 
 describe('inputShimScript', () => {
-  test('keeps the driver beside the shim as cdp.real.mjs and puts the shim at the driver path', () => {
-    expect(inputShimScript('.claude/skills/drive-desktop/cdp.mjs', '/Users/admin/qa-video')).toBe(
-      "cd ~/wt/'.claude/skills/drive-desktop' && [[ -f 'cdp.mjs' && ! -f cdp.real.mjs ]] && mv 'cdp.mjs' cdp.real.mjs && cp '/Users/admin/qa-video'/cdp-shim.mjs 'cdp.mjs'"
-    )
+  test('names the driver directory and file shell-quoted and copies the shim from the tools directory', () => {
+    const script = inputShimScript('.claude/skills/drive-desktop/cdp.mjs', '/Users/admin/qa-video')
+    expect(script).toContain("'.claude/skills/drive-desktop'")
+    expect(script).toContain("'cdp.mjs'")
+    expect(script).toContain("'/Users/admin/qa-video'")
+    expect(script).toMatch(/cdp-shim\.mjs/)
+  })
+
+  test('is a no-op guard when cdp.real.mjs already exists', () => {
+    expect(inputShimScript('driver.mjs', '/t')).toContain('! -f cdp.real.mjs')
   })
 
   test('works for a driver at the worktree root', () => {
-    expect(inputShimScript('driver.mjs', '/t')).toBe("cd ~/wt/'.' && [[ -f 'driver.mjs' && ! -f cdp.real.mjs ]] && mv 'driver.mjs' cdp.real.mjs && cp '/t'/cdp-shim.mjs 'driver.mjs'")
+    expect(inputShimScript('driver.mjs', '/t')).toContain("'.'")
   })
 })

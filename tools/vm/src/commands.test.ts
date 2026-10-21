@@ -1,8 +1,9 @@
 import {describe, expect, test} from 'bun:test'
-import {replaceOldClone} from './commands'
+import {orderedSegments, replaceOldClone} from './commands'
 import {EXIT} from './config'
 import {VmError} from './errors'
 import {createMacHypervisor} from './platform/mac/hypervisor'
+import {createMacRecorder} from './platform/mac/recorder'
 import {createFakeTart} from './test-support/fake-tart'
 import {vmErrorFrom} from './test-support/vm-error'
 
@@ -30,5 +31,25 @@ describe('replaceOldClone', () => {
     expect(error.cause).toBeInstanceOf(VmError)
     expect([...leases.held]).toEqual(['pr-qa-2'])
     expect([...tart.table.keys()]).toEqual(['pr-qa-1', 'pr-qa-2'])
+  })
+})
+
+describe('replaceOldClone when the lease release also fails', () => {
+  test('still throws the delete error, not the release error', () => {
+    const tart = createFakeTart({'pr-qa-1': 'stopped'})
+    tart.failures.delete = 'fails'
+    const release = () => {
+      throw new Error('lease directory is read-only')
+    }
+    const error = vmErrorFrom(() => replaceOldClone(createMacHypervisor(tart.runner), 'pr-qa-1', release))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toBe('tart delete pr-qa-1 failed: failed to delete "pr-qa-1": resource busy')
+  })
+})
+
+describe('orderedSegments', () => {
+  test('orders segments by number, so segment-2 plays before segment-10', () => {
+    const files = ['segment-10.mov', 'recording.json', 'segment-2.mov', 'segment-1.mov']
+    expect(orderedSegments(files, createMacRecorder().segmentIndex)).toEqual(['segment-1.mov', 'segment-2.mov', 'segment-10.mov'])
   })
 })

@@ -1,7 +1,7 @@
 import {copyFileSync, existsSync, mkdirSync, readdirSync, rmSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import type {Command} from './args'
-import {BASE_IMAGE, EXIT, FONTS_DIR, PULL_DIR, VIDEO_DIR, videoDir, vmName} from './config'
+import {BASE_IMAGE, EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir, vmName} from './config'
 import {loadSession} from './image/session-store'
 import {baseState, confirmStopped, describeVms, planRestart, qaVms} from './lease'
 import {prepareLease, processTable, readLeases, readOwnership, releaseLease, takeLease} from './leases'
@@ -18,12 +18,13 @@ type Env = Record<string, string | undefined>
 const guestSetup = (profile: Profile, freshClone: boolean): GuestSetup => ({freshClone, mediaOrigins: profile.chrome.mediaOrigins, inputShims: profile.inputShims})
 
 // The editor runs on the host, which has ffmpeg, Chrome, and the fonts the profile names.
-function installFonts(worktree: string, fonts: Profile['fonts']): void {
-  rmSync(FONTS_DIR, {recursive: true, force: true})
-  mkdirSync(FONTS_DIR, {recursive: true})
+function installFonts(vm: string, worktree: string, fonts: Profile['fonts']): void {
+  const dir = fontsDir(vm)
+  rmSync(dir, {recursive: true, force: true})
+  mkdirSync(dir, {recursive: true})
   if (fonts === undefined) return
   try {
-    fontCopies(worktree, FONTS_DIR, fonts).forEach(copy => copyFileSync(copy.from, copy.to))
+    fontCopies(worktree, dir, fonts).forEach(copy => copyFileSync(copy.from, copy.to))
   } catch {
     console.error(`the fonts the vm profile names are not in ${worktree}; QA videos fall back to system fonts`)
   }
@@ -33,8 +34,13 @@ export function replaceOldClone(hypervisor: IHypervisor, vm: string, release: (v
   try {
     hypervisor.destroy(vm)
   } catch (error) {
-    release(vm)
-    throw new VmError(errorText(error), EXIT.unavailable, {cause: error})
+    const refusal = new VmError(errorText(error), EXIT.unavailable, {cause: error})
+    try {
+      release(vm)
+    } catch (releaseError) {
+      warn(`could not release the lease on ${vm} after its delete failed: ${errorText(releaseError)}`)
+    }
+    throw refusal
   }
 }
 
@@ -67,7 +73,7 @@ function up(platform: IPlatform, pr: number, worktree: string, window: boolean, 
     throw error
   }
   platform.guest.copyCheckout(vm, worktree, profile.worktree.paths)
-  installFonts(worktree, profile.fonts)
+  installFonts(vm, worktree, profile.fonts)
   console.log(`${vm} up, worktree copied to ~/wt`)
   platform.guest.prepare(vm, guestSetup(profile, true))
 }
@@ -118,7 +124,7 @@ function pull(platform: IPlatform, pr: number, path: string, to: string | undefi
   console.log(target)
 }
 
-function orderedSegments(files: readonly string[], segmentIndex: IPlatform['recorder']['segmentIndex']): string[] {
+export function orderedSegments(files: readonly string[], segmentIndex: IPlatform['recorder']['segmentIndex']): string[] {
   return files
     .flatMap(file => {
       const index = segmentIndex(file)
@@ -133,7 +139,7 @@ function renderStep(platform: IPlatform, vm: string, dir: string): number {
   if (!existsSync(recording)) throw new VmError(`no kept sources in ${dir}`, EXIT.noInput)
   const movies = orderedSegments(readdirSync(dir), platform.recorder.segmentIndex).map(file => join(dir, file))
   const step = readRecordingStep(recording)
-  return run([process.execPath, join(VIDEO_DIR, 'render.ts'), recording, join(dir, 'timeline.jsonl'), FONTS_DIR, join(PULL_DIR, `${vm}-step-${step}.mp4`), ...movies], {
+  return run([process.execPath, join(VIDEO_DIR, 'render.ts'), recording, join(dir, 'timeline.jsonl'), fontsDir(vm), join(PULL_DIR, `${vm}-step-${step}.mp4`), ...movies], {
     stdout: 'inherit',
     stderr: 'inherit'
   }).code

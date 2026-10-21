@@ -1,3 +1,4 @@
+import type {Writable} from 'node:stream'
 import {processSinks, run, runStreaming, sleep, type ExecResult, type RunOptions, type RunResult, type Sinks} from '../../proc'
 
 export const isTransientAgentError = (stderr: string) => stderr.includes('GRPCConnectionPoolError')
@@ -19,10 +20,15 @@ const EXEC_STDOUT_CLOSED = 141
 const execResult = (attempt: {code: number; stdoutClosed: boolean}): ExecResult =>
   attempt.stdoutClosed ? {code: EXEC_STDOUT_CLOSED, stdoutClosed: true} : {code: attempt.code, stdoutClosed: false}
 
+const isTty = (sink: Writable) => 'isTTY' in sink && sink.isTTY === true
+
+export const retryNote = (stderrIsTty: boolean): string =>
+  stderrIsTty ? '\x1b[2mvm: guest agent not ready, retrying once\x1b[0m\n' : 'vm: guest agent not ready, retrying once\n'
+
 export async function runExecWithRetry(command: string[], stdinPiped: boolean, sinks: Sinks = processSinks()): Promise<ExecResult> {
   const first = await runStreaming(command, stdinPiped, sinks)
   if (first.stdoutClosed || !shouldRetryExec({...first, stdinPiped, attemptNumber: 1})) return execResult(first)
-  sinks.stderr.write('\x1b[2mvm: guest agent not ready, retrying once\x1b[0m\n')
+  sinks.stderr.write(retryNote(isTty(sinks.stderr)))
   await Bun.sleep(1000)
   return execResult(await runStreaming(command, stdinPiped, sinks))
 }

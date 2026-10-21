@@ -36,6 +36,7 @@ export interface IRecorder {
   resume(vm: string): number
   mark(vm: string, kind: MarkKind, text: string): number
   // The segment number orders playback. Undefined means the file is not a kept segment.
+  // Throws a VmError with exit 74 (EXIT.ioErr) for a name that looks like a segment but has no number.
   segmentIndex(file: string): number | undefined
 }
 

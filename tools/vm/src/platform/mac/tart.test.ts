@@ -1,19 +1,9 @@
 import {describe, expect, test} from 'bun:test'
 import {EXIT} from '../../config'
-import {VmError} from '../../errors'
+import {vmErrorFrom} from '../../test-support/vm-error'
 import {readTartList} from './tart'
 
 const listed = (stdout: string) => ({code: 0, stdout, stderr: ''})
-
-function refusal(run: () => unknown): VmError {
-  try {
-    run()
-  } catch (error) {
-    if (error instanceof VmError) return error
-    throw new Error(`expected a VmError, got ${String(error)}`)
-  }
-  throw new Error('expected readTartList to throw')
-}
 
 describe('readTartList', () => {
   test('returns every VM, bases and OCI images included', () => {
@@ -40,22 +30,22 @@ describe('readTartList', () => {
   })
 
   test('refuses a failed tart list with exit 69 and its stderr', () => {
-    const error = refusal(() => readTartList({code: 1, stdout: '', stderr: 'tart: daemon unreachable\n'}))
+    const error = vmErrorFrom(() => readTartList({code: 1, stdout: '', stderr: 'tart: daemon unreachable\n'}))
     expect(error.exitCode).toBe(EXIT.unavailable)
     expect(error.message).toBe('tart list failed: tart: daemon unreachable')
   })
 
   test('names the exit code when a failed tart list prints no stderr', () => {
-    expect(refusal(() => readTartList({code: 2, stdout: '', stderr: ''})).message).toBe('tart list failed: exit 2')
+    expect(vmErrorFrom(() => readTartList({code: 2, stdout: '', stderr: ''})).message).toBe('tart list failed: exit 2')
   })
 
   test('refuses output that is not JSON with exit 69', () => {
-    const error = refusal(() => readTartList(listed('not json')))
+    const error = vmErrorFrom(() => readTartList(listed('not json')))
     expect(error.exitCode).toBe(EXIT.unavailable)
     expect(error.message).toContain('tart list returned an unexpected shape')
   })
 
   test('refuses JSON that is not a VM list with exit 69', () => {
-    for (const json of ['{}', '[{"Name": 3}]', '[{"Name": "pr-qa-1"}]']) expect(refusal(() => readTartList(listed(json))).exitCode).toBe(EXIT.unavailable)
+    for (const json of ['{}', '[{"Name": 3}]', '[{"Name": "pr-qa-1"}]']) expect(vmErrorFrom(() => readTartList(listed(json))).exitCode).toBe(EXIT.unavailable)
   })
 })

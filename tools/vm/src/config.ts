@@ -3,7 +3,6 @@ import {join} from 'node:path'
 
 export const BASE_IMAGE = 'pr-qa-base'
 export const PULL_DIR = '/tmp/pr-review-qa'
-export const FONTS_DIR = join(PULL_DIR, 'fonts')
 export const LEASE_DIR = join(homedir(), '.cache/pr-review/vm-leases')
 export const VIDEO_DIR = join(import.meta.dir, '..', 'video')
 
@@ -18,4 +17,5 @@ export const vmName = (pr: number) => `pr-qa-${pr}`
 // BSD exit codes from sysexits.h, which schedulers and the docs rely on.
 export const EXIT = {usage: 64, noInput: 66, unavailable: 69, inUse: 73, ioErr: 74, tempFail: 75, config: 78} as const
 
+export const fontsDir = (vm: string) => join(PULL_DIR, vm, 'fonts')
 export const videoDir = (vm: string) => join(PULL_DIR, `${vm}-video`)

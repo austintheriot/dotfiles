@@ -16,7 +16,9 @@ import {runExecWithRetry, tartRun} from './agent-retry'
 const CHECKOUT_DIR = '~/wt'
 const TRANSFER_DIR = '~/xfer'
 
-const execScript = (command: GuestCommand) => (command.cwd === 'checkout' ? `cd ${CHECKOUT_DIR} && ${command.commandLine}` : command.commandLine)
+export const macExecScript = (commandLine: string): string => `cd ${CHECKOUT_DIR} || exit ${EXIT.noInput}\n${commandLine}`
+
+const execScript = (command: GuestCommand) => (command.cwd === 'checkout' ? macExecScript(command.commandLine) : command.commandLine)
 
 const PUSH_SCRIPT = 'dir=${1/#\\~/$HOME}; mkdir -p -- "$dir" && cat > "$dir/$2" && print -r -- "$dir/$2"'
 

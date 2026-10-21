@@ -95,7 +95,8 @@ describe('shell files reach the mac platform only through IPlatform', () => {
 
 const WALKER_FILE = 'src/import-graph.ts'
 
-const PRODUCTION_ROOTS = ['src', 'video'].flatMap(directory =>
+// contract/ and bin/ are out of scope on purpose: contract/ is test code that drives a real VM, and bin/ holds the launcher script.
+const PRODUCTION_ROOTS = ['src', 'video', 'guest'].flatMap(directory =>
   readdirSync(join(import.meta.dir, '..', directory), {recursive: true})
     .map(entry => `${directory}/${entry}`)
     .filter(path => path.endsWith('.ts') && !path.endsWith('.test.ts') && !path.startsWith('src/test-support/') && path !== WALKER_FILE)
@@ -111,8 +112,13 @@ describe('production code does not reach src/test-support/', () => {
     expect(testSupportProblems(PRODUCTION_ROOTS, DISK)).toEqual([])
   })
 
+  test('the one file the fence skips does not import test support', () => {
+    expect(readFromDisk(WALKER_FILE)).not.toContain('test-support')
+  })
+
   test('the fence sees the production files it guards', () => {
     expect(PRODUCTION_ROOTS).toContain('src/commands.ts')
+    expect(PRODUCTION_ROOTS).toContain('guest/cdp-session.ts')
     expect(PRODUCTION_ROOTS.some(path => path.startsWith('video/'))).toBe(true)
     expect(PRODUCTION_ROOTS.filter(path => path.startsWith('src/test-support/'))).toEqual([])
   })

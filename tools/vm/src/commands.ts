@@ -30,7 +30,7 @@ function installFonts(vm: string, worktree: string, fonts: Profile['fonts']): vo
   }
 }
 
-export function replaceOldClone(hypervisor: IHypervisor, vm: string, release: (vm: string) => void): void {
+export function replaceOldClone(hypervisor: IHypervisor, vm: string, release: (vm: string) => void, report: (message: string) => void = warn): void {
   try {
     hypervisor.destroy(vm)
   } catch (error) {
@@ -38,7 +38,7 @@ export function replaceOldClone(hypervisor: IHypervisor, vm: string, release: (v
     try {
       release(vm)
     } catch (releaseError) {
-      warn(`could not release the lease on ${vm} after its delete failed: ${errorText(releaseError)}`)
+      report(`could not release the lease on ${vm} after its delete failed: ${errorText(releaseError)}`)
     }
     throw refusal
   }
@@ -103,16 +103,22 @@ function restart(platform: IPlatform, pr: number, window: boolean, env: Env, pro
   platform.guest.prepare(vm, guestSetup(profile, false))
 }
 
-function down(hypervisor: IHypervisor, pr: number): void {
+type DownShell = {releaseLease: (vm: string) => void; removeFonts: (vm: string) => void}
+
+const DOWN_SHELL: DownShell = {releaseLease, removeFonts: vm => rmSync(fontsDir(vm), {recursive: true, force: true})}
+
+export function down(hypervisor: IHypervisor, pr: number, shell: DownShell = DOWN_SHELL): void {
   const vm = vmName(pr)
   if (!hypervisor.listVms().some(entry => entry.name === vm)) {
-    releaseLease(vm)
+    shell.releaseLease(vm)
+    shell.removeFonts(vm)
     console.log(`${vm} does not exist`)
     return
   }
   hypervisor.stop(vm)
   hypervisor.destroy(vm)
-  releaseLease(vm)
+  shell.releaseLease(vm)
+  shell.removeFonts(vm)
   console.log(`${vm} deleted`)
 }
 

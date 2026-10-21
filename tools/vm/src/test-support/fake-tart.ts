@@ -23,9 +23,16 @@ export function createFakeTart(vms: Record<string, string>, failures: Partial<Ta
     return toggles.delete === 'fails-after-removing' ? exited(1, '', `failed to remove the lock file of "${vm}"\n`) : exited(0)
   }
 
+  const stop = (vm: string): RunResult => {
+    if (!table.has(vm)) return exited(1, '', `the specified VM "${vm}" does not exist\n`)
+    table.set(vm, 'stopped')
+    return exited(0)
+  }
+
   const runner: Runner = command => {
     const [program, verb, ...rest] = command
     if (program === 'tart' && verb === 'list' && rest.join(' ') === '--format json') return list()
+    if (program === 'tart' && verb === 'stop' && rest.length === 1 && rest[0] !== undefined) return stop(rest[0])
     if (program === 'tart' && verb === 'delete' && rest.length === 1 && rest[0] !== undefined) return remove(rest[0])
     throw new Error(`the fake tart does not answer: ${command.join(' ')}`)
   }

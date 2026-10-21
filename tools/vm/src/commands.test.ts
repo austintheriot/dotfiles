@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {orderedSegments, replaceOldClone} from './commands'
+import {down, orderedSegments, replaceOldClone} from './commands'
 import {EXIT} from './config'
 import {VmError} from './errors'
 import {createMacHypervisor} from './platform/mac/hypervisor'
@@ -41,9 +41,36 @@ describe('replaceOldClone when the lease release also fails', () => {
     const release = () => {
       throw new Error('lease directory is read-only')
     }
-    const error = vmErrorFrom(() => replaceOldClone(createMacHypervisor(tart.runner), 'pr-qa-1', release))
+    const warnings: string[] = []
+    const error = vmErrorFrom(() => replaceOldClone(createMacHypervisor(tart.runner), 'pr-qa-1', release, message => warnings.push(message)))
     expect(error.exitCode).toBe(EXIT.unavailable)
     expect(error.message).toBe('tart delete pr-qa-1 failed: failed to delete "pr-qa-1": resource busy')
+    expect(warnings).toEqual(['could not release the lease on pr-qa-1 after its delete failed: lease directory is read-only'])
+  })
+})
+
+const downShell = (leases: string[], fonts: string[]) => {
+  const heldLeases = new Set(leases)
+  const heldFonts = new Set(fonts)
+  return {heldLeases, heldFonts, shell: {releaseLease: (vm: string) => void heldLeases.delete(vm), removeFonts: (vm: string) => void heldFonts.delete(vm)}}
+}
+
+describe('down', () => {
+  test('deletes the VM, its lease, and its fonts, and leaves other VMs alone', () => {
+    const tart = createFakeTart({'pr-qa-1': 'running', 'pr-qa-2': 'running'})
+    const world = downShell(['pr-qa-1', 'pr-qa-2'], ['pr-qa-1', 'pr-qa-2'])
+    down(createMacHypervisor(tart.runner), 1, world.shell)
+    expect([...tart.table.keys()]).toEqual(['pr-qa-2'])
+    expect([...world.heldLeases]).toEqual(['pr-qa-2'])
+    expect([...world.heldFonts]).toEqual(['pr-qa-2'])
+  })
+
+  test('removes the lease and fonts of a VM that no longer exists', () => {
+    const tart = createFakeTart({})
+    const world = downShell(['pr-qa-1'], ['pr-qa-1'])
+    down(createMacHypervisor(tart.runner), 1, world.shell)
+    expect([...world.heldLeases]).toEqual([])
+    expect([...world.heldFonts]).toEqual([])
   })
 })
 

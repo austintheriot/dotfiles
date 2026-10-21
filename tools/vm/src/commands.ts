@@ -4,8 +4,8 @@ import type {Command} from './args'
 import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
 import {LEGACY_BASE, vmName, type VmId} from './naming'
 import {loadSession} from './image/session-store'
-import {BOOTED_MAC_AUDIO, baseState, confirmStopped, describeVms, formatVmList, leaseId, planRestart, withOwner, type LeaseRequest} from './lease'
-import {FILE_LEASES, guardOwner, prepareLease, processTable, readOwnership} from './leases'
+import {BOOTED_MAC_AUDIO, baseState, confirmStopped, describeVms, formatVmList, planRestart, restartLease, type LeaseRequest, type StoredLease} from './lease'
+import {FILE_LEASES, FILE_SHELL, guardOwner, prepareLease, processTable, type LeaseShell} from './leases'
 import type {IHypervisor, IPlatform} from './platform/types'
 import type {Profile} from './profile-core'
 import {errorText, VmError} from './errors'
@@ -58,25 +58,28 @@ export function destroyAfterFailedBoot(hypervisor: IHypervisor, vm: string, repo
 
 const macRequest = (pr: number): LeaseRequest => ({platform: 'mac', pr, audio: BOOTED_MAC_AUDIO})
 
-function up(platform: IPlatform, pr: number, worktree: string, window: boolean, env: Env, profile: Profile): void {
-  const id: VmId = {pr, platform: 'mac'}
-  const vm = vmName(id)
-  const {hypervisor} = platform
-  if (!existsSync(worktree)) throw new VmError(`no worktree at ${worktree}`, EXIT.usage)
-  if (baseState(hypervisor.listVms(), LEGACY_BASE) === 'running') throw new VmError(`${LEGACY_BASE} is running (a vm image step is using it); retry when it stops`, EXIT.inUse)
+function takeLease(vm: string, request: LeaseRequest, env: Env, hypervisor: IHypervisor, shell: LeaseShell): StoredLease {
   try {
-    prepareLease(macRequest(pr), readOwnership(env, hypervisor), hypervisor)
+    return prepareLease(request, shell.readCaller(env), hypervisor, shell)
   } catch (error) {
     if (error instanceof VmError) throw error
     throw new VmError(`could not check who owns ${vm}, so it was not replaced: ${errorText(error)}`, EXIT.unavailable, {cause: error})
   }
-  replaceOldClone(hypervisor, vm, () => FILE_LEASES.release(id))
+}
+
+export function up(platform: IPlatform, pr: number, worktree: string, window: boolean, env: Env, profile: Profile, shell: LeaseShell = FILE_SHELL): void {
+  const vm = vmName({pr, platform: 'mac'})
+  const {hypervisor} = platform
+  if (!existsSync(worktree)) throw new VmError(`no worktree at ${worktree}`, EXIT.usage)
+  if (baseState(hypervisor.listVms(), LEGACY_BASE) === 'running') throw new VmError(`${LEGACY_BASE} is running (a vm image step is using it); retry when it stops`, EXIT.inUse)
+  const taken = takeLease(vm, macRequest(pr), env, hypervisor, shell)
+  replaceOldClone(hypervisor, vm, () => shell.store.release(taken))
   hypervisor.clone(LEGACY_BASE, vm)
   try {
     hypervisor.start(vm, {window, network: 'isolated'})
   } catch (error) {
     destroyAfterFailedBoot(hypervisor, vm)
-    FILE_LEASES.release(id)
+    shell.store.release(taken)
     throw error
   }
   platform.guest.copyCheckout(vm, worktree, profile.worktree.paths)
@@ -85,24 +88,28 @@ function up(platform: IPlatform, pr: number, worktree: string, window: boolean, 
   platform.guest.prepare(vm, guestSetup(profile, true))
 }
 
-function readOwnershipOrRefuse(vm: string, env: Env, hypervisor: IHypervisor): ReturnType<typeof readOwnership> {
+function readOwnershipOrRefuse(vm: string, env: Env, hypervisor: IHypervisor, shell: LeaseShell) {
   try {
-    return readOwnership(env, hypervisor)
+    return {vms: hypervisor.listVms(), leases: shell.store.read(), caller: shell.readCaller(env)}
   } catch (error) {
     throw new VmError(`could not check who owns ${vm}, so it was left alone: ${errorText(error)}`, EXIT.unavailable, {cause: error})
   }
 }
 
-function restart(platform: IPlatform, pr: number, window: boolean, env: Env, profile: Profile): void {
+function renewLease(id: VmId, env: Env, hypervisor: IHypervisor, shell: LeaseShell): void {
+  const vm = vmName(id)
+  const {vms, leases, caller} = readOwnershipOrRefuse(vm, env, hypervisor, shell)
+  const plan = planRestart(id, vms, leases, caller.table, caller.owner)
+  if (plan.kind === 'missing') throw new VmError(`${vm} does not exist; run vm up ${id.pr} <worktree>`, EXIT.noInput)
+  if (plan.kind === 'refused') throw new VmError(`refusing ${vm}: ${plan.reason}`, EXIT.inUse)
+  shell.store.write(restartLease(id, leases, caller.owner, macRequest(id.pr)))
+}
+
+export function restart(platform: IPlatform, pr: number, window: boolean, env: Env, profile: Profile, shell: LeaseShell = FILE_SHELL): void {
   const id: VmId = {pr, platform: 'mac'}
   const vm = vmName(id)
   const {hypervisor} = platform
-  const {vms, leases, table, owner} = readOwnershipOrRefuse(vm, env, hypervisor)
-  const plan = planRestart(id, vms, leases, table, owner)
-  if (plan.kind === 'missing') throw new VmError(`${vm} does not exist; run vm up ${pr} <worktree>`, EXIT.noInput)
-  if (plan.kind === 'refused') throw new VmError(`refusing ${vm}: ${plan.reason}`, EXIT.inUse)
-  const held = leases.find(lease => vmName(leaseId(lease)) === vm)
-  FILE_LEASES.write(withOwner(held ?? macRequest(pr), owner))
+  shell.lock.hold(id, () => renewLease(id, env, hypervisor, shell))
   platform.guest.sync(vm)
   const stop = hypervisor.stop(vm)
   const stopped = confirmStopped(id, hypervisor.listVms(), stop)
@@ -112,24 +119,25 @@ function restart(platform: IPlatform, pr: number, window: boolean, env: Env, pro
   platform.guest.prepare(vm, guestSetup(profile, false))
 }
 
-type DownShell = {releaseLease: (id: VmId) => void; removeFonts: (vm: string) => void}
+type DownShell = LeaseShell & {removeFonts: (vm: string) => void}
 
-const DOWN_SHELL: DownShell = {releaseLease: id => FILE_LEASES.release(id), removeFonts}
+const DOWN_SHELL: DownShell = {...FILE_SHELL, removeFonts}
 
-export function down(hypervisor: IHypervisor, pr: number, shell: DownShell = DOWN_SHELL): void {
+// The owner check and the release run under one lock, so no other command of this vm takes the lease between them.
+export function down(hypervisor: IHypervisor, pr: number, env: Env, shell: DownShell = DOWN_SHELL): void {
   const id: VmId = {pr, platform: 'mac'}
   const vm = vmName(id)
-  if (!hypervisor.listVms().some(entry => entry.name === vm)) {
-    shell.releaseLease(id)
+  shell.lock.hold(id, () => {
+    const checked = guardOwner(id, env, shell)
+    const exists = hypervisor.listVms().some(entry => entry.name === vm)
+    if (exists) {
+      hypervisor.stop(vm)
+      hypervisor.destroy(vm)
+    }
+    checked.forEach(stored => shell.store.release(stored))
     shell.removeFonts(vm)
-    console.log(`${vm} does not exist`)
-    return
-  }
-  hypervisor.stop(vm)
-  hypervisor.destroy(vm)
-  shell.releaseLease(id)
-  shell.removeFonts(vm)
-  console.log(`${vm} deleted`)
+    console.log(exists ? `${vm} deleted` : `${vm} does not exist`)
+  })
 }
 
 function pull(platform: IPlatform, pr: number, path: string, to: string | undefined): void {
@@ -187,13 +195,13 @@ export function ownedVm(command: VmCommand): VmId | undefined {
     case 'record-pause':
     case 'record-resume':
     case 'browser':
-    case 'down':
     case 'session-inject-electron':
       return {pr: command.pr, platform: 'mac'}
     // up and restart decide ownership through claimVm, which applies the same holder rule and also
-    // refuses a stale or unowned occupied VM.
+    // refuses a stale or unowned occupied VM. down checks the owner itself, inside the lock it holds until the release.
     case 'up':
     case 'restart':
+    case 'down':
     case 'record-rerender':
     case 'list':
     case 'image-build':
@@ -241,7 +249,7 @@ export async function execute(command: VmCommand, env: Env, readProfile: () => P
       restart(platform, command.pr, command.window, env, readProfile())
       return 0
     case 'down':
-      down(platform.hypervisor, command.pr)
+      down(platform.hypervisor, command.pr, env)
       return 0
     case 'browser':
       return platform.guest.browser(vmName({pr: command.pr, platform: 'mac'}))

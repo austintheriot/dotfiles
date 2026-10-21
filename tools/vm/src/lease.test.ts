@@ -12,31 +12,41 @@ import {
   parseLease,
   parseProcessTable,
   planReclaim,
+  checkVmOwner,
+  parseStoredLease,
   planRestart,
   qaVms,
+  restartLease,
+  shouldRelease,
   staleLeases,
   staleNotices,
   type Audio,
   type Lease,
   type Proc,
   type Stale,
+  type StoredLease,
   type VmRow
 } from './lease'
-import type {VmId} from './naming'
+import {vmName, type VmId} from './naming'
 import type {HypervisorVm} from './vm-types'
 
 const STARTED = 'Wed Oct 14 10:00:21 2026'
 const BOOTED_AUDIO: Audio = {mic: 'loopback', access: 'granted'}
 const proc = (pid: number, ppid: number, command: string, started = STARTED): Proc => ({pid, ppid, started, command})
 const mac = (pr: number): VmId => ({pr, platform: 'mac'})
-const lease = (pr: number, pid: number, started = STARTED): Lease => ({version: 2, platform: 'mac', pr, owner: {pid, started}, audio: BOOTED_AUDIO})
-const ownerless = (pr: number): Lease => ({version: 2, platform: 'mac', pr, audio: BOOTED_AUDIO})
+const raw = (pr: number, pid: number, started = STARTED): Lease => ({version: 2, platform: 'mac', pr, owner: {pid, started}, audio: BOOTED_AUDIO})
+const rawOwnerless = (pr: number): Lease => ({version: 2, platform: 'mac', pr, audio: BOOTED_AUDIO})
+const stored = (lease: Lease): StoredLease => ({file: `${vmName(leaseId(lease))}.json`, id: leaseId(lease), kind: 'known', lease})
+const lease = (pr: number, pid: number, started = STARTED): StoredLease => stored(raw(pr, pid, started))
+const ownerless = (pr: number): StoredLease => stored(rawOwnerless(pr))
 
-const v1Lease = (vm: string, pid: number): Lease => {
-  const parsed = parseLease(JSON.stringify({vm, owner: {pid, started: STARTED}}))
-  if (parsed === undefined) throw new Error(`the v1 lease for ${vm} did not parse`)
+const parsedFile = (file: string, text: string): StoredLease => {
+  const parsed = parseStoredLease(file, text)
+  if (parsed === undefined) throw new Error(`the lease file ${file} did not parse`)
   return parsed
 }
+const v1Lease = (vm: string, pid: number): StoredLease => parsedFile(`${vm}.json`, JSON.stringify({vm, owner: {pid, started: STARTED}}))
+const newerLease = (vm: string, version = 3): StoredLease => parsedFile(`${vm}.json`, JSON.stringify({version, platform: 'mac', pr: 12, holder: 'future'}))
 
 describe('parseProcessTable', () => {
   test('reads pid, parent, start time, and command from ps output', () => {
@@ -54,11 +64,11 @@ describe('parseProcessTable', () => {
 
 describe('parseLease', () => {
   test('reads a v1 lease as a mac lease with the audio a VM booted by v1 code has', () => {
-    expect(parseLease(`{"vm":"pr-qa-12","owner":{"pid":100,"started":"${STARTED}"}}`)).toStrictEqual(lease(12, 100))
+    expect(parseLease(`{"vm":"pr-qa-12","owner":{"pid":100,"started":"${STARTED}"}}`)).toStrictEqual(raw(12, 100))
   })
 
   test('reads a v1 lease that names a current mac VM', () => {
-    expect(parseLease(`{"vm":"pr-qa-7-mac","owner":{"pid":100,"started":"${STARTED}"}}`)).toStrictEqual(lease(7, 100))
+    expect(parseLease(`{"vm":"pr-qa-7-mac","owner":{"pid":100,"started":"${STARTED}"}}`)).toStrictEqual(raw(7, 100))
   })
 
   test('rejects a v1 lease for a win VM, because it has no slot', () => {
@@ -106,7 +116,9 @@ describe('parseLease', () => {
 describe('leaseId', () => {
   test('gives a v1 lease and a v2 win lease for the same PR two distinct VM ids', () => {
     const win: Lease = {version: 2, platform: 'win', pr: 12, slot: 1, audio: BOOTED_AUDIO}
-    expect([v1Lease('pr-qa-12', 100), win].map(leaseId)).toEqual([
+    const v1 = parseLease(`{"vm":"pr-qa-12","owner":{"pid":100,"started":"${STARTED}"}}`)
+    expect(v1).toBeDefined()
+    expect([v1!, win].map(leaseId)).toEqual([
       {pr: 12, platform: 'mac'},
       {pr: 12, platform: 'win'}
     ])
@@ -118,23 +130,23 @@ describe('checkOwner', () => {
   const self = {pid: 100, started: STARTED}
 
   test('allows the owner the lease names', () => {
-    expect(checkOwner(lease(1, 100), self, table)).toEqual({ok: true})
+    expect(checkOwner(raw(1, 100), self, table)).toEqual({ok: true})
   })
 
   test('refuses a caller when a different live session holds the lease, and names the holder pid', () => {
-    expect(checkOwner(lease(1, 200), self, table)).toEqual({ok: false, reason: 'pr-qa-1-mac belongs to pid 200, which is still running'})
+    expect(checkOwner(raw(1, 200), self, table)).toEqual({ok: false, reason: 'pr-qa-1-mac belongs to pid 200, which is still running'})
   })
 
   test('allows a caller when the holder exited, because a resumed session gets a new pid', () => {
-    expect(checkOwner(lease(1, 300), self, table)).toEqual({ok: true})
+    expect(checkOwner(raw(1, 300), self, table)).toEqual({ok: true})
   })
 
   test('allows a caller with no known owner on a lease with no owner', () => {
-    expect(checkOwner(ownerless(1), undefined, table)).toEqual({ok: true})
+    expect(checkOwner(rawOwnerless(1), undefined, table)).toEqual({ok: true})
   })
 
   test('refuses a caller with no known owner on a lease a live session holds', () => {
-    expect(checkOwner(lease(1, 200), undefined, table)).toEqual({ok: false, reason: 'pr-qa-1-mac belongs to pid 200, which is still running'})
+    expect(checkOwner(raw(1, 200), undefined, table)).toEqual({ok: false, reason: 'pr-qa-1-mac belongs to pid 200, which is still running'})
   })
 
   test('allows any caller when there is no lease', () => {
@@ -390,7 +402,7 @@ describe('claimVm', () => {
     expect(claimVm(mac(12), [{name: 'pr-qa-12-mac', state: 'running'}], [v1Lease('pr-qa-12', 200)], table, self)).toEqual({
       ok: false,
       refusal: 'in-use',
-      reason: 'pr-qa-12-mac belongs to pid 200, which is still running'
+      reason: 'pr-qa-12 belongs to pid 200, which is still running'
     })
   })
 
@@ -542,5 +554,124 @@ describe('legacy VM names', () => {
   test('stale hints name the PR, not the full VM name', () => {
     const notices = staleNotices(staleLeases([{name: 'pr-qa-7', state: 'running'}], [v1Lease('pr-qa-7', 300)], table))
     expect(notices.join('\n')).toContain('vm down 7')
+  })
+})
+
+describe('two live holders for one VM id', () => {
+  const table = [proc(100, 1, 'claude'), proc(200, 1, 'claude')]
+  const mine = {pid: 200, started: STARTED}
+  const orders: [string, StoredLease[]][] = [
+    ['v2 file listed first', [lease(12, 200), v1Lease('pr-qa-12', 100)]],
+    ['v1 file listed first', [v1Lease('pr-qa-12', 100), lease(12, 200)]]
+  ]
+
+  for (const [order, leases] of orders) {
+    test(`checkVmOwner refuses the v2 holder and names the VM file the other holder holds, ${order}`, () => {
+      expect(checkVmOwner(mac(12), leases, mine, table)).toEqual({ok: false, reason: 'pr-qa-12 belongs to pid 100, which is still running'})
+    })
+
+    test(`checkVmOwner refuses the v1 holder and names the v2 VM file, ${order}`, () => {
+      expect(checkVmOwner(mac(12), leases, {pid: 100, started: STARTED}, table)).toEqual({ok: false, reason: 'pr-qa-12-mac belongs to pid 200, which is still running'})
+    })
+
+    test(`claimVm refuses the v2 holder, ${order}`, () => {
+      expect(claimVm(mac(12), [{name: 'pr-qa-12-mac', state: 'running'}], leases, table, mine)).toEqual({
+        ok: false,
+        refusal: 'in-use',
+        reason: 'pr-qa-12 belongs to pid 100, which is still running'
+      })
+    })
+  }
+})
+
+describe('a lease of a version this vm cannot read', () => {
+  const table = [proc(100, 1, 'claude')]
+  const self = {pid: 100, started: STARTED}
+
+  test('reads as a holder for the VM id its file name gives', () => {
+    expect(newerLease('pr-qa-12-mac')).toEqual({file: 'pr-qa-12-mac.json', id: mac(12), kind: 'unknown-version', version: 3})
+  })
+
+  test('is skipped when its file name is not a QA VM name', () => {
+    expect(parseStoredLease('notes.json', '{"version":3}')).toBeUndefined()
+  })
+
+  test('is skipped when it is damaged, not newer', () => {
+    expect(parseStoredLease('pr-qa-12-mac.json', '{"version":2,"platform":"win","pr":12}')).toBeUndefined()
+    expect(parseStoredLease('pr-qa-12-mac.json', 'not json')).toBeUndefined()
+  })
+
+  test('keeps its stopped VM from reclaim, because its owner is unknown', () => {
+    expect(planReclaim([{name: 'pr-qa-12-mac', state: 'stopped'}], [newerLease('pr-qa-12-mac')], table)).toEqual([])
+  })
+
+  test('makes every owner check refuse', () => {
+    expect(checkVmOwner(mac(12), [newerLease('pr-qa-12-mac')], self, table)).toEqual({
+      ok: false,
+      reason: 'pr-qa-12-mac has a version 3 lease, which this vm cannot read, so its owner is unknown'
+    })
+  })
+
+  test('makes up refuse the VM id, even when its VM does not exist', () => {
+    expect(claimVm(mac(12), [], [newerLease('pr-qa-12-mac')], table, self)).toEqual({
+      ok: false,
+      refusal: 'in-use',
+      reason: 'pr-qa-12-mac has a version 3 lease, which this vm cannot read, so its owner is unknown'
+    })
+  })
+
+  test('shows in vm list as an unknown owner', () => {
+    expect(describeVms([{name: 'pr-qa-12-mac', state: 'running'}], [newerLease('pr-qa-12-mac')], table)).toEqual([
+      {vm: 'pr-qa-12-mac', state: 'running', owner: 'unknown (lease version 3)', stale: undefined}
+    ])
+  })
+})
+
+describe('restartLease', () => {
+  const owner = {pid: 100, started: STARTED}
+  const hostAudio: Lease = {version: 2, platform: 'mac', pr: 12, owner: {pid: 300, started: STARTED}, audio: {mic: 'host', access: 'prompt'}}
+  const fallback = {platform: 'mac', pr: 12, audio: BOOTED_AUDIO} as const
+
+  for (const [order, leases] of [
+    ['v1 file listed first', [v1Lease('pr-qa-12', 300), stored(hostAudio)]],
+    ['v2 file listed first', [stored(hostAudio), v1Lease('pr-qa-12', 300)]]
+  ] as const) {
+    test(`keeps the audio of the v2 lease when a v1 lease also exists, ${order}`, () => {
+      expect(restartLease(mac(12), leases, owner, fallback)).toStrictEqual({...hostAudio, owner})
+    })
+  }
+
+  test('uses the v1 lease when it is the only lease', () => {
+    expect(restartLease(mac(12), [v1Lease('pr-qa-12', 300)], owner, fallback)).toStrictEqual(raw(12, 100))
+  })
+
+  test('uses the fallback when there is no lease', () => {
+    expect(restartLease(mac(12), [], owner, fallback)).toStrictEqual(raw(12, 100))
+  })
+})
+
+describe('shouldRelease', () => {
+  test('releases the v2 file when it still names the owner that was checked', () => {
+    expect(shouldRelease(lease(12, 300), lease(12, 300))).toBe(true)
+  })
+
+  test('keeps the v2 file when another owner wrote it after the check', () => {
+    expect(shouldRelease(lease(12, 300), lease(12, 100))).toBe(false)
+  })
+
+  test('has nothing to release when the file is gone', () => {
+    expect(shouldRelease(lease(12, 300), undefined)).toBe(false)
+  })
+
+  test('never releases a v1 file, because the installed vm can still use it', () => {
+    expect(shouldRelease(v1Lease('pr-qa-12', 300), v1Lease('pr-qa-12', 300))).toBe(false)
+  })
+
+  test('never releases a lease of a version this vm cannot read', () => {
+    expect(shouldRelease(newerLease('pr-qa-12-mac'), newerLease('pr-qa-12-mac'))).toBe(false)
+  })
+
+  test('releases an ownerless v2 file that is still ownerless', () => {
+    expect(shouldRelease(ownerless(12), ownerless(12))).toBe(true)
   })
 })

@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make `vm` platform-shaped on macOS: one shared pure core, the Tart code behind a `Platform` record, the `<pr> <platform>` command surface, lease v2, admission, host file rules, audio options, and the profile changes. The Windows platform is Plan 2. Plan 2 is written after the two spikes in the spec run.
+**Goal:** Make `vm` platform-shaped on macOS: one shared pure core, the Tart code behind an `IPlatform` interface, the `<pr> <platform>` command surface, lease v2, admission, host file rules, audio options, and the profile changes. The Windows platform is Plan 2. Plan 2 is written after the two spikes in the spec run.
 
-**Architecture:** Functional core, imperative shell. The core (`args`, `naming`, `lease`, `admission`, `teardown`, `host-paths`, `image/steps`, `image/plan`, `doctor-core`, `profile`) takes plain data and returns decisions. `src/platform/mac/` holds every Tart, Softnet, and macOS guest operation behind `Platform`. `main.ts` builds a registry from the profile and narrows on the platform name. A contract suite runs the same CLI behaviors against a real Tart VM before, during, and after the refactor.
+**Architecture:** Functional core, imperative shell. The core (`args`, `naming`, `lease`, `admission`, `teardown`, `host-paths`, `image/steps`, `image/plan`, `doctor-core`, `profile`) takes plain data and returns decisions. `src/platform/mac/` holds every Tart, Softnet, and macOS guest operation behind `IPlatform`. `main.ts` builds a registry from the profile and narrows on the platform name. A contract suite runs the same CLI behaviors against a real Tart VM before, during, and after the refactor.
 
 **Tech Stack:** Bun (minimum 1.2.0), TypeScript 5.9.3, `@commander-js/extra-typings` 15.0.0, zod 3.25.76, `bun test`. Tart and Softnet on the host.
 
@@ -83,51 +83,76 @@
 - [ ] **Step 5: Run** `bun run contract`. Expected: PASS.
 - [ ] **Step 6: Commit** `config commit -m "vm: move platform code out of the core and test the import graph" -- tools/vm/src tools/vm/video`
 
-### Task 3: The `Platform` record and the mac platform behind it
+### Task 3: The `IPlatform` interface and the mac platform behind it
 
 **Files:**
-- Create: `src/platform/types.ts`, `src/platform/mac/index.ts`, `src/platform/mac/hypervisor.ts`, `src/platform/mac/guest.ts`, `src/platform/registry.ts`, `src/platform/registry.test.ts`
-- Modify: `src/commands.ts` (callers go through `Platform`), `src/main.ts`, `src/leases.ts`, `src/doctor.ts`
+- Create: `src/vm-types.ts` (core), `src/platform/types.ts`, `src/platform/mac/index.ts`, `src/platform/mac/hypervisor.ts`, `src/platform/mac/guest.ts`, `src/platform/mac/capture.ts`, `src/platform/registry.ts`, `src/platform/registry.test.ts`
+- Modify: `src/commands.ts` (callers go through `IPlatform`), `src/main.ts`, `src/leases.ts`, `src/doctor.ts`, `src/core-imports.test.ts` (add `src/vm-types.ts` to `CORE_FILES`)
 
 **Interfaces:**
 - Consumes: Task 2 module layout.
-- Produces `src/platform/types.ts`:
+- Produces `src/vm-types.ts`. These are data, so they live in the core, and core files import them:
 
 ```ts
-export type PlatformName = 'mac' | 'win'
 export type VmState = 'stopped' | 'running' | 'suspended' | 'paused' | 'transitioning' | 'missing'
 export type HypervisorVm = {name: string; state: VmState; source?: string}
 export type GuestRun = {code: number; stdoutClosed: boolean}
-export type Platform = {
-  name: PlatformName
-  capacity: {kind: 'guests'; max: number} | {kind: 'slots'}
+export type GuestCommand = {commandLine: string; cwd: 'checkout' | 'home'; stdinPiped: boolean}
+export type Capacity = {kind: 'guests'; max: number} | {kind: 'slots'}
+export type PlatformFacts = {platform: 'mac'; facts: HostFacts}
+```
+
+`PlatformName` lives here until Task 5 moves it to `src/naming.ts`. `HostFacts` moves here from `src/doctor-core.ts` if it is not already pure data there. `PlatformFacts` is the union Task 16 consumes. It gains a `win` variant in Plan 2.
+
+- Produces `src/platform/types.ts`. These are the shell boundary. Only shell files import them. Each interface uses the `I` prefix:
+
+```ts
+export interface IHypervisor {
   listVms(): HypervisorVm[]
   clone(base: string, vm: string): void
   start(vm: string, options: {window: boolean}): void
   stop(vm: string): void
   destroy(vm: string): void
-  exec(vm: string, commandLine: string, stdinPiped: boolean): Promise<GuestRun>
+}
+export interface IGuest {
+  exec(vm: string, command: GuestCommand): Promise<GuestRun>
   push(vm: string, hostFile: string, guestDir: string | undefined): string
   pull(vm: string, guestPath: string, hostFile: string): void
   copyCheckout(vm: string, checkout: string, paths: readonly string[]): void
-  capture: CaptureAdapter
   performOs(vm: string, action: OsAction): Promise<number>
   browser(vm: string): Promise<number>
-  image: {steps: readonly StepPolicy[]; base(slot?: number): string}
-  doctorFacts(): unknown
+}
+export interface ICapture { /* the operations video/cli.ts and src/recorder.ts call today */ }
+export interface IImageBuilder {
+  steps: readonly StepPolicy[]
+}
+export interface IPlatform {
+  name: PlatformName
+  capacity: Capacity
+  hypervisor: IHypervisor
+  guest: IGuest
+  capture: ICapture
+  image: IImageBuilder
+  doctorFacts(): PlatformFacts
 }
 ```
 
-`CaptureAdapter` holds the operations `video/cli.ts` and `src/recorder.ts` call today (start segment, is running, stop segment, first frame seen, screen size, stop diagnostics) with the signatures they already have. `StepPolicy` is a placeholder `{step: string}` until Task 12 defines it. `doctorFacts` returns the mac `HostFacts` today. Task 16 types it per platform.
+`ICapture` holds the operations `video/cli.ts` and `src/recorder.ts` call today (start segment, is running, stop segment, first frame seen, screen size, stop diagnostics) with the signatures they already have. `StepPolicy` is a placeholder `{step: string}` until Task 12 defines it.
 
-- `src/platform/registry.ts`: `type Registry = Partial<Record<PlatformName, Platform>>`, `buildRegistry(enabled: readonly PlatformName[], available: Record<'mac', () => Platform>): Registry`, and `platformFor(registry, name): Platform | {refuse: string; code: number}`. A name the profile does not enable gives code 78. `win` with no implementation gives 69 and `the win platform is not available in this build`.
+Boundary rules for this task:
+- `exec` takes intent, not a shell script. `commandLine` is the user's command in the guest's native shell, passed through unchanged. Each platform builds its own wrapper for `cwd` (on mac, `macExecScript` from Task 4 lives in `src/platform/mac/guest.ts`). The core never writes shell code for a guest.
+- Base image names come from `baseName` in `src/naming.ts` (Task 5), which is pure. `IImageBuilder` has no `base(slot?)` member.
+- The mac platform is built by `createMacPlatform(): IPlatform` in `src/platform/mac/index.ts`, as a plain object. Its sub-objects are built in their own files. No classes.
+- The functional core never receives an `IPlatform`. Shell files (`commands.ts`, `main.ts`, `leases.ts`, `doctor.ts`) read through the interface, pass plain data (`HypervisorVm[]`, profile text, lease records) to the core, and apply the plan the core returns.
+
+- `src/platform/registry.ts`: `type Registry = Partial<Record<PlatformName, IPlatform>>`, `buildRegistry(enabled: readonly PlatformName[], available: Record<'mac', () => IPlatform>): Registry`, and `platformFor(registry, name): IPlatform | {refuse: string; code: number}`. A name the profile does not enable gives code 78. `win` with no implementation gives 69 and `the win platform is not available in this build`.
 
 - [ ] **Step 1: Write failing tests** in `registry.test.ts`: `platformFor` returns the mac entry when enabled, 78 with `the profile does not enable win` for a disabled name, and 69 with the exact message above for an enabled `win` with no implementation.
 - [ ] **Step 2: Run** `bun test src/platform/registry.test.ts`. Expected: FAIL, module not found.
-- [ ] **Step 3: Implement** the registry, then the mac platform by moving code out of `commands.ts`, `boot.ts`, `guest.ts`, `recorder.ts`, and `leases.ts` (`tartVms` becomes `listVms`, mapping Tart `running` to `running` and everything else to `stopped`). `commands.ts` keeps orchestration only and receives `Platform` as a parameter. The command surface does not change in this task: `main.ts` always picks `mac`.
+- [ ] **Step 3: Implement** the registry, then the mac platform by moving code out of `commands.ts`, `boot.ts`, `guest.ts`, `recorder.ts`, and `leases.ts` (`tartVms` becomes `listVms`, mapping Tart `running` to `running` and everything else to `stopped`). `commands.ts` keeps orchestration only and receives `IPlatform` as a parameter. The command surface does not change in this task: `main.ts` always picks `mac`.
 - [ ] **Step 4: Run** `bun run check && bun run test`. Expected: PASS.
 - [ ] **Step 5: Run** `VM_CONTRACT_REQUIRED=1 bun run contract`. Expected: PASS.
-- [ ] **Step 6: Commit** `config commit -m "vm: put the Tart platform behind a Platform record" -- tools/vm/src`
+- [ ] **Step 6: Commit** `config commit -m "vm: put the Tart platform behind the IPlatform interface" -- tools/vm/src`
 
 ### Task 4: Pre-existing fixes
 
@@ -245,7 +270,7 @@ export const checkOwner: (lease: Lease | undefined, caller: Owner | undefined) =
   - `--mic host` with stdin that is not a terminal: the parse succeeds, and `main.ts` exits 69. Test that rule as a pure function `micHostAllowed(stdinIsTty: boolean)`.
   - `recordOutput(id: VmId, step: string): string` (new, in `src/naming.ts`) gives `PULL_DIR/pr-qa-7-mac-step-2a.mp4`, and the mac and win outputs for one PR and step differ.
 - [ ] **Step 2: Run** `bun test src/args.test.ts`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Detect the pre-change form before commander runs: when the second word is digits and the third word is not `mac` or `win`, return the 64 exit with the rewritten command line. `vm record stop` prints only the output path on stdout and moves status lines to stderr. The segment file pattern (`segment-<n>.mov` on mac) becomes a `CaptureAdapter` field. `main.ts` resolves the platform through `platformFor` and switches on `command.kind` and `target.platform` exhaustively (`satisfies never` in the default branch). Change `vmArgs` in the contract harness to `[verb, String(CONTRACT_PR), target.platform, ...rest]`.
+- [ ] **Step 3: Implement.** Detect the pre-change form before commander runs: when the second word is digits and the third word is not `mac` or `win`, return the 64 exit with the rewritten command line. `vm record stop` prints only the output path on stdout and moves status lines to stderr. The segment file pattern (`segment-<n>.mov` on mac) becomes an `ICapture` field. `main.ts` resolves the platform through `platformFor` and switches on `command.kind` and `target.platform` exhaustively (`satisfies never` in the default branch). Change `vmArgs` in the contract harness to `[verb, String(CONTRACT_PR), target.platform, ...rest]`.
 - [ ] **Step 4: Run** `bun run check && bun run test`. Expected: PASS.
 - [ ] **Step 5: Run** `VM_CONTRACT_REQUIRED=1 bun run contract`. Expected: PASS.
 - [ ] **Step 6: Commit** `config commit -m "vm: name every VM by PR and platform on the command line" -- tools/vm/src tools/vm/contract`
@@ -293,7 +318,7 @@ export type Slot = {slot: number; vm: string; owner?: Owner}
 export type DiskFacts = {freeBytes: number; runningClones: Record<PlatformName, number>; reclaimableBytes: number}
 export const DISK = {thresholdBytes: 10 * 2 ** 30, headroomPerCloneBytes: {mac: 0, win: 5 * 2 ** 30}, hardFloorBytes: 3 * 2 ** 30}
 export const diskOk: (facts: DiskFacts) => boolean
-export type AdmitInput = {id: VmId; capacity: Platform['capacity']; winCapacity?: WinCapacity; vms: HypervisorVm[]; leases: Lease[]; slots: Slot[]; disk: DiskFacts}
+export type AdmitInput = {id: VmId; capacity: Capacity; winCapacity?: WinCapacity; vms: HypervisorVm[]; leases: Lease[]; slots: Slot[]; disk: DiskFacts}
 export type Admit = {kind: 'admit'; slot?: number} | {kind: 'refuse'; reason: string; code: 73 | 74 | 75}
 export const admit: (input: AdmitInput) => Admit
 ```

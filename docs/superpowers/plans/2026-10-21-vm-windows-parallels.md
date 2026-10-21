@@ -175,6 +175,26 @@ Boundary rules for this task:
 - [ ] **Step 4: Run** `bun run check && bun run test`. Expected: PASS.
 - [ ] **Step 5: Commit** `config commit -m "vm: per-VM fonts, a cd that cannot fall through, and a TTY-only retry note" -- tools/vm/src`
 
+### Task 4a: Never auto-reclaim an occupied VM
+
+Owner decision 2026-10-21: when a Claude session is resumed, it gets a new pid, so its lease names a dead owner while the session still uses the VM. Today `planReclaim` deletes any VM whose lease owner exited, even a running one.
+
+**Files:**
+- Modify: `src/lease.ts` (`planReclaim`, `VmRow`), `src/leases.ts`, `src/commands.ts` (`list` output)
+- Test: `src/lease.test.ts`
+
+**Interfaces:**
+- Produces: `planReclaim(vms, leases, table): Reclaim[]` keeps its signature. A new pure `staleLeases(vms, leases, table): Stale[]`, where `Stale = {vm: string; ownerPid: number; state: VmState}`.
+
+- [ ] **Step 1: Write failing tests:**
+  - A leased VM whose owner pid exited and whose state is `running`, `suspended`, or transitioning: `planReclaim` returns no entry for it, and `staleLeases` returns one entry with that pid and state.
+  - A leased VM whose owner exited and whose state is `stopped`: `planReclaim` still reclaims it, with the existing reason text.
+  - A lease-less stopped VM: still reclaimed. A lease-less occupied VM: still refused, as today.
+- [ ] **Step 2: Run** `bun run test`. Expected: the new tests FAIL.
+- [ ] **Step 3: Implement.** `planReclaim` returns an entry only when `occupied(vm.state)` is false. `vm list` marks each stale lease with `stale (owner <pid> exited)`. `vm up` for a different PR prints one stderr line per stale VM and continues. Only `vm down <pr>` deletes an occupied VM.
+- [ ] **Step 4: Run** `bun run check && bun run test`, then `VM_CONTRACT_REQUIRED=1 bun run contract`. Expected: PASS. Record `tart list` before and after the contract run.
+- [ ] **Step 5: Commit** `git commit -m "vm: never reclaim an occupied VM, flag stale leases" -- tools/vm/src`
+
 ### Task 5: VM naming
 
 **Files:**

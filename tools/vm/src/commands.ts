@@ -44,7 +44,8 @@ export function replaceOldClone(hypervisor: IHypervisor, vm: string, release: (v
   }
 }
 
-export const removeFonts = (vm: string, root: string = PULL_DIR): void => rmSync(fontsDir(vm, root), {recursive: true, force: true})
+// The root exists only so a test can point at a temp dir. Production always deletes under PULL_DIR.
+export const removeFonts =(vm: string, root: string = PULL_DIR): void => rmSync(fontsDir(vm, root), {recursive: true, force: true})
 
 export function destroyAfterFailedBoot(hypervisor: IHypervisor, vm: string, report: (message: string) => void = warn): void {
   try {
@@ -60,7 +61,7 @@ function up(platform: IPlatform, pr: number, worktree: string, window: boolean, 
   if (!existsSync(worktree)) throw new VmError(`no worktree at ${worktree}`, EXIT.usage)
   if (baseState(hypervisor.listVms(), BASE_IMAGE) === 'running') throw new VmError(`${BASE_IMAGE} is running (a vm image step is using it); retry when it stops`, EXIT.inUse)
   try {
-    prepareLease(vm, env, hypervisor)
+    prepareLease(vm, readOwnership(env, hypervisor), hypervisor)
   } catch (error) {
     if (error instanceof VmError) throw error
     throw new VmError(`could not check who owns ${vm}, so it was not replaced: ${errorText(error)}`, EXIT.unavailable, {cause: error})

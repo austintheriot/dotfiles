@@ -173,12 +173,15 @@ describe('staleNotices', () => {
     {vm: 'pr-qa-2', ownerPid: 301, state: 'suspended'}
   ]
 
-  test('names each stale VM other than the one up is bringing up, one line each', () => {
-    expect(staleNotices('pr-qa-2', stale)).toEqual(['pr-qa-1 is running, stale (owner 300 exited). vm up leaves it alone. If nothing uses it, run vm down 1'])
+  test('names each stale VM, one line each, with the fact the stale refusal states', () => {
+    expect(staleNotices(stale)).toEqual([
+      'pr-qa-1 is running and its owner, pid 300, exited. vm up leaves it alone. If nothing uses it, run vm down 1',
+      'pr-qa-2 is suspended and its owner, pid 301, exited. vm up leaves it alone. If nothing uses it, run vm down 2'
+    ])
   })
 
   test('is empty when nothing is stale', () => {
-    expect(staleNotices('pr-qa-1', [])).toEqual([])
+    expect(staleNotices([])).toEqual([])
   })
 })
 
@@ -211,6 +214,7 @@ describe('claimVm', () => {
   test('refuses a VM another running session owns', () => {
     expect(claimVm('pr-qa-1', [{name: 'pr-qa-1', state: 'running'}], [lease('pr-qa-1', 200)], table, self)).toEqual({
       ok: false,
+      refusal: 'in-use',
       reason: 'pr-qa-1 belongs to pid 200, which is still running'
     })
   })
@@ -218,6 +222,7 @@ describe('claimVm', () => {
   test('refuses a running VM with no lease, because its owner is unknown', () => {
     expect(claimVm('pr-qa-1', [{name: 'pr-qa-1', state: 'running'}], [], table, self)).toEqual({
       ok: false,
+      refusal: 'in-use',
       reason: 'pr-qa-1 is running and has no lease, so its owner is unknown. If nothing uses it, run vm down 1, then vm up'
     })
   })
@@ -225,12 +230,22 @@ describe('claimVm', () => {
   test('refuses a suspended VM with no lease and names its real state', () => {
     expect(claimVm('pr-qa-1', [{name: 'pr-qa-1', state: 'suspended'}], [], table, self)).toEqual({
       ok: false,
+      refusal: 'in-use',
       reason: 'pr-qa-1 is suspended and has no lease, so its owner is unknown. If nothing uses it, run vm down 1, then vm up'
     })
   })
 
-  test('allows a VM whose owner exited', () => {
-    expect(claimVm('pr-qa-1', [{name: 'pr-qa-1', state: 'running'}], [lease('pr-qa-1', 300)], table, self)).toEqual({ok: true})
+  test('allows a stopped VM whose owner exited', () => {
+    expect(claimVm('pr-qa-1', [{name: 'pr-qa-1', state: 'stopped'}], [lease('pr-qa-1', 300)], table, self)).toEqual({ok: true})
+  })
+
+  test('refuses an occupied VM whose owner exited as stale, because a resumed session can still use it', () => {
+    for (const state of ['running', 'suspended', 'paused', 'transitioning'] as const)
+      expect(claimVm('pr-qa-1', [{name: 'pr-qa-1', state}], [lease('pr-qa-1', 300)], table, self)).toEqual({
+        ok: false,
+        refusal: 'stale',
+        reason: `pr-qa-1 is ${state} and its owner, pid 300, exited. A resumed session gets a new pid and can still use it. If nothing uses it, run vm down 1, then vm up`
+      })
   })
 
   test('refuses another session even when the caller has no known owner', () => {
@@ -259,6 +274,10 @@ describe('planRestart', () => {
       kind: 'refused',
       reason: 'pr-qa-1 belongs to pid 200, which is still running'
     })
+  })
+
+  test('restarts an occupied VM whose owner exited, because restart deletes nothing and a resumed session needs it', () => {
+    expect(planRestart('pr-qa-1', [{name: 'pr-qa-1', state: 'running'}], [lease('pr-qa-1', 300)], table, self)).toEqual({kind: 'restart'})
   })
 
   test('refuses a running VM with no lease, because its owner is unknown', () => {

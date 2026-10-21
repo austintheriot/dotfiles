@@ -1,0 +1,126 @@
+import {afterAll, beforeAll, describe, expect, test} from 'bun:test'
+import {createHash} from 'node:crypto'
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {bringDown, bringUp, CONTRACT_PR, leaseFileExists, runVm, runVmThroughHead, skipUnless, tartHasVm, vmArgs, withVm, type Target} from './harness'
+
+const target: Target = {platform: 'mac'}
+const skipReason = skipUnless(target)
+const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+const guestHash = (output: Uint8Array) => decode(output).trim().split(/\s+/)[0] ?? ''
+const exec = (command: string, stdin?: Uint8Array) => runVm(vmArgs('exec', target, [command]), stdin === undefined ? {} : {stdin})
+const shellQuote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
+describe.skipIf(skipReason !== undefined)('mac contract: lifecycle', () => {
+  test('up then down leaves no VM and no lease', async () => {
+    await withVm(target, async () => {
+      expect(tartHasVm(`pr-qa-${CONTRACT_PR}`)).toBe(true)
+    })
+    expect(tartHasVm(`pr-qa-${CONTRACT_PR}`)).toBe(false)
+    expect(leaseFileExists()).toBe(false)
+  })
+})
+
+describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
+  beforeAll(() => bringUp(target))
+  afterAll(() => bringDown(target))
+
+  test('exec returns the guest exit code', async () => {
+    for (const code of [0, 3, 255]) expect((await exec(`exit ${code}`)).code).toBe(code)
+  })
+
+  test('exec stdout carries binary bytes unchanged', async () => {
+    const received = await exec('head -c 65536 /dev/urandom | tee /tmp/contract-bin')
+    expect(received.code).toBe(0)
+    expect(received.stdout.length).toBe(65536)
+    const hashed = await exec('shasum -a 256 < /tmp/contract-bin')
+    expect(guestHash(hashed.stdout)).toBe(sha256(received.stdout))
+  })
+
+  test('exec stdin carries binary bytes unchanged', async () => {
+    const sent = crypto.getRandomValues(new Uint8Array(1024 * 1024))
+    const hashed = await exec('shasum -a 256', sent)
+    expect(hashed.code).toBe(0)
+    expect(guestHash(hashed.stdout)).toBe(sha256(sent))
+  })
+
+  test('exec with no stdin, or an empty one, reads end of file at once', async () => {
+    for (const stdin of [undefined, new Uint8Array(0)]) {
+      const result = await exec('cat', stdin)
+      expect(result.code).toBe(0)
+      expect(result.stdout.length).toBe(0)
+    }
+  })
+
+  test('exec delivers quoted text byte for byte', async () => {
+    const corpus = [
+      `it's "quoted" and 'single'`,
+      'literal $HOME and `backticks` and \\backslash',
+      'literal %VAR% and !history and *glob*',
+      'café é 日本語 مرحبا',
+      'rocket \u{1F680} and family \u{1F468}‍\u{1F469}‍\u{1F467}',
+      'line one\nline two\n\nline four',
+      'The quick brown fox, "jumps" over the lazy dog\'s $PATH. '.repeat(55)
+    ]
+    expect(corpus.at(-1)?.length).toBeGreaterThan(3000)
+    for (const text of corpus) {
+      const result = await exec(`printf %s ${shellQuote(text)}`)
+      expect(result.code).toBe(0)
+      expect(decode(result.stdout)).toBe(text)
+    }
+  })
+
+  test('a closed host pipe ends exec with 141 and stops the guest command', async () => {
+    const result = await runVmThroughHead(vmArgs('exec', target, ['yes']))
+    expect(result.code).toBe(141)
+    let running = true
+    for (let attempt = 0; attempt < 10 && running; attempt++) {
+      running = decode((await exec('pgrep -x yes || true')).stdout).trim() !== ''
+      if (running) await sleep(1000)
+    }
+    expect(running).toBe(false)
+  })
+
+  test('pull copies a guest file byte for byte', async () => {
+    const written = await exec('head -c 4096 /dev/urandom > /tmp/contract-pull.bin && shasum -a 256 < /tmp/contract-pull.bin')
+    expect(written.code).toBe(0)
+    const destination = mkdtempSync(join(tmpdir(), 'vm-contract-pull-'))
+    try {
+      const pulled = await runVm(vmArgs('pull', target, ['/tmp/contract-pull.bin', '--to', destination]))
+      expect(pulled.code).toBe(0)
+      expect(sha256(readFileSync(join(destination, 'contract-pull.bin')))).toBe(guestHash(written.stdout))
+    } finally {
+      rmSync(destination, {recursive: true, force: true})
+    }
+  })
+
+  test('a 3 second recording step becomes an MP4 with one video stream', async () => {
+    const step = 'contract-step'
+    const output = `/tmp/pr-review-qa/pr-qa-${CONTRACT_PR}-step-${step}.mp4`
+    try {
+      const beforeStart = Date.now()
+      const started = await runVm(vmArgs('record start', target, [step, 'contract caption']))
+      expect(started.code).toBe(0)
+      const afterStart = Date.now()
+      await sleep(3000)
+      const beforeStop = Date.now()
+      const stopped = await runVm(vmArgs('record stop', target, []))
+      expect(stopped.code).toBe(0)
+      const probe = Bun.spawnSync(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type:format=duration', '-of', 'json', output])
+      expect(probe.exitCode).toBe(0)
+      const facts = JSON.parse(probe.stdout.toString()) as {streams: {codec_type: string}[]; format: {duration: string}}
+      expect(facts.streams.filter(stream => stream.codec_type === 'video').length).toBe(1)
+      const duration = Number(facts.format.duration)
+      const shortestWall = (beforeStop - afterStart) / 1000
+      const longestWall = (beforeStop - beforeStart) / 1000
+      expect(duration).toBeGreaterThanOrEqual(shortestWall - 1)
+      expect(duration).toBeLessThanOrEqual(longestWall + 1)
+    } finally {
+      rmSync(output, {force: true})
+      rmSync(`/tmp/pr-review-qa/pr-qa-${CONTRACT_PR}-video`, {recursive: true, force: true})
+    }
+  })
+})

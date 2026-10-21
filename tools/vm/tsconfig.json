@@ -17,5 +17,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "video/*.ts", "guest/*.ts"]
+  "include": ["src/**/*.ts", "video/*.ts", "guest/*.ts", "contract/*.ts"]
 }

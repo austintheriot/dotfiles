@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "bun test"
+    "test": "bun test",
+    "contract": "bun test ./contract/*.contract.ts --timeout 600000"
   },
   "dependencies": {
     "@commander-js/extra-typings": "15.0.0",

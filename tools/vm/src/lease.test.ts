@@ -671,7 +671,12 @@ describe('shouldRelease', () => {
     expect(shouldRelease(newerLease('pr-qa-12-mac'), newerLease('pr-qa-12-mac'))).toBe(false)
   })
 
-  test('releases an ownerless v2 file that is still ownerless', () => {
+  test('releases an ownerless v2 file that still holds the same lease', () => {
     expect(shouldRelease(ownerless(12), ownerless(12))).toBe(true)
+  })
+
+  test('keeps an ownerless v2 file that another ownerless up rewrote with other content', () => {
+    const rewritten = stored({version: 2, platform: 'mac', pr: 12, audio: {mic: 'host', access: 'prompt'}})
+    expect(shouldRelease(ownerless(12), rewritten)).toBe(false)
   })
 })

@@ -35,14 +35,22 @@ const collectingReport = () => {
   return {notes, warnings, report: {note: (message: string) => void notes.push(message), warn: (message: string) => void warnings.push(message)}}
 }
 
-function setup(vms: Record<string, VmState>, leases: StoredLease[], {owner}: {owner: Owner | undefined} = {owner: SELF}) {
+type World = {tart: ReturnType<typeof createFakeTart>; store: ReturnType<typeof createMemoryLeases>}
+type SetupOptions = {owner: Owner | undefined; freshTable?: Proc[]; afterFirstRead?: (world: World) => void}
+
+// afterFirstRead runs right after prepareLease takes its first snapshot, so a test can act as another session in that gap.
+function setup(vms: Record<string, VmState>, leases: StoredLease[], {owner, freshTable = TABLE, afterFirstRead}: SetupOptions = {owner: SELF}) {
   const tart = createFakeTart(vms)
   const hypervisor = createMacHypervisor(tart.runner)
-  const store = createMemoryLeases(leases)
+  const reads = {count: 0}
+  const store = createMemoryLeases(leases, () => {
+    reads.count += 1
+    if (reads.count === 1) afterFirstRead?.({tart, store})
+  })
   const lock = createMemoryLock()
   const sinks = collectingReport()
   const caller: Caller = {table: TABLE, owner}
-  const prepare = (pr: number) => prepareLease(macRequest(pr), caller, hypervisor, {store: store.store, lock: lock.lock}, sinks.report)
+  const prepare = (pr: number) => prepareLease(macRequest(pr), caller, hypervisor, {store: store.store, lock: lock.lock, readTable: () => freshTable}, sinks.report)
   return {tart, store, lock, sinks, prepare}
 }
 
@@ -134,12 +142,54 @@ describe('prepareLease for vm up', () => {
     const refusals: number[] = []
     const store = createMemoryLeases([], () => {
       if (refusals.length > 0) return
-      refusals.push(refusalFrom(() => prepareLease(macRequest(12), {table: TABLE, owner: OTHER}, hypervisor, {store: store.store, lock: lock.lock}, sinks.report)).exitCode)
+      refusals.push(refusalFrom(() => prepareLease(macRequest(12), {table: TABLE, owner: OTHER}, hypervisor, {store: store.store, lock: lock.lock, readTable: () => TABLE}, sinks.report)).exitCode)
     })
-    prepareLease(macRequest(12), {table: TABLE, owner: SELF}, hypervisor, {store: store.store, lock: lock.lock}, sinks.report)
+    prepareLease(macRequest(12), {table: TABLE, owner: SELF}, hypervisor, {store: store.store, lock: lock.lock, readTable: () => TABLE}, sinks.report)
     expect(refusals).toEqual([EXIT.inUse])
     expect([...store.files.values()]).toEqual([stored(macLease(12, SELF))])
     expect([...lock.held]).toEqual([])
+  })
+
+  test('leaves a VM alone that another up cloned and booted after the first snapshot', () => {
+    const world = setup({'pr-qa-2-mac': 'stopped'}, [exitedLease(2)], {
+      owner: SELF,
+      afterFirstRead: ({tart, store}) => {
+        store.store.write(macLease(2, OTHER))
+        tart.table.set('pr-qa-2-mac', 'running')
+      }
+    })
+    world.prepare(1)
+    expect([...world.tart.table]).toEqual([['pr-qa-2-mac', 'running']])
+    expect(world.store.files.get('pr-qa-2-mac.json')).toEqual(stored(macLease(2, OTHER)))
+    expect(world.sinks.notes).toEqual([])
+  })
+
+  test('leaves a stopped VM alone when a fresh read shows its new owner, who started after the first process table', () => {
+    const resumed: Owner = {pid: 400, started: STARTED}
+    const world = setup({'pr-qa-2-mac': 'stopped'}, [exitedLease(2)], {
+      owner: SELF,
+      freshTable: [...TABLE, {pid: 400, ppid: 1, started: STARTED, command: 'claude'}],
+      afterFirstRead: ({store}) => void store.store.write(macLease(2, resumed))
+    })
+    world.prepare(1)
+    expect([...world.tart.table]).toEqual([['pr-qa-2-mac', 'stopped']])
+    expect(world.store.files.get('pr-qa-2-mac.json')).toEqual(stored(macLease(2, resumed)))
+  })
+
+  test('skips the reclaim of a VM whose lock another vm command holds', () => {
+    const world = setup({'pr-qa-2-mac': 'stopped'}, [exitedLease(2)])
+    world.lock.held.add('pr-qa-2-mac')
+    world.prepare(1)
+    expect([...world.tart.table]).toEqual([['pr-qa-2-mac', 'stopped']])
+    expect(world.store.files.get('pr-qa-2-mac.json')).toEqual(exitedLease(2))
+    expect(world.sinks.notes).toEqual(['left pr-qa-2-mac alone: another vm command holds its lock'])
+  })
+
+  test('keeps its own ownerless lease when it reclaims the old ownerless clone of its VM id', () => {
+    const world = setup({'pr-qa-1-mac': 'stopped'}, [stored(macLease(1, undefined))], {owner: undefined})
+    world.prepare(1)
+    expect([...world.tart.table.keys()]).toEqual([])
+    expect(heldLeases(world)).toStrictEqual([stored(macLease(1, undefined))])
   })
 })
 
@@ -288,10 +338,15 @@ const fakeClock = (onSleep: (elapsedMs: number) => void = () => {}) => {
 
 const lockOptions = (clock: {now: () => number; sleep: (ms: number) => void}, alive: (pid: number) => boolean) => ({pid: 4242, isAlive: alive, clock, timeoutMs: 30_000, pollMs: 250})
 
+const LOCK = 'pr-qa-12-mac.lock'
+
 const plantLock = (dir: string, pid: number | undefined) => {
-  mkdirSync(join(dir, 'pr-qa-12-mac.lock'), {recursive: true})
-  if (pid !== undefined) writeFileSync(join(dir, 'pr-qa-12-mac.lock', 'pid'), `${pid}\n`)
+  rmSync(join(dir, LOCK), {recursive: true, force: true})
+  mkdirSync(join(dir, LOCK), {recursive: true})
+  writeFileSync(join(dir, LOCK, 'pid'), pid === undefined ? '' : `${pid}\n`)
 }
+
+const lockPid = (dir: string) => readFileSync(join(dir, LOCK, 'pid'), 'utf8')
 
 describe('fileLeaseLock', () => {
   test('holds a lock directory with its pid while the body runs, and removes it after', () => {
@@ -347,6 +402,74 @@ describe('fileLeaseLock', () => {
     })
   })
 
+  test('creates the lock in one rename, so the lock directory never exists without its pid and no temp directory stays', () => {
+    withLeaseDir(dir => {
+      const lock = fileLeaseLock(dir, lockOptions(fakeClock().clock, () => true))
+      const seen = lock.hold(MAC12, () => ({entries: readdirSync(dir), inside: readdirSync(join(dir, LOCK)), pid: lockPid(dir)}))
+      expect(seen).toEqual({entries: [LOCK], inside: ['pid'], pid: '4242\n'})
+      expect(readdirSync(dir)).toEqual([])
+    })
+  })
+
+  test('tryHold reports busy at once when the rename meets a live lock, and leaves no temp directory', () => {
+    withLeaseDir(dir => {
+      plantLock(dir, 555)
+      const clock = fakeClock()
+      const lock = fileLeaseLock(dir, lockOptions(clock.clock, () => true))
+      expect(lock.tryHold(MAC12, () => 'ran')).toEqual({held: false})
+      expect(clock.state.sleeps).toBe(0)
+      expect(readdirSync(dir)).toEqual([LOCK])
+      expect(lockPid(dir)).toBe('555\n')
+    })
+  })
+
+  test('tryHold takes a free lock, runs the body, and removes the lock', () => {
+    withLeaseDir(dir => {
+      const lock = fileLeaseLock(dir, lockOptions(fakeClock().clock, () => true))
+      expect(lock.tryHold(MAC12, () => lockPid(dir))).toEqual({held: true, result: '4242\n'})
+      expect(readdirSync(dir)).toEqual([])
+    })
+  })
+
+  test('lets only one of two commands that break one stale lock hold it', () => {
+    withLeaseDir(dir => {
+      plantLock(dir, 999)
+      const first = {done: false}
+      const alive = (pid: number) => {
+        if (pid === 999 && !first.done) {
+          first.done = true
+          plantLock(dir, 1111)
+        }
+        return pid !== 999
+      }
+      const lock = fileLeaseLock(dir, lockOptions(fakeClock().clock, alive))
+      expect(lock.tryHold(MAC12, () => 'ran')).toEqual({held: false})
+      expect(lockPid(dir)).toBe('1111\n')
+      expect(readdirSync(dir)).toEqual([LOCK])
+    })
+  })
+
+  test('does not break a stale lock while another command holds the break guard', () => {
+    withLeaseDir(dir => {
+      plantLock(dir, 999)
+      mkdirSync(join(dir, `${LOCK}.break`))
+      const lock = fileLeaseLock(dir, lockOptions(fakeClock().clock, pid => pid !== 999))
+      expect(refusalFrom(() => lock.hold(MAC12, () => 'ran'))).toEqual({
+        exitCode: EXIT.inUse,
+        message: `pr-qa-12-mac is locked by pid 999, which exited, and another vm command holds ${join(dir, `${LOCK}.break`)}. If no vm command runs, remove it`
+      })
+      expect(lockPid(dir)).toBe('999\n')
+    })
+  })
+
+  test('removes only its own lock when it lets go', () => {
+    withLeaseDir(dir => {
+      const lock = fileLeaseLock(dir, lockOptions(fakeClock().clock, () => true))
+      lock.hold(MAC12, () => plantLock(dir, 777))
+      expect(lockPid(dir)).toBe('777\n')
+    })
+  })
+
   test('exits 73 and names the lock directory when the lock has no pid', () => {
     withLeaseDir(dir => {
       plantLock(dir, undefined)
@@ -361,7 +484,7 @@ describe('fileLeaseLock', () => {
 
 const testShell = (leases: StoredLease[], readTable: () => Proc[] = () => TABLE): LeaseShell & {files: Map<string, StoredLease>} => {
   const memory = createMemoryLeases(leases)
-  return {files: memory.files, store: memory.store, lock: createMemoryLock().lock, readCaller: env => callerFrom(env, readTable())}
+  return {files: memory.files, store: memory.store, lock: createMemoryLock().lock, readTable, readCaller: env => callerFrom(env, readTable())}
 }
 
 describe('guardOwner', () => {

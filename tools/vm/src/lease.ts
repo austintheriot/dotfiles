@@ -97,8 +97,15 @@ export function parseStoredLease(file: string, text: string): StoredLease | unde
 
 export const sameVmId = (left: VmId, right: VmId) => left.pr === right.pr && left.platform === right.platform
 const sameOwner = (left: Owner, right: Owner) => left.pid === right.pid && left.started === right.started
-const sameOptionalOwner = (left: Owner | undefined, right: Owner | undefined) =>
-  left === undefined || right === undefined ? left === right : sameOwner(left, right)
+const slotOf = (lease: Lease): number | undefined => (lease.platform === 'win' ? lease.slot : undefined)
+const sameContent = (left: Lease, right: Lease) =>
+  left.platform === right.platform && left.pr === right.pr && slotOf(left) === slotOf(right) && left.audio.mic === right.audio.mic && left.audio.access === right.audio.access
+
+// Two ownerless leases have no owner to compare, so only identical content counts as the same lease.
+const sameHolder = (left: Lease, right: Lease) => {
+  if (left.owner === undefined || right.owner === undefined) return left.owner === right.owner && sameContent(left, right)
+  return sameOwner(left.owner, right.owner)
+}
 const asOwner = (entry: Proc): Owner => ({pid: entry.pid, started: entry.started})
 const isClaude = (entry: Proc) => entry.command.split('/').at(-1) === 'claude'
 
@@ -177,7 +184,7 @@ export function checkVmOwner(id: VmId, leases: readonly StoredLease[], caller: O
 export function shouldRelease(checked: StoredLease, current: StoredLease | undefined): boolean {
   if (checked.kind !== 'known' || checked.file !== leaseFile(checked.id)) return false
   if (current === undefined || current.kind !== 'known') return false
-  return sameOptionalOwner(checked.lease.owner, current.lease.owner)
+  return sameHolder(checked.lease, current.lease)
 }
 
 // Restart keeps the audio the VM booted with, which only the v2 lease records.

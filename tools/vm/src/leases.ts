@@ -19,11 +19,11 @@ import {
   type LeaseRequest,
   type Owner,
   type Proc,
+  type Reclaim,
   type StoredLease
 } from './lease'
 import {vmName, type VmId} from './naming'
 import type {IHypervisor} from './platform/types'
-import type {HypervisorVm} from './vm-types'
 import {errorText, VmError} from './errors'
 import {output, warn} from './proc'
 
@@ -105,9 +105,14 @@ export const fileLeaseStore = (dir: string, report: (message: string) => void = 
 
 export const FILE_LEASES = fileLeaseStore(LEASE_DIR)
 
+export type LockAttempt<Result> = {held: true; result: Result} | {held: false}
+
 // Serializes the commands of this vm on one VM id. The installed vm takes no lock.
 export interface ILeaseLock {
+  // Waits for the lock, and throws a VmError with exit 73 when it stays busy.
   hold<Result>(id: VmId, body: () => Result): Result
+  // Never waits: a busy lock gives {held: false} and the body does not run.
+  tryHold<Result>(id: VmId, body: () => Result): LockAttempt<Result>
 }
 
 export type LockClock = {now: () => number; sleep: (ms: number) => void}
@@ -140,59 +145,110 @@ function lockHolder(lockPath: string): number | undefined {
   }
 }
 
+const isBusy = (error: unknown) => errorCode(error) === 'ENOTEMPTY' || errorCode(error) === 'EEXIST'
+
+// The pid goes into a temp directory first, and a rename moves it into place. A rename onto an existing,
+// non-empty lock fails, so the lock is created in one step and never exists without its pid.
 function tryTake(lockPath: string, pid: number): boolean {
+  const temp = `${lockPath}.take.${pid}.${randomUUID()}`
+  mkdirSync(temp)
   try {
-    mkdirSync(lockPath)
-  } catch (error) {
-    if (errorCode(error) === 'EEXIST') return false
-    throw error
-  }
-  try {
-    writeFileSync(join(lockPath, 'pid'), `${pid}\n`)
+    writeFileSync(join(temp, 'pid'), `${pid}\n`)
+    renameSync(temp, lockPath)
     return true
   } catch (error) {
-    rmSync(lockPath, {recursive: true, force: true})
+    rmSync(temp, {recursive: true, force: true})
+    if (isBusy(error)) return false
     throw error
   }
 }
 
-function lockTimeout(vm: string, lockPath: string, holder: number | undefined): VmError {
-  if (holder === undefined) return new VmError(`${vm} is locked, and the lock names no pid. If no vm command runs, remove ${lockPath}`, EXIT.inUse)
-  return new VmError(`${vm} is locked by pid ${holder}, which is still running. Retry when it finishes`, EXIT.inUse)
+// A rename moves the lock away in one step, so a concurrent rename never lands in a half-removed directory.
+function discard(lockPath: string): void {
+  const trash = `${lockPath}.trash.${randomUUID()}`
+  try {
+    renameSync(lockPath, trash)
+  } catch (error) {
+    if (isMissing(error)) return
+    throw error
+  }
+  rmSync(trash, {recursive: true, force: true})
 }
 
-// A lock whose pid exited is broken once. A lock with no pid can belong to a command that has not written
-// its pid yet, so it is never broken.
+// Only the holder of the break guard removes a lock that names a dead pid, and it reads the pid again under
+// the guard, so two breakers never both remove a lock and a fresh lock is never removed.
+function breakStale(lockPath: string, deadPid: number): void {
+  const guard = `${lockPath}.break`
+  try {
+    mkdirSync(guard)
+  } catch (error) {
+    if (errorCode(error) === 'EEXIST') return
+    throw error
+  }
+  try {
+    if (lockHolder(lockPath) === deadPid) discard(lockPath)
+  } finally {
+    rmSync(guard, {recursive: true, force: true})
+  }
+}
+
+function takeNow(lockPath: string, options: LockOptions): boolean {
+  if (tryTake(lockPath, options.pid)) return true
+  const holder = lockHolder(lockPath)
+  if (holder === undefined || options.isAlive(holder)) return false
+  breakStale(lockPath, holder)
+  return tryTake(lockPath, options.pid)
+}
+
+function lockTimeout(vm: string, lockPath: string, options: LockOptions): VmError {
+  const holder = lockHolder(lockPath)
+  if (holder === undefined) return new VmError(`${vm} is locked, and the lock names no pid. If no vm command runs, remove ${lockPath}`, EXIT.inUse)
+  if (options.isAlive(holder)) return new VmError(`${vm} is locked by pid ${holder}, which is still running. Retry when it finishes`, EXIT.inUse)
+  return new VmError(`${vm} is locked by pid ${holder}, which exited, and another vm command holds ${lockPath}.break. If no vm command runs, remove it`, EXIT.inUse)
+}
+
 function acquire(lockPath: string, vm: string, options: LockOptions): void {
   const deadline = options.clock.now() + options.timeoutMs
-  const attempt = (broken: boolean): void => {
-    if (tryTake(lockPath, options.pid)) return
-    const holder = lockHolder(lockPath)
-    if (holder !== undefined && !broken && !options.isAlive(holder)) {
-      rmSync(lockPath, {recursive: true, force: true})
-      return attempt(true)
-    }
-    if (options.clock.now() >= deadline) throw lockTimeout(vm, lockPath, holder)
+  const attempt = (): void => {
+    if (takeNow(lockPath, options)) return
+    if (options.clock.now() >= deadline) throw lockTimeout(vm, lockPath, options)
     options.clock.sleep(options.pollMs)
-    return attempt(broken)
+    attempt()
   }
-  attempt(false)
+  attempt()
+}
+
+// Removes the lock only while it names this process, so a lock that another command took is never removed.
+function letGo(lockPath: string, pid: number): void {
+  if (lockHolder(lockPath) === pid) discard(lockPath)
+}
+
+function holding<Result>(lockPath: string, pid: number, body: () => Result): Result {
+  try {
+    return body()
+  } finally {
+    letGo(lockPath, pid)
+  }
 }
 
 // The lock directories live beside the lease directory, because the installed vm crashes on a directory inside it.
-export const fileLeaseLock = (lockDir: string, options: LockOptions = SYSTEM_LOCK): ILeaseLock => ({
-  hold: (id, body) => {
-    const vm = vmName(id)
-    const lockPath = join(lockDir, `${vm}.lock`)
+export function fileLeaseLock(lockDir: string, options: LockOptions = SYSTEM_LOCK): ILeaseLock {
+  const lockPathOf = (id: VmId) => {
     mkdirSync(lockDir, {recursive: true})
-    acquire(lockPath, vm, options)
-    try {
-      return body()
-    } finally {
-      rmSync(lockPath, {recursive: true, force: true})
+    return join(lockDir, `${vmName(id)}.lock`)
+  }
+  return {
+    hold: (id, body) => {
+      const lockPath = lockPathOf(id)
+      acquire(lockPath, vmName(id), options)
+      return holding(lockPath, options.pid, body)
+    },
+    tryHold: (id, body) => {
+      const lockPath = lockPathOf(id)
+      return takeNow(lockPath, options) ? {held: true, result: holding(lockPath, options.pid, body)} : {held: false}
     }
   }
-})
+}
 
 export const FILE_LOCK = fileLeaseLock(`${LEASE_DIR}.locks`)
 
@@ -203,9 +259,9 @@ export function callerFrom(env: Env, table: Proc[]): Caller {
   return {table, owner: findOwner(table, process.pid, named ? Number(named) : undefined)}
 }
 
-export type LeaseShell = {store: ILeaseStore; lock: ILeaseLock; readCaller: (env: Env) => Caller}
+export type LeaseShell = {store: ILeaseStore; lock: ILeaseLock; readTable: () => Proc[]; readCaller: (env: Env) => Caller}
 
-export const FILE_SHELL: LeaseShell = {store: FILE_LEASES, lock: FILE_LOCK, readCaller: env => callerFrom(env, processTable())}
+export const FILE_SHELL: LeaseShell = {store: FILE_LEASES, lock: FILE_LOCK, readTable: processTable, readCaller: env => callerFrom(env, processTable())}
 
 export type Report = {note: (message: string) => void; warn: (message: string) => void}
 
@@ -220,21 +276,32 @@ function destroyed(hypervisor: IHypervisor, vm: string): boolean {
   }
 }
 
-// Reclaim runs outside the lock of the VM id it takes, so it acts on other ids without their lock.
-// The compare-and-delete release keeps a lease that another command wrote in the meantime.
-function reclaimAbandoned(vms: HypervisorVm[], leases: StoredLease[], table: Proc[], hypervisor: IHypervisor, store: ILeaseStore, report: Report): void {
-  for (const abandoned of planReclaim(vms, leases, table)) {
-    hypervisor.stop(abandoned.vm)
-    const deleted = destroyed(hypervisor, abandoned.vm)
-    if (deleted) leases.filter(stored => sameVmId(stored.id, abandoned.id)).forEach(stored => store.release(stored))
-    report.note(deleted ? `reclaimed ${abandoned.vm}: ${abandoned.reason}` : `could not reclaim ${abandoned.vm} (${abandoned.reason})`)
+type ReclaimShell = Pick<LeaseShell, 'store' | 'lock' | 'readTable'>
+
+// Runs under the lock of the candidate's VM id, on a fresh read, because another up can take and boot that VM
+// after the first snapshot. The lease the caller took is never released here, even when its own old clone goes.
+function reclaimFresh(candidate: Reclaim, keep: StoredLease, hypervisor: IHypervisor, shell: ReclaimShell, report: Report): void {
+  const leases = shell.store.read()
+  const fresh = planReclaim(hypervisor.listVms(), leases, shell.readTable()).find(entry => entry.vm === candidate.vm)
+  if (fresh === undefined) return
+  hypervisor.stop(fresh.vm)
+  const deleted = destroyed(hypervisor, fresh.vm)
+  if (deleted) leases.filter(stored => sameVmId(stored.id, fresh.id) && stored.file !== keep.file).forEach(stored => shell.store.release(stored))
+  report.note(deleted ? `reclaimed ${fresh.vm}: ${fresh.reason}` : `could not reclaim ${fresh.vm} (${fresh.reason})`)
+}
+
+// The caller's own lock is released before this loop, so no command holds two locks and no deadlock is possible.
+function reclaimAbandoned(candidates: Reclaim[], keep: StoredLease, hypervisor: IHypervisor, shell: ReclaimShell, report: Report): void {
+  for (const candidate of candidates) {
+    const attempt = shell.lock.tryHold(candidate.id, () => reclaimFresh(candidate, keep, hypervisor, shell, report))
+    if (!attempt.held) report.note(`left ${candidate.vm} alone: another vm command holds its lock`)
   }
 }
 
 // Refuses a VM another live session owns or an occupied VM whose owner exited, and takes the lease under
 // the lock of the VM id, so two concurrent ups on one id never both win. The lease is taken before the clone,
 // so a concurrent up never mistakes the new clone for an abandoned one.
-export function prepareLease(request: LeaseRequest, caller: Caller, hypervisor: IHypervisor, shell: Pick<LeaseShell, 'store' | 'lock'>, report: Report = STDERR): StoredLease {
+export function prepareLease(request: LeaseRequest, caller: Caller, hypervisor: IHypervisor, shell: ReclaimShell, report: Report = STDERR): StoredLease {
   const {table, owner} = caller
   const id: VmId = {pr: request.pr, platform: request.platform}
   const {vms, leases, taken} = shell.lock.hold(id, () => {
@@ -244,7 +311,7 @@ export function prepareLease(request: LeaseRequest, caller: Caller, hypervisor: 
     if (!claim.ok) throw new VmError(`refusing ${vmName(id)}: ${claim.reason}`, claim.refusal === 'stale' ? EXIT.tempFail : EXIT.inUse)
     return {vms, leases, taken: shell.store.write(withOwner(request, owner))}
   })
-  reclaimAbandoned(vms, leases, table, hypervisor, shell.store, report)
+  reclaimAbandoned(planReclaim(vms, leases, table), taken, hypervisor, shell, report)
   staleNotices(staleLeases(vms, leases, table)).forEach(report.warn)
   return taken
 }

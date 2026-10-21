@@ -76,7 +76,7 @@ const v1Lease = (pr: number, owner: Owner): StoredLease => stored(macLease(pr, o
 const leaseShell = (leases: StoredLease[]) => {
   const memory = createMemoryLeases(leases)
   const lock = createMemoryLock()
-  return {files: memory.files, held: lock.held, shell: {store: memory.store, lock: lock.lock, readCaller: (env: Record<string, string | undefined>) => callerFrom(env, TABLE)}}
+  return {files: memory.files, held: lock.held, shell: {store: memory.store, lock: lock.lock, readTable: () => TABLE, readCaller: (env: Record<string, string | undefined>) => callerFrom(env, TABLE)}}
 }
 
 const downShell = (leases: StoredLease[], fonts: string[]) => {

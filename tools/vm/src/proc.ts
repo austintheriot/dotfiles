@@ -5,6 +5,7 @@ import {VmError} from './errors'
 type Io = 'inherit' | 'pipe' | 'ignore'
 export type RunOptions = {stdin?: string | 'inherit'; stdout?: Io | {file: string}; stderr?: Io; env?: Record<string, string>}
 export type RunResult = {code: number; stdout: string; stderr: string}
+export type Runner = (command: string[], options?: RunOptions) => RunResult
 
 export type StdinKind = 'fifo' | 'file' | 'socket' | 'character-device' | 'other' | 'closed'
 type StdinStats = {isFIFO: () => boolean; isFile: () => boolean; isSocket: () => boolean; isCharacterDevice: () => boolean}

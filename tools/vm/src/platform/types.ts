@@ -35,8 +35,8 @@ export interface IRecorder {
   pause(vm: string, reason: string): number
   resume(vm: string): number
   mark(vm: string, kind: MarkKind, text: string): number
-  // Matches a kept segment file name. Its first capture group is the segment number, which orders playback.
-  segmentPattern: RegExp
+  // The segment number orders playback. Undefined means the file is not a kept segment.
+  segmentIndex(file: string): number | undefined
 }
 
 export interface IImageBuilder {

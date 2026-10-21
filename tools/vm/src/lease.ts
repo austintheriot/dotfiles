@@ -1,10 +1,13 @@
 import {z} from 'zod'
-import type {HypervisorVm, StopOutcome} from './vm-types'
+import type {HypervisorVm, StopOutcome, VmState} from './vm-types'
+
+// Only a VM the hypervisor reports as stopped is free, so a suspended or transitioning VM is never reclaimed.
+export const occupied = (state: VmState): boolean => state !== 'stopped'
 
 export type Proc = {pid: number; ppid: number; started: string; command: string}
 export type Owner = {pid: number; started: string}
 export type Lease = {vm: string; owner: Owner}
-export type Vm = {name: string; running: boolean}
+export type Vm = {name: string; state: VmState}
 export type Reclaim = {vm: string; reason: string}
 export type Claim = {ok: true} | {ok: false; reason: string}
 
@@ -21,9 +24,7 @@ export function parseProcessTable(output: string): Proc[] {
   })
 }
 
-// Only a VM the hypervisor reports as stopped counts as not running, so a suspended or transitioning VM is never reclaimed.
-export const qaVms = (vms: readonly HypervisorVm[]): Vm[] =>
-  vms.flatMap(vm => (QA_VM.test(vm.name) ? [{name: vm.name, running: vm.state !== 'stopped'}] : []))
+export const qaVms = (vms: readonly HypervisorVm[]): Vm[] => vms.flatMap(vm => (QA_VM.test(vm.name) ? [{name: vm.name, state: vm.state}] : []))
 
 // Cloning a base that is not exactly stopped, including a suspended one, copies a disk another process can still write.
 export function baseState(vms: readonly HypervisorVm[], base: string): 'missing' | 'running' | 'stopped' {
@@ -73,7 +74,7 @@ export function planReclaim(vms: Vm[], leases: Lease[], table: Proc[]): Reclaim[
   return vms.flatMap(vm => {
     const held = leases.find(entry => entry.vm === vm.name)
     if (held) return sameProcess(table, held.owner) ? [] : [{vm: vm.name, reason: `its owner, pid ${held.owner.pid}, exited`}]
-    return vm.running ? [] : [{vm: vm.name, reason: 'it is stopped and has no lease'}]
+    return occupied(vm.state) ? [] : [{vm: vm.name, reason: 'it is stopped and has no lease'}]
   })
 }
 
@@ -85,19 +86,19 @@ export function claimVm(name: string, vms: Vm[], leases: Lease[], table: Proc[],
     const mine = self !== undefined && held.owner.pid === self.pid && held.owner.started === self.started
     return mine || !sameProcess(table, held.owner) ? {ok: true} : {ok: false, reason: `${name} belongs to pid ${held.owner.pid}, which is still running`}
   }
-  if (!vm.running) return {ok: true}
+  if (!occupied(vm.state)) return {ok: true}
   const pr = QA_VM.exec(name)?.[1] ?? name
-  return {ok: false, reason: `${name} is running and has no lease, so its owner is unknown. If nothing uses it, run vm down ${pr}, then vm up`}
+  return {ok: false, reason: `${name} is ${vm.state} and has no lease, so its owner is unknown. If nothing uses it, run vm down ${pr}, then vm up`}
 }
 
-export type VmRow = {vm: string; state: 'running' | 'stopped'; owner: string}
+export type VmRow = {vm: string; state: VmState; owner: string}
 
 export function describeVms(vms: Vm[], leases: Lease[], table: Proc[]): VmRow[] {
   return vms.map(vm => {
     const held = leases.find(entry => entry.vm === vm.name)
     const running = held && table.find(entry => entry.pid === held.owner.pid && entry.started === held.owner.started)
     const owner = !held ? 'unknown' : running ? `pid ${held.owner.pid} (${running.command.split('/').at(-1)})` : `pid ${held.owner.pid} (exited)`
-    return {vm: vm.name, state: vm.running ? 'running' : 'stopped', owner}
+    return {vm: vm.name, state: vm.state, owner}
   })
 }
 
@@ -113,7 +114,7 @@ export function planRestart(name: string, vms: Vm[], leases: Lease[], table: Pro
 export function confirmStopped(name: string, vms: Vm[], stop: StopOutcome): Claim {
   const vm = vms.find(entry => entry.name === name)
   if (!vm) return {ok: false, reason: `${name} disappeared during tart stop`}
-  if (!vm.running) return {ok: true}
+  if (!occupied(vm.state)) return {ok: true}
   const detail = stop.ok ? '' : stop.detail.trim()
-  return {ok: false, reason: `${name} is still running after tart stop${detail === '' ? '' : `: ${detail}`}`}
+  return {ok: false, reason: `${name} is still ${vm.state} after tart stop${detail === '' ? '' : `: ${detail}`}`}
 }

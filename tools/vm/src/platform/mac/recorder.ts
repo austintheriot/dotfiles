@@ -63,6 +63,16 @@ export function createMacRecorder(): IRecorder {
       kind === 'key'
         ? tartRun(['tart', 'exec', vm, ...CLI, 'mark', 'key', text], inherit).code
         : tartRun(['tart', 'exec', '-i', vm, ...CLI, 'mark', 'note'], {stdin: text, ...inherit}).code,
-    segmentPattern: /^segment-(\d+)\.mov$/
+    segmentIndex
   }
+}
+
+const SEGMENT_FILE = /^segment-(.*)\.mov$/
+const SEGMENT_NUMBER = /^\d+$/
+
+function segmentIndex(file: string): number | undefined {
+  const number = SEGMENT_FILE.exec(file)?.[1]
+  if (number === undefined) return undefined
+  if (!SEGMENT_NUMBER.test(number)) throw new VmError(`${file} looks like a kept segment but has no segment number`, EXIT.ioErr)
+  return Number(number)
 }

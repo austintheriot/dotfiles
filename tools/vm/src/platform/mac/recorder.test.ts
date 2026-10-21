@@ -1,5 +1,7 @@
 import {describe, expect, test} from 'bun:test'
 import {RECORDER_REFUSED_EXIT} from '../../../video/recording-state'
+import {EXIT} from '../../config'
+import {vmErrorFrom} from '../../test-support/vm-error'
 import {createMacRecorder, stopFailure} from './recorder'
 
 describe('stopFailure', () => {
@@ -16,14 +18,24 @@ describe('stopFailure', () => {
   })
 })
 
-describe('segmentPattern', () => {
-  const pattern = createMacRecorder().segmentPattern
+describe('segmentIndex', () => {
+  const {segmentIndex} = createMacRecorder()
 
-  test('captures the segment number of a kept segment file', () => {
-    expect(pattern.exec('segment-12.mov')?.[1]).toBe('12')
+  test('reads the segment number of a kept segment file', () => {
+    expect(segmentIndex('segment-12.mov')).toBe(12)
+    expect(segmentIndex('segment-007.mov')).toBe(7)
   })
 
-  test('matches no other file in a kept step directory', () => {
-    for (const name of ['recording.json', 'timeline.jsonl', 'stop-1.log', 'segment-1.mov.part', 'segment-.mov']) expect(pattern.test(name)).toBe(false)
+  test('is undefined for every other file in a kept step directory', () => {
+    const names = ['recording.json', 'timeline.jsonl', 'stop-1.log', 'segment-1.mov.part']
+    expect(names.map(name => segmentIndex(name))).toEqual([undefined, undefined, undefined, undefined])
+  })
+
+  test('refuses a segment file with no segment number, so the render never drops it in silence', () => {
+    for (const name of ['segment-.mov', 'segment-one.mov']) {
+      const error = vmErrorFrom(() => segmentIndex(name))
+      expect(error.exitCode).toBe(EXIT.ioErr)
+      expect(error.message).toBe(`${name} looks like a kept segment but has no segment number`)
+    }
   })
 })

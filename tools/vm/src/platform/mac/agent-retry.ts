@@ -30,7 +30,9 @@ export async function runExecWithRetry(command: string[], stdinPiped: boolean, s
 const isTartExec = (command: readonly string[]) => command[0] === 'tart' && command[1] === 'exec'
 
 // A retry is safe only when the first attempt consumed no host stdin and its stderr was captured to read the error.
+export const canRetryTartRun = (command: readonly string[], options: RunOptions): boolean =>
+  isTartExec(command) && options.stdin !== 'inherit' && (options.stderr ?? 'pipe') === 'pipe'
+
 export function tartRun(command: string[], options: RunOptions = {}): RunResult {
-  const retryable = isTartExec(command) && options.stdin !== 'inherit' && (options.stderr ?? 'pipe') === 'pipe'
-  return retryable ? withTransientRetry(() => run(command, options), () => sleep(1000)) : run(command, options)
+  return canRetryTartRun(command, options) ? withTransientRetry(() => run(command, options), () => sleep(1000)) : run(command, options)
 }

@@ -22,7 +22,7 @@ const stubMac: IPlatform = {
     performOs: unused('performOs'),
     browser: unused('browser')
   },
-  recorder: {start: unused('start'), stop: unused('stop'), pause: unused('pause'), resume: unused('resume'), mark: unused('mark'), segmentPattern: /^$/},
+  recorder: {start: unused('start'), stop: unused('stop'), pause: unused('pause'), resume: unused('resume'), mark: unused('mark'), segmentIndex: unused('segmentIndex')},
   image: {steps: [], build: unused('build'), runStep: unused('runStep')},
   doctorFacts: unused('doctorFacts')
 }

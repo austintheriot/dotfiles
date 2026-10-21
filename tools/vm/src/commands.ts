@@ -7,7 +7,7 @@ import {baseState, confirmStopped, describeVms, planRestart, qaVms} from './leas
 import {prepareLease, processTable, readLeases, readOwnership, releaseLease, takeLease} from './leases'
 import type {IHypervisor, IPlatform} from './platform/types'
 import type {Profile} from './profile-core'
-import {VmError} from './errors'
+import {errorText, VmError} from './errors'
 import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn} from './proc'
 import {readRecordingStep} from './recording-step'
 import type {GuestSetup} from './vm-types'
@@ -29,12 +29,11 @@ function installFonts(worktree: string, fonts: Profile['fonts']): void {
   }
 }
 
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
-function replaceOldClone(hypervisor: IHypervisor, vm: string): void {
+export function replaceOldClone(hypervisor: IHypervisor, vm: string, release: (vm: string) => void): void {
   try {
     hypervisor.destroy(vm)
   } catch (error) {
+    release(vm)
     throw new VmError(errorText(error), EXIT.unavailable, {cause: error})
   }
 }
@@ -56,9 +55,9 @@ function up(platform: IPlatform, pr: number, worktree: string, window: boolean, 
     prepareLease(vm, env, hypervisor)
   } catch (error) {
     if (error instanceof VmError) throw error
-    throw new VmError(`could not check who owns ${vm}, so it was not replaced: ${error instanceof Error ? error.message : String(error)}`, EXIT.unavailable)
+    throw new VmError(`could not check who owns ${vm}, so it was not replaced: ${errorText(error)}`, EXIT.unavailable, {cause: error})
   }
-  replaceOldClone(hypervisor, vm)
+  replaceOldClone(hypervisor, vm, releaseLease)
   hypervisor.clone(BASE_IMAGE, vm)
   try {
     hypervisor.start(vm, {window, network: 'isolated'})
@@ -77,7 +76,7 @@ function readOwnershipOrRefuse(vm: string, env: Env, hypervisor: IHypervisor): R
   try {
     return readOwnership(env, hypervisor)
   } catch (error) {
-    throw new VmError(`could not check who owns ${vm}, so it was left alone: ${error instanceof Error ? error.message : String(error)}`, EXIT.unavailable)
+    throw new VmError(`could not check who owns ${vm}, so it was left alone: ${errorText(error)}`, EXIT.unavailable, {cause: error})
   }
 }
 
@@ -119,11 +118,11 @@ function pull(platform: IPlatform, pr: number, path: string, to: string | undefi
   console.log(target)
 }
 
-function orderedSegments(files: readonly string[], pattern: RegExp): string[] {
+function orderedSegments(files: readonly string[], segmentIndex: IPlatform['recorder']['segmentIndex']): string[] {
   return files
     .flatMap(file => {
-      const index = pattern.exec(file)?.[1]
-      return index === undefined ? [] : [{file, index: Number(index)}]
+      const index = segmentIndex(file)
+      return index === undefined ? [] : [{file, index}]
     })
     .sort((left, right) => left.index - right.index)
     .map(segment => segment.file)
@@ -132,7 +131,7 @@ function orderedSegments(files: readonly string[], pattern: RegExp): string[] {
 function renderStep(platform: IPlatform, vm: string, dir: string): number {
   const recording = join(dir, 'recording.json')
   if (!existsSync(recording)) throw new VmError(`no kept sources in ${dir}`, EXIT.noInput)
-  const movies = orderedSegments(readdirSync(dir), platform.recorder.segmentPattern).map(file => join(dir, file))
+  const movies = orderedSegments(readdirSync(dir), platform.recorder.segmentIndex).map(file => join(dir, file))
   const step = readRecordingStep(recording)
   return run([process.execPath, join(VIDEO_DIR, 'render.ts'), recording, join(dir, 'timeline.jsonl'), FONTS_DIR, join(PULL_DIR, `${vm}-step-${step}.mp4`), ...movies], {
     stdout: 'inherit',
@@ -144,7 +143,8 @@ function list(hypervisor: IHypervisor): void {
   const rows = describeVms(qaVms(hypervisor.listVms()), readLeases(), processTable())
   if (rows.length === 0) return console.log('no QA VMs')
   const width = Math.max(...rows.map(row => row.vm.length))
-  rows.forEach(row => console.log(`${row.vm.padEnd(width)}  ${row.state.padEnd(7)}  owner ${row.owner}`))
+  const stateWidth = Math.max(...rows.map(row => row.state.length))
+  rows.forEach(row => console.log(`${row.vm.padEnd(width)}  ${row.state.padEnd(stateWidth)}  owner ${row.owner}`))
 }
 
 async function exec(platform: IPlatform, pr: number, commandLine: string): Promise<number> {

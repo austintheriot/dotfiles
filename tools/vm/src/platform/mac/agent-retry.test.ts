@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import type {RunResult} from '../../proc'
 import {brokenPipeSink, collectingSink} from '../../test-support/sinks'
-import {isTransientAgentError, runExecWithRetry, shouldRetryExec, withTransientRetry} from './agent-retry'
+import {canRetryTartRun, isTransientAgentError, runExecWithRetry, shouldRetryExec, withTransientRetry} from './agent-retry'
 
 const AGENT_ERROR = 'Error: GRPC.GRPCConnectionPoolError(wrapped: ...). Is the Tart Guest Agent running?'
 
@@ -19,6 +19,26 @@ function sequence(results: RunResult[]) {
   return {runner, calls}
 }
 
+describe('canRetryTartRun', () => {
+  test('retries a tart exec that pipes stdin from a string and captures stderr', () => {
+    expect(canRetryTartRun(['tart', 'exec', 'pr-qa-1', 'true'], {})).toBe(true)
+    expect(canRetryTartRun(['tart', 'exec', '-i', 'pr-qa-1', 'cat'], {stdin: 'caption', stderr: 'pipe'})).toBe(true)
+  })
+
+  test('never retries a tart exec that reads host stdin, because the first attempt may have consumed it', () => {
+    expect(canRetryTartRun(['tart', 'exec', '-i', 'pr-qa-1', 'cat'], {stdin: 'inherit'})).toBe(false)
+  })
+
+  test('never retries a tart exec whose stderr is not captured, because the agent error cannot be read', () => {
+    expect(canRetryTartRun(['tart', 'exec', 'pr-qa-1', 'true'], {stderr: 'inherit'})).toBe(false)
+    expect(canRetryTartRun(['tart', 'exec', 'pr-qa-1', 'true'], {stderr: 'ignore'})).toBe(false)
+  })
+
+  test('never retries a command that is not tart exec', () => {
+    expect(canRetryTartRun(['tart', 'list', '--format', 'json'], {})).toBe(false)
+    expect(canRetryTartRun(['ssh', 'exec'], {})).toBe(false)
+  })
+})
 
 describe('isTransientAgentError', () => {
   test('matches the guest agent connection pool error', () => {

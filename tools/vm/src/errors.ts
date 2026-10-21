@@ -7,3 +7,5 @@ export class VmError extends Error {
     super(message, options)
   }
 }
+
+export const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error))

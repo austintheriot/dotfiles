@@ -11,7 +11,7 @@ import {VmError} from './errors'
 import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn} from './proc'
 import {readRecordingStep} from './recording-step'
 import type {GuestSetup} from './vm-types'
-import {fontCopies} from './worktree'
+import {fontCopies} from './fonts'
 
 type Env = Record<string, string | undefined>
 
@@ -29,11 +29,21 @@ function installFonts(worktree: string, fonts: Profile['fonts']): void {
   }
 }
 
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+function replaceOldClone(hypervisor: IHypervisor, vm: string): void {
+  try {
+    hypervisor.destroy(vm)
+  } catch (error) {
+    throw new VmError(errorText(error), EXIT.unavailable, {cause: error})
+  }
+}
+
 function destroyAfterFailedBoot(hypervisor: IHypervisor, vm: string): void {
   try {
     hypervisor.destroy(vm)
   } catch (error) {
-    warn(`could not delete ${vm} after its boot failed: ${error instanceof Error ? error.message : String(error)}`)
+    warn(`could not delete ${vm} after its boot failed: ${errorText(error)}`)
   }
 }
 
@@ -48,7 +58,7 @@ function up(platform: IPlatform, pr: number, worktree: string, window: boolean, 
     if (error instanceof VmError) throw error
     throw new VmError(`could not check who owns ${vm}, so it was not replaced: ${error instanceof Error ? error.message : String(error)}`, EXIT.unavailable)
   }
-  hypervisor.destroy(vm)
+  replaceOldClone(hypervisor, vm)
   hypervisor.clone(BASE_IMAGE, vm)
   try {
     hypervisor.start(vm, {window, network: 'isolated'})
@@ -109,13 +119,20 @@ function pull(platform: IPlatform, pr: number, path: string, to: string | undefi
   console.log(target)
 }
 
+function orderedSegments(files: readonly string[], pattern: RegExp): string[] {
+  return files
+    .flatMap(file => {
+      const index = pattern.exec(file)?.[1]
+      return index === undefined ? [] : [{file, index: Number(index)}]
+    })
+    .sort((left, right) => left.index - right.index)
+    .map(segment => segment.file)
+}
+
 function renderStep(platform: IPlatform, vm: string, dir: string): number {
   const recording = join(dir, 'recording.json')
   if (!existsSync(recording)) throw new VmError(`no kept sources in ${dir}`, EXIT.noInput)
-  const movies = readdirSync(dir)
-    .filter(file => platform.recorder.segmentPattern.test(file))
-    .sort((left, right) => Number(left.match(/\d+/)?.[0]) - Number(right.match(/\d+/)?.[0]))
-    .map(file => join(dir, file))
+  const movies = orderedSegments(readdirSync(dir), platform.recorder.segmentPattern).map(file => join(dir, file))
   const step = readRecordingStep(recording)
   return run([process.execPath, join(VIDEO_DIR, 'render.ts'), recording, join(dir, 'timeline.jsonl'), FONTS_DIR, join(PULL_DIR, `${vm}-step-${step}.mp4`), ...movies], {
     stdout: 'inherit',

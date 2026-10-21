@@ -1,5 +1,5 @@
 import {displayedText, ELEMENT_NAME_SOURCE, keyLabel, keyParts, screenPoint, type Point, type TimelineEvent} from './core'
-import type {OsAction} from './os-input'
+import type {OsAction} from '../src/vm-types'
 import {shortUrl, type Span} from './timeline'
 
 export type CdpCall = {prefix: string[]; command: string; rest: string[]}

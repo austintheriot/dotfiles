@@ -1,16 +1,9 @@
-import {basename, dirname, join} from 'node:path'
-import {EXIT} from './config'
-import {shellQuote} from './image/grants'
-import type {Profile} from './profile-core'
-import {VmError} from './errors'
-import {zsh} from './proc'
-import {tartExec} from './platform/mac/tart-exec'
-import {FONT_FILES} from '../video/overlays'
-
-type Fonts = NonNullable<Profile['fonts']>
-
-export const fontCopies = (worktree: string, fontsDir: string, fonts: Fonts): {from: string; to: string}[] =>
-  (Object.keys(FONT_FILES) as (keyof Fonts)[]).map(role => ({from: join(worktree, fonts[role]), to: join(fontsDir, FONT_FILES[role])}))
+import {basename, dirname} from 'node:path'
+import {EXIT} from '../../config'
+import {VmError} from '../../errors'
+import {shellQuote} from '../../image/grants'
+import {zsh} from '../../proc'
+import {tartExec} from './tart-exec'
 
 export type GuestDir = '~/wt' | '~/warm'
 

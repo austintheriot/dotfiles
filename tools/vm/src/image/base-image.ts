@@ -1,12 +1,13 @@
 import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs'
 import {dirname} from 'node:path'
 import {bootVm} from '../platform/mac/boot'
-import {quitChrome} from '../chrome'
+import {quitChrome} from '../platform/mac/chrome'
 import {BASE_IMAGE, EXIT, IMAGE_STATE_FILE} from '../config'
 import {VmError} from '../errors'
 import {run, type RunResult} from '../proc'
 import {tartExec} from '../platform/mac/tart-exec'
 import {parseHostImageState, parseMarkerListing, type HostImageState, type ImageStep, type Markers, type StepInputs} from './steps'
+import {tartRun} from '../platform/mac/agent-retry'
 
 export function baseImageState(result: RunResult): 'missing' | 'running' | 'stopped' {
   if (result.code !== 0) return 'missing'
@@ -25,7 +26,7 @@ export function readMarkers(vm: string): Markers {
 }
 
 export function writeMarker(vm: string, step: ImageStep, inputs: StepInputs, now: Date = new Date()): void {
-  const written = run(['tart', 'exec', '-i', vm, 'zsh', '-c', `mkdir -p ~/.qa-image && cat > ~/.qa-image/${step}`], {stdin: JSON.stringify({at: now.toISOString(), inputs})})
+  const written = tartRun(['tart', 'exec', '-i', vm, 'zsh', '-c', `mkdir -p ~/.qa-image && cat > ~/.qa-image/${step}`], {stdin: JSON.stringify({at: now.toISOString(), inputs})})
   if (written.code !== 0) throw new VmError(`could not record step ${step} in ${vm}: ${written.stderr.trim()}`, EXIT.unavailable)
   updateHostImageState(state => ({...state, steps: {...state.steps, [step]: {at: now.toISOString(), inputs}}}))
 }
@@ -41,7 +42,7 @@ export function updateHostImageState(change: (state: HostImageState) => HostImag
 
 function stopVm(vm: string): void {
   quitChrome(vm)
-  run(['tart', 'exec', vm, 'sync'])
+  tartRun(['tart', 'exec', vm, 'sync'])
   run(['tart', 'stop', '--timeout', '120', vm])
 }
 

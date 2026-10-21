@@ -1,4 +1,4 @@
-import {quitChrome, startChrome} from '../chrome'
+import {quitChrome, startChrome} from '../platform/mac/chrome'
 import {EXIT} from '../config'
 import {VmError} from '../errors'
 import {warn} from '../proc'

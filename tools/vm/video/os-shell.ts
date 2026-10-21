@@ -1,5 +1,6 @@
 import {existsSync} from 'node:fs'
-import {cliclickPlan, keystrokeScript, systemEventsKeystroke, type OsAction} from './os-input'
+import type {OsAction} from '../src/vm-types'
+import {cliclickPlan, keystrokeScript, systemEventsKeystroke} from './os-input'
 
 const CLICLICK = '/opt/homebrew/bin/cliclick'
 // A pending TCC (privacy permission) prompt blocks osascript until someone answers it. A killed run has no

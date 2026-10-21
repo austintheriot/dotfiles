@@ -5,10 +5,11 @@ import type {WarmConfig} from '../profile-core'
 import {VmError} from '../errors'
 import {run} from '../proc'
 import {tartExec} from '../platform/mac/tart-exec'
-import {copyCheckout} from '../worktree'
+import {copyCheckout} from '../platform/mac/checkout'
 import {writeMarker} from './base-image'
 import type {StepInputs} from './steps'
 import {shellQuote} from './grants'
+import {tartRun} from '../platform/mac/agent-retry'
 
 type Install = WarmConfig['installs'][number]
 
@@ -52,7 +53,7 @@ export function planWarm(checkout: string, warm: WarmConfig): WarmPlan {
 
 export function warmStep(vm: string, plan: WarmPlan, paths: readonly string[]): void {
   copyCheckout(vm, plan.checkout, paths, '~/warm')
-  const installed = run(['tart', 'exec', '-i', vm, 'zsh', '-lc', warmScript(plan.installs, plan.secretNames)], {
+  const installed = tartRun(['tart', 'exec', '-i', vm, 'zsh', '-lc', warmScript(plan.installs, plan.secretNames)], {
     stdin: plan.secrets.map(secret => `${secret}\n`).join(''),
     stdout: 'inherit',
     stderr: 'inherit'

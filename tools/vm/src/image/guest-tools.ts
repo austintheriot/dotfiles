@@ -2,8 +2,9 @@ import {z} from 'zod'
 import {EXIT, GUEST_TOOL_FILES} from '../config'
 import {VmError} from '../errors'
 import {CHROME_PORT, GUEST_DIR, VM_BUN, VM_GUEST_TOOLS} from '../platform/mac/constants'
-import {run, zsh} from '../proc'
+import {zsh} from '../proc'
 import {CdpCookie, classifyGoogleSession, toCookieParam, type GoogleSessionState} from './session'
+import {tartRun} from '../platform/mac/agent-retry'
 
 export function copyGuestTools(vm: string): void {
   const copied = zsh(`set -o pipefail; tar -C "$1" -cf - ${GUEST_TOOL_FILES.join(' ')} | tart exec -i "$2" zsh -c "rm -rf $3 && mkdir -p $3 && tar -xf - -C $3"`, [GUEST_DIR, vm, VM_GUEST_TOOLS])
@@ -12,8 +13,8 @@ export function copyGuestTools(vm: string): void {
 
 const tool = (vm: string, args: string[], stdin?: string) =>
   stdin === undefined
-    ? run(['tart', 'exec', vm, VM_BUN, `${VM_GUEST_TOOLS}/cdp-session.ts`, ...args])
-    : run(['tart', 'exec', '-i', vm, VM_BUN, `${VM_GUEST_TOOLS}/cdp-session.ts`, ...args], {stdin})
+    ? tartRun(['tart', 'exec', vm, VM_BUN, `${VM_GUEST_TOOLS}/cdp-session.ts`, ...args])
+    : tartRun(['tart', 'exec', '-i', vm, VM_BUN, `${VM_GUEST_TOOLS}/cdp-session.ts`, ...args], {stdin})
 
 export function exportCookies(vm: string, port: number = CHROME_PORT): CdpCookie[] {
   const result = tool(vm, ['export', '--port', String(port)])

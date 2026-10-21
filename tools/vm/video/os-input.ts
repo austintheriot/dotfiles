@@ -1,10 +1,5 @@
 import type {Point} from './core'
-
-export type OsAction =
-  | {kind: 'click'; point: Point; button: 'left' | 'right'; double: boolean; modifiers: string[]}
-  | {kind: 'move'; point: Point}
-  | {kind: 'key'; key: string}
-  | {kind: 'type'; text: string; submit: boolean; field?: Point}
+import type {OsAction} from '../src/vm-types'
 
 // cliclick easing factor, not a duration: 40 moves 1300 points in about 0.6 s in the QA VM.
 const GLIDE_EASING = 40

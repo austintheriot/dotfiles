@@ -1,4 +1,5 @@
-import {run, type RunOptions} from '../../proc'
+import type {RunOptions} from '../../proc'
+import {tartRun} from './agent-retry'
 
 export const tartExec = (vm: string, script: string, options: RunOptions = {}) =>
-  run(['tart', 'exec', ...(options.stdin === undefined ? [] : ['-i']), vm, 'zsh', '-lc', script], options)
+  tartRun(['tart', 'exec', ...(options.stdin === undefined ? [] : ['-i']), vm, 'zsh', '-lc', script], options)

@@ -1,11 +1,17 @@
+import type {Point} from '../video/core'
 import type {MacHostFacts} from './doctor-core'
 
 export type PlatformName = 'mac' | 'win'
 export type VmState = 'stopped' | 'running' | 'suspended' | 'paused' | 'transitioning' | 'missing'
-export type HypervisorVm = {name: string; state: VmState; source?: string}
+export type HypervisorVm = {name: string; state: VmState}
 export type StopOutcome = {ok: true} | {ok: false; detail: string}
 export type GuestRun = {code: number; stdoutClosed: boolean}
 export type GuestCommand = {commandLine: string; cwd: 'checkout' | 'home'; stdinPiped: boolean}
 export type GuestSetup = {freshClone: boolean; mediaOrigins: readonly string[]; inputShims: readonly string[]}
 export type Capacity = {kind: 'guests'; max: number} | {kind: 'slots'}
 export type PlatformFacts = {platform: 'mac'; facts: MacHostFacts}
+export type OsAction =
+  | {kind: 'click'; point: Point; button: 'left' | 'right'; double: boolean; modifiers: string[]}
+  | {kind: 'move'; point: Point}
+  | {kind: 'key'; key: string}
+  | {kind: 'type'; text: string; submit: boolean; field?: Point}

@@ -3,14 +3,15 @@ import {basename} from 'node:path'
 import {EXIT, PULL_DIR} from '../../config'
 import {VmError} from '../../errors'
 import {copyGuestTools, importCookies} from '../../image/guest-tools'
-import {run, runExecWithRetry, zsh} from '../../proc'
-import {copyCheckout} from '../../worktree'
+import {zsh} from '../../proc'
+import {copyCheckout} from './checkout'
 import type {GuestCommand} from '../../vm-types'
 import type {IGuest} from '../types'
 import {CHROME_PORT, VM_BUN, VM_VIDEO_TOOLS} from './constants'
 import {diagnoseNetwork, parseProbe, PROBE_SCRIPT} from './network'
 import {prepareGuest} from './prepare'
 import {tartExec} from './tart-exec'
+import {runExecWithRetry, tartRun} from './agent-retry'
 
 const CHECKOUT_DIR = '~/wt'
 const TRANSFER_DIR = '~/xfer'
@@ -54,7 +55,7 @@ export function createMacGuest(): IGuest {
       return pushed.stdout.trim()
     },
     pull(vm, guestPath, hostFile) {
-      const copied = run(['tart', 'exec', vm, 'cat', guestPath], {stdout: {file: hostFile}})
+      const copied = tartRun(['tart', 'exec', vm, 'cat', guestPath], {stdout: {file: hostFile}})
       if (copied.code !== 0) throw new VmError(`could not read ${guestPath} in ${vm}: ${copied.stderr.trim()}`, EXIT.noInput)
     },
     copyCheckout(vm, checkout, paths) {
@@ -75,7 +76,7 @@ export function createMacGuest(): IGuest {
       importCookies(vm, cookies, target)
     },
     async performOs(vm, action) {
-      const performed = run(['tart', 'exec', '-i', vm, '/usr/bin/env', 'QA_OS_INPUT=1', VM_BUN, '-e', PERFORM_OS_SCRIPT], {stdin: JSON.stringify(action)})
+      const performed = tartRun(['tart', 'exec', '-i', vm, '/usr/bin/env', 'QA_OS_INPUT=1', VM_BUN, '-e', PERFORM_OS_SCRIPT], {stdin: JSON.stringify(action)})
       const actedAt = Number(performed.stdout.trim())
       if (performed.code !== 0 || !Number.isFinite(actedAt)) throw new VmError(`could not perform ${action.kind} input in ${vm}: ${performed.stderr.trim()}`, EXIT.unavailable)
       return actedAt

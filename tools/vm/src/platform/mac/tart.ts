@@ -1,7 +1,10 @@
 import {z} from 'zod'
+import {EXIT} from '../../config'
+import {VmError} from '../../errors'
+import type {RunResult} from '../../proc'
 import type {HypervisorVm, VmState} from '../../vm-types'
 
-const TartList = z.array(z.object({Name: z.string(), State: z.string(), Source: z.string().optional()}))
+const TartList = z.array(z.object({Name: z.string(), State: z.string()}))
 
 const TART_STATES = new Map<string, VmState>([
   ['running', 'running'],
@@ -17,13 +20,10 @@ const parseJson = (text: string): unknown => {
   }
 }
 
-// Expects `tart list --format json`.
-export function parseTartList(json: string): HypervisorVm[] {
-  const parsed = TartList.safeParse(parseJson(json))
-  if (!parsed.success) throw new Error(`tart list returned an unexpected shape: ${parsed.error.issues[0]?.message ?? 'not JSON'}`)
-  return parsed.data.map(entry => ({
-    name: entry.Name,
-    state: TART_STATES.get(entry.State) ?? 'transitioning',
-    ...(entry.Source === undefined ? {} : {source: entry.Source})
-  }))
+// Expects the result of `tart list --format json`.
+export function readTartList(result: RunResult): HypervisorVm[] {
+  if (result.code !== 0) throw new VmError(`tart list failed: ${result.stderr.trim() || `exit ${result.code}`}`, EXIT.unavailable)
+  const parsed = TartList.safeParse(parseJson(result.stdout))
+  if (!parsed.success) throw new VmError(`tart list returned an unexpected shape: ${parsed.error.issues[0]?.message ?? 'not JSON'}`, EXIT.unavailable)
+  return parsed.data.map(entry => ({name: entry.Name, state: TART_STATES.get(entry.State) ?? 'transitioning'}))
 }

@@ -21,8 +21,9 @@ export function parseProcessTable(output: string): Proc[] {
   })
 }
 
+// Only a VM the hypervisor reports as stopped counts as not running, so a suspended or transitioning VM is never reclaimed.
 export const qaVms = (vms: readonly HypervisorVm[]): Vm[] =>
-  vms.flatMap(vm => (QA_VM.test(vm.name) ? [{name: vm.name, running: vm.state === 'running'}] : []))
+  vms.flatMap(vm => (QA_VM.test(vm.name) ? [{name: vm.name, running: vm.state !== 'stopped'}] : []))
 
 // Cloning a base that is not exactly stopped, including a suspended one, copies a disk another process can still write.
 export function baseState(vms: readonly HypervisorVm[], base: string): 'missing' | 'running' | 'stopped' {

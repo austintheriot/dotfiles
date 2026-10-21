@@ -2,8 +2,7 @@ import type {MarkKind} from '../args'
 import type {CdpCookie} from '../image/session'
 import type {ImageStep} from '../image/steps'
 import type {Profile} from '../profile-core'
-import type {Capacity, GuestCommand, GuestRun, GuestSetup, HypervisorVm, PlatformFacts, PlatformName, StopOutcome} from '../vm-types'
-import type {OsAction} from '../../video/os-input'
+import type {Capacity, GuestCommand, GuestRun, GuestSetup, HypervisorVm, OsAction, PlatformFacts, PlatformName, StopOutcome} from '../vm-types'
 
 export type StepPolicy = {step: string}
 export type ImageRequest = {checkout: string | undefined; profile: Profile}
@@ -36,6 +35,7 @@ export interface IRecorder {
   pause(vm: string, reason: string): number
   resume(vm: string): number
   mark(vm: string, kind: MarkKind, text: string): number
+  // Matches a kept segment file name. Its first capture group is the segment number, which orders playback.
   segmentPattern: RegExp
 }
 

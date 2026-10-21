@@ -6,20 +6,6 @@ type Io = 'inherit' | 'pipe' | 'ignore'
 export type RunOptions = {stdin?: string | 'inherit'; stdout?: Io | {file: string}; stderr?: Io; env?: Record<string, string>}
 export type RunResult = {code: number; stdout: string; stderr: string}
 
-export const isTransientAgentError = (stderr: string) => stderr.includes('GRPCConnectionPoolError')
-
-export function withTransientRetry(runner: () => RunResult, pause: () => void): RunResult {
-  const first = runner()
-  if (first.code === 0 || !isTransientAgentError(first.stderr)) return first
-  pause()
-  return runner()
-}
-
-export type ExecAttempt = {code: number; stderr: string; wroteStdout: boolean; stdinPiped: boolean; attemptNumber: number}
-
-export const shouldRetryExec = (attempt: ExecAttempt) =>
-  attempt.attemptNumber === 1 && attempt.code !== 0 && !attempt.wroteStdout && !attempt.stdinPiped && isTransientAgentError(attempt.stderr)
-
 export type StdinKind = 'fifo' | 'file' | 'socket' | 'character-device' | 'other' | 'closed'
 type StdinStats = {isFIFO: () => boolean; isFile: () => boolean; isSocket: () => boolean; isCharacterDevice: () => boolean}
 
@@ -51,7 +37,6 @@ export const shouldDiagnoseNetwork = (result: ExecResult) => result.code !== 0 &
 
 export type Sinks = {stdout: Writable; stderr: Writable}
 
-const EXEC_STDOUT_CLOSED = 141
 const STDERR_TAIL_BYTES = 64 * 1024
 
 class SinkClosed extends Error {}
@@ -91,7 +76,7 @@ async function forward(stream: ReadableStream<Uint8Array>, sink: Writable, onChu
   await flush(sink)
 }
 
-const processSinks = (): Sinks => ({stdout: process.stdout, stderr: process.stderr})
+export const processSinks = (): Sinks => ({stdout: process.stdout, stderr: process.stderr})
 
 export async function runStreaming(
   command: string[],
@@ -119,25 +104,7 @@ export async function runStreaming(
   return {code: await child.exited, stderr, wroteStdout, stdoutClosed}
 }
 
-const execResult = (attempt: {code: number; stdoutClosed: boolean}): ExecResult =>
-  attempt.stdoutClosed ? {code: EXEC_STDOUT_CLOSED, stdoutClosed: true} : {code: attempt.code, stdoutClosed: false}
-
-export async function runExecWithRetry(command: string[], stdinPiped: boolean, sinks: Sinks = processSinks()): Promise<ExecResult> {
-  const first = await runStreaming(command, stdinPiped, sinks)
-  if (first.stdoutClosed || !shouldRetryExec({...first, stdinPiped, attemptNumber: 1})) return execResult(first)
-  sinks.stderr.write('\x1b[2mvm: guest agent not ready, retrying once\x1b[0m\n')
-  await Bun.sleep(1000)
-  return execResult(await runStreaming(command, stdinPiped, sinks))
-}
-
-const isTartExec = (command: string[]) => command[0] === 'tart' && command[1] === 'exec'
-
 export function run(command: string[], options: RunOptions = {}): RunResult {
-  const retryable = isTartExec(command) && options.stdin !== 'inherit' && (options.stderr ?? 'pipe') === 'pipe'
-  return retryable ? withTransientRetry(() => runOnce(command, options), () => sleep(1000)) : runOnce(command, options)
-}
-
-function runOnce(command: string[], options: RunOptions): RunResult {
   const fd = typeof options.stdout === 'object' ? openSync(options.stdout.file, 'w') : undefined
   try {
     const result = Bun.spawnSync(command, {

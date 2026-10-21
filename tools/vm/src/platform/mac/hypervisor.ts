@@ -1,11 +1,19 @@
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
-import {output, run} from '../../proc'
+import {run} from '../../proc'
 import type {IHypervisor} from '../types'
 import {bootVm} from './boot'
-import {parseTartList} from './tart'
+import {readTartList} from './tart'
 
-const listVms = () => parseTartList(output(['tart', 'list', '--format', 'json']))
+const listVms = () => readTartList(run(['tart', 'list', '--format', 'json']))
+
+function stillListed(vm: string, deleteError: VmError): boolean {
+  try {
+    return listVms().some(entry => entry.name === vm)
+  } catch (error) {
+    throw new VmError(deleteError.message, deleteError.exitCode, {cause: error})
+  }
+}
 
 export function createMacHypervisor(): IHypervisor {
   return {
@@ -23,8 +31,9 @@ export function createMacHypervisor(): IHypervisor {
     },
     destroy(vm) {
       const deleted = run(['tart', 'delete', vm])
-      if (deleted.code === 0 || !listVms().some(entry => entry.name === vm)) return
-      throw new VmError(`tart delete ${vm} failed: ${deleted.stderr.trim()}`, 1)
+      if (deleted.code === 0) return
+      const failure = new VmError(`tart delete ${vm} failed: ${deleted.stderr.trim()}`, 1)
+      if (stillListed(vm, failure)) throw failure
     }
   }
 }

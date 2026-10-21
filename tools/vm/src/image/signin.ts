@@ -1,5 +1,5 @@
 import {userInfo} from 'node:os'
-import {quitChrome, startChrome} from '../chrome'
+import {quitChrome, startChrome} from '../platform/mac/chrome'
 import {EXIT, SESSION_KEY_SERVICE} from '../config'
 import type {Profile} from '../profile-core'
 import {VmError} from '../errors'

@@ -3,9 +3,9 @@ import {homedir} from 'node:os'
 import {EXIT} from '../config'
 import {expandHome, type Profile} from '../profile-core'
 import {VmError} from '../errors'
-import {run} from '../proc'
 import {tartExec} from '../platform/mac/tart-exec'
 import {writeMarker} from './base-image'
+import {tartRun} from '../platform/mac/agent-retry'
 
 export const BUN_VERSION = '1.3.14'
 
@@ -32,7 +32,7 @@ export function readProvisionFiles(files: Profile['provision']['files'], home: s
 
 // The guest path is relative to the guest home, and only the owner can read it.
 function copyIntoGuest(vm: string, file: ProvisionFile): void {
-  const copied = run(['tart', 'exec', '-i', vm, 'zsh', '-c', 'umask 077; mkdir -p "$HOME/${1:h}" && cat > "$HOME/$1"', 'zsh', file.guest], {stdin: file.content})
+  const copied = tartRun(['tart', 'exec', '-i', vm, 'zsh', '-c', 'umask 077; mkdir -p "$HOME/${1:h}" && cat > "$HOME/$1"', 'zsh', file.guest], {stdin: file.content})
   if (copied.code !== 0) throw new VmError(`copying ${file.guest} into ${vm} failed`, EXIT.unavailable)
 }
 

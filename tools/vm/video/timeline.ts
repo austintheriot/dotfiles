@@ -1,5 +1,5 @@
 import {displayedText, ELEMENT_NAME_SOURCE, keyLabel, keyParts, screenPoint, type ElementBox, type TimelineEvent} from './core'
-import type {OsAction} from './os-input'
+import type {OsAction} from '../src/vm-types'
 
 export type Probe = ElementBox & {fieldType: string; autocomplete: string; name: string; inFrame: boolean; visible: boolean}
 export type Span = {at: number; endAt: number}

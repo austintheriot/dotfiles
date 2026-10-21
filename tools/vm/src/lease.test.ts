@@ -188,7 +188,7 @@ describe('confirmStopped', () => {
 })
 
 describe('qaVms', () => {
-  test('keeps only per-PR QA VMs and counts only running as running', () => {
+  test('keeps only per-PR QA VMs and counts every state except stopped as running', () => {
     const vms: HypervisorVm[] = [
       {name: 'pr-qa-1165', state: 'stopped'},
       {name: 'pr-qa-64420', state: 'running'},
@@ -199,12 +199,22 @@ describe('qaVms', () => {
     expect(qaVms(vms)).toEqual([
       {name: 'pr-qa-1165', running: false},
       {name: 'pr-qa-64420', running: true},
-      {name: 'pr-qa-7', running: false}
+      {name: 'pr-qa-7', running: true}
     ])
   })
 
   test('returns nothing for an empty list', () => {
     expect(qaVms([])).toEqual([])
+  })
+
+  test('never offers a suspended, paused, or transitioning VM without a lease for reclaim', () => {
+    const vms: HypervisorVm[] = [
+      {name: 'pr-qa-1', state: 'suspended'},
+      {name: 'pr-qa-2', state: 'transitioning'},
+      {name: 'pr-qa-3', state: 'paused'},
+      {name: 'pr-qa-4', state: 'stopped'}
+    ]
+    expect(planReclaim(qaVms(vms), [], [])).toEqual([{vm: 'pr-qa-4', reason: 'it is stopped and has no lease'}])
   })
 })
 

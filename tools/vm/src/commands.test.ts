@@ -1,6 +1,9 @@
 import {describe, expect, test} from 'bun:test'
-import {down, orderedSegments, replaceOldClone} from './commands'
-import {EXIT} from './config'
+import {existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {destroyAfterFailedBoot, down, orderedSegments, removeFonts, replaceOldClone} from './commands'
+import {EXIT, fontsDir} from './config'
 import {VmError} from './errors'
 import {createMacHypervisor} from './platform/mac/hypervisor'
 import {createMacRecorder} from './platform/mac/recorder'
@@ -65,12 +68,70 @@ describe('down', () => {
     expect([...world.heldFonts]).toEqual(['pr-qa-2'])
   })
 
+  test('throws and keeps the lease and fonts when tart cannot delete the VM', () => {
+    const tart = createFakeTart({'pr-qa-1': 'running'})
+    tart.failures.delete = 'fails'
+    const world = downShell(['pr-qa-1'], ['pr-qa-1'])
+    expect(() => down(createMacHypervisor(tart.runner), 1, world.shell)).toThrow('tart delete pr-qa-1 failed: failed to delete "pr-qa-1": resource busy')
+    expect([...tart.table.keys()]).toEqual(['pr-qa-1'])
+    expect([...world.heldLeases]).toEqual(['pr-qa-1'])
+    expect([...world.heldFonts]).toEqual(['pr-qa-1'])
+  })
+
   test('removes the lease and fonts of a VM that no longer exists', () => {
     const tart = createFakeTart({})
     const world = downShell(['pr-qa-1'], ['pr-qa-1'])
     down(createMacHypervisor(tart.runner), 1, world.shell)
     expect([...world.heldLeases]).toEqual([])
     expect([...world.heldFonts]).toEqual([])
+  })
+})
+
+describe('removeFonts', () => {
+  test('deletes the fonts directory of one VM and leaves the other VM and the pulled files alone', () => {
+    const root = mkdtempSync(join(tmpdir(), 'vm-fonts-'))
+    try {
+      for (const vm of ['pr-qa-1', 'pr-qa-2']) {
+        mkdirSync(fontsDir(vm, root), {recursive: true})
+        writeFileSync(join(fontsDir(vm, root), 'ui.woff2'), 'font')
+      }
+      writeFileSync(join(root, 'pr-qa-1-shot.png'), 'png')
+      removeFonts('pr-qa-1', root)
+      expect(existsSync(fontsDir('pr-qa-1', root))).toBe(false)
+      expect(existsSync(join(fontsDir('pr-qa-2', root), 'ui.woff2'))).toBe(true)
+      expect(existsSync(join(root, 'pr-qa-1-shot.png'))).toBe(true)
+    } finally {
+      rmSync(root, {recursive: true, force: true})
+    }
+  })
+
+  test('succeeds when the VM has no fonts directory', () => {
+    const root = mkdtempSync(join(tmpdir(), 'vm-fonts-'))
+    try {
+      removeFonts('pr-qa-1', root)
+      expect(readdirSync(root)).toEqual([])
+    } finally {
+      rmSync(root, {recursive: true, force: true})
+    }
+  })
+})
+
+describe('destroyAfterFailedBoot', () => {
+  test('deletes the VM that failed to boot', () => {
+    const tart = createFakeTart({'pr-qa-1': 'stopped', 'pr-qa-2': 'running'})
+    const warnings: string[] = []
+    destroyAfterFailedBoot(createMacHypervisor(tart.runner), 'pr-qa-1', message => warnings.push(message))
+    expect([...tart.table.keys()]).toEqual(['pr-qa-2'])
+    expect(warnings).toEqual([])
+  })
+
+  test('reports, and does not throw, when tart cannot delete the VM', () => {
+    const tart = createFakeTart({'pr-qa-1': 'stopped'})
+    tart.failures.delete = 'fails'
+    const warnings: string[] = []
+    destroyAfterFailedBoot(createMacHypervisor(tart.runner), 'pr-qa-1', message => warnings.push(message))
+    expect(warnings).toEqual(['could not delete pr-qa-1 after its boot failed: tart delete pr-qa-1 failed: failed to delete "pr-qa-1": resource busy'])
+    expect([...tart.table.keys()]).toEqual(['pr-qa-1'])
   })
 })
 

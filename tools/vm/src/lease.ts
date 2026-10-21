@@ -69,14 +69,33 @@ export function findOwner(table: Proc[], callerPid: number, namedPid?: number): 
   return claude && asOwner(claude)
 }
 
-// A VM is reclaimed only when nothing can still be using it. An unknown owner keeps a running VM.
+// Only a stopped VM is reclaimed. A resumed Claude session gets a new pid, so an exited owner does not
+// prove that nothing uses an occupied VM.
 export function planReclaim(vms: Vm[], leases: Lease[], table: Proc[]): Reclaim[] {
   return vms.flatMap(vm => {
+    if (occupied(vm.state)) return []
     const held = leases.find(entry => entry.vm === vm.name)
     if (held) return sameProcess(table, held.owner) ? [] : [{vm: vm.name, reason: `its owner, pid ${held.owner.pid}, exited`}]
-    return occupied(vm.state) ? [] : [{vm: vm.name, reason: 'it is stopped and has no lease'}]
+    return [{vm: vm.name, reason: 'it is stopped and has no lease'}]
   })
 }
+
+export type Stale = {vm: string; ownerPid: number; state: VmState}
+
+const staleLease = (vm: Vm, leases: Lease[], table: Proc[]): Stale | undefined => {
+  const held = leases.find(entry => entry.vm === vm.name)
+  if (!held || !occupied(vm.state) || sameProcess(table, held.owner)) return undefined
+  return {vm: vm.name, ownerPid: held.owner.pid, state: vm.state}
+}
+
+export const staleLeases = (vms: Vm[], leases: Lease[], table: Proc[]): Stale[] => vms.flatMap(vm => staleLease(vm, leases, table) ?? [])
+
+const staleMark = (stale: Stale) => `stale (owner ${stale.ownerPid} exited)`
+
+export const staleNotices = (target: string, stale: Stale[]): string[] =>
+  stale
+    .filter(entry => entry.vm !== target)
+    .map(entry => `${entry.vm} is ${entry.state}, ${staleMark(entry)}. vm up leaves it alone. If nothing uses it, run vm down ${QA_VM.exec(entry.vm)?.[1] ?? entry.vm}`)
 
 export function claimVm(name: string, vms: Vm[], leases: Lease[], table: Proc[], self: Owner | undefined): Claim {
   const vm = vms.find(entry => entry.name === name)
@@ -91,15 +110,22 @@ export function claimVm(name: string, vms: Vm[], leases: Lease[], table: Proc[],
   return {ok: false, reason: `${name} is ${vm.state} and has no lease, so its owner is unknown. If nothing uses it, run vm down ${pr}, then vm up`}
 }
 
-export type VmRow = {vm: string; state: VmState; owner: string}
+export type VmRow = {vm: string; state: VmState; owner: string; stale: Stale | undefined}
 
 export function describeVms(vms: Vm[], leases: Lease[], table: Proc[]): VmRow[] {
   return vms.map(vm => {
     const held = leases.find(entry => entry.vm === vm.name)
     const running = held && table.find(entry => entry.pid === held.owner.pid && entry.started === held.owner.started)
     const owner = !held ? 'unknown' : running ? `pid ${held.owner.pid} (${running.command.split('/').at(-1)})` : `pid ${held.owner.pid} (exited)`
-    return {vm: vm.name, state: vm.state, owner}
+    return {vm: vm.name, state: vm.state, owner, stale: staleLease(vm, leases, table)}
   })
+}
+
+export function formatVmList(rows: VmRow[]): string[] {
+  if (rows.length === 0) return ['no QA VMs']
+  const width = Math.max(...rows.map(row => row.vm.length))
+  const stateWidth = Math.max(...rows.map(row => row.state.length))
+  return rows.map(row => `${row.vm.padEnd(width)}  ${row.state.padEnd(stateWidth)}  owner ${row.owner}${row.stale ? `  ${staleMark(row.stale)}` : ''}`)
 }
 
 export type RestartPlan = {kind: 'missing'} | {kind: 'refused'; reason: string} | {kind: 'restart'}

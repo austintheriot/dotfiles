@@ -1,7 +1,7 @@
 import {existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {LEASE_DIR, EXIT} from './config'
-import {claimVm, findOwner, parseLease, parseProcessTable, planReclaim, qaVms, type Lease, type Owner, type Proc, type Vm} from './lease'
+import {claimVm, findOwner, parseLease, parseProcessTable, planReclaim, qaVms, staleLeases, staleNotices, type Lease, type Owner, type Proc, type Vm} from './lease'
 import type {IHypervisor} from './platform/types'
 import {VmError} from './errors'
 import {output, warn} from './proc'
@@ -35,7 +35,7 @@ function destroyed(hypervisor: IHypervisor, vm: string): boolean {
   }
 }
 
-// Refuses a VM another live session owns, reclaims abandoned VMs, and takes the lease before the clone,
+// Refuses a VM another live session owns, reclaims stopped abandoned VMs, and takes the lease before the clone,
 // so a concurrent up never mistakes the new clone for an abandoned one.
 export function prepareLease(vm: string, env: Record<string, string | undefined>, hypervisor: IHypervisor): void {
   const {vms, table, leases, owner} = readOwnership(env, hypervisor)
@@ -49,6 +49,7 @@ export function prepareLease(vm: string, env: Record<string, string | undefined>
     if (deleted) releaseLease(abandoned)
     console.error(deleted ? `reclaimed ${abandoned}: ${reason}` : `could not reclaim ${abandoned} (${reason})`)
   }
+  staleNotices(vm, staleLeases(vms, leases, table)).forEach(warn)
 
   takeLease(vm, owner)
 }

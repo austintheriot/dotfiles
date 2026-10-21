@@ -3,7 +3,7 @@ import {basename, join} from 'node:path'
 import type {Command} from './args'
 import {BASE_IMAGE, EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir, vmName} from './config'
 import {loadSession} from './image/session-store'
-import {baseState, confirmStopped, describeVms, planRestart, qaVms} from './lease'
+import {baseState, confirmStopped, describeVms, formatVmList, planRestart, qaVms} from './lease'
 import {prepareLease, processTable, readLeases, readOwnership, releaseLease, takeLease} from './leases'
 import type {IHypervisor, IPlatform} from './platform/types'
 import type {Profile} from './profile-core'
@@ -44,11 +44,13 @@ export function replaceOldClone(hypervisor: IHypervisor, vm: string, release: (v
   }
 }
 
-function destroyAfterFailedBoot(hypervisor: IHypervisor, vm: string): void {
+export const removeFonts = (vm: string, root: string = PULL_DIR): void => rmSync(fontsDir(vm, root), {recursive: true, force: true})
+
+export function destroyAfterFailedBoot(hypervisor: IHypervisor, vm: string, report: (message: string) => void = warn): void {
   try {
     hypervisor.destroy(vm)
   } catch (error) {
-    warn(`could not delete ${vm} after its boot failed: ${errorText(error)}`)
+    report(`could not delete ${vm} after its boot failed: ${errorText(error)}`)
   }
 }
 
@@ -105,7 +107,7 @@ function restart(platform: IPlatform, pr: number, window: boolean, env: Env, pro
 
 type DownShell = {releaseLease: (vm: string) => void; removeFonts: (vm: string) => void}
 
-const DOWN_SHELL: DownShell = {releaseLease, removeFonts: vm => rmSync(fontsDir(vm), {recursive: true, force: true})}
+const DOWN_SHELL: DownShell = {releaseLease, removeFonts}
 
 export function down(hypervisor: IHypervisor, pr: number, shell: DownShell = DOWN_SHELL): void {
   const vm = vmName(pr)
@@ -152,11 +154,7 @@ function renderStep(platform: IPlatform, vm: string, dir: string): number {
 }
 
 function list(hypervisor: IHypervisor): void {
-  const rows = describeVms(qaVms(hypervisor.listVms()), readLeases(), processTable())
-  if (rows.length === 0) return console.log('no QA VMs')
-  const width = Math.max(...rows.map(row => row.vm.length))
-  const stateWidth = Math.max(...rows.map(row => row.state.length))
-  rows.forEach(row => console.log(`${row.vm.padEnd(width)}  ${row.state.padEnd(stateWidth)}  owner ${row.owner}`))
+  formatVmList(describeVms(qaVms(hypervisor.listVms()), readLeases(), processTable())).forEach(line => console.log(line))
 }
 
 async function exec(platform: IPlatform, pr: number, commandLine: string): Promise<number> {

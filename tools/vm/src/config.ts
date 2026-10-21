@@ -17,5 +17,5 @@ export const vmName = (pr: number) => `pr-qa-${pr}`
 // BSD exit codes from sysexits.h, which schedulers and the docs rely on.
 export const EXIT = {usage: 64, noInput: 66, unavailable: 69, inUse: 73, ioErr: 74, tempFail: 75, config: 78} as const
 
-export const fontsDir = (vm: string) => join(PULL_DIR, vm, 'fonts')
+export const fontsDir = (vm: string, root: string = PULL_DIR) => join(root, vm, 'fonts')
 export const videoDir = (vm: string) => join(PULL_DIR, `${vm}-video`)

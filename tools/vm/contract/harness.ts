@@ -1,6 +1,8 @@
 import {existsSync, mkdtempSync, statfsSync, writeFileSync} from 'node:fs'
 import {homedir, tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {z} from 'zod'
+import {LEASE_DIR} from '../src/config'
 
 export const CONTRACT_PR = 990001
 export type Target = {platform: 'mac' | 'win'}
@@ -10,7 +12,7 @@ const VM_ROOT = join(import.meta.dir, '..')
 const VM_BIN = join(VM_ROOT, 'bin', 'vm')
 const RESERVED_VM = `pr-qa-${CONTRACT_PR}`
 const BASE_VM = 'pr-qa-base'
-const LEASE_FILE = join(homedir(), '.cache/pr-review/vm-leases', `${RESERVED_VM}.json`)
+const LEASE_FILE = join(LEASE_DIR, `${RESERVED_VM}.json`)
 const MIN_FREE_BYTES = 60 * 1024 ** 3
 const MAC_GUEST_LIMIT = 2
 
@@ -22,52 +24,57 @@ const contractEnv = (): Record<string, string> => {
   return {...env, VM_PROFILE: join(tmpdir(), 'vm-contract-no-profile.json')}
 }
 
-export async function runVm(args: string[], options: {stdin?: Uint8Array} = {}): Promise<VmResult> {
-  const child = Bun.spawn([VM_BIN, ...args], {
-    stdin: options.stdin ?? 'ignore',
-    stdout: 'pipe',
-    stderr: 'pipe',
-    env: contractEnv()
-  })
-  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).arrayBuffer().then(buffer => new Uint8Array(buffer)), new Response(child.stderr).text(), child.exited])
+async function collect(command: string[], stdin: Uint8Array | 'ignore'): Promise<VmResult> {
+  const child = Bun.spawn(command, {stdin, stdout: 'pipe', stderr: 'pipe', env: contractEnv()})
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).arrayBuffer().then(buffer => new Uint8Array(buffer)),
+    new Response(child.stderr).text(),
+    child.exited
+  ])
   return {code, stdout, stderr}
 }
 
-export async function runVmThroughHead(args: string[]): Promise<VmResult> {
-  const child = Bun.spawn(['/bin/zsh', '-c', 'set -o pipefail; "$@" | head -1', 'zsh', VM_BIN, ...args], {
-    stdin: 'ignore',
-    stdout: 'pipe',
-    stderr: 'pipe',
-    env: contractEnv()
-  })
-  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).arrayBuffer().then(buffer => new Uint8Array(buffer)), new Response(child.stderr).text(), child.exited])
-  return {code, stdout, stderr}
-}
+export const runVm = (args: string[], options: {stdin?: Uint8Array} = {}): Promise<VmResult> => collect([VM_BIN, ...args], options.stdin ?? 'ignore')
+
+export const runVmThroughHead = (args: string[]): Promise<VmResult> => collect(['/bin/zsh', '-c', 'set -o pipefail; "$@" | head -1', 'zsh', VM_BIN, ...args], 'ignore')
+
+const TartList = z.array(z.object({Name: z.string(), State: z.string()}))
 
 const tartRows = (): {name: string; state: string}[] => {
   const listed = Bun.spawnSync(['tart', 'list', '--format', 'json'])
-  if (listed.exitCode !== 0) return []
-  const rows: unknown = JSON.parse(listed.stdout.toString())
-  if (!Array.isArray(rows)) return []
-  return rows.flatMap(row => (typeof row?.Name === 'string' ? [{name: row.Name as string, state: String(row.State)}] : []))
+  if (listed.exitCode !== 0) throw new Error(`tart list exited ${listed.exitCode}: ${listed.stderr.toString().trim()}`)
+  let json: unknown
+  try {
+    json = JSON.parse(listed.stdout.toString())
+  } catch {
+    throw new Error(`tart list printed output that is not JSON: ${listed.stdout.toString().slice(0, 200)}`)
+  }
+  const parsed = TartList.safeParse(json)
+  if (!parsed.success) throw new Error(`tart list returned an unexpected shape: ${parsed.error.issues[0]?.message ?? 'unknown'}`)
+  return parsed.data.map(row => ({name: row.Name, state: row.State}))
 }
 
 export const tartHasVm = (prefix: string): boolean => tartRows().some(row => row.name.startsWith(prefix))
 export const leaseFileExists = (): boolean => existsSync(LEASE_FILE)
 
+function refuseLeftovers(): void {
+  if (leaseFileExists() || tartRows().some(row => row.name === RESERVED_VM))
+    throw new Error(`${RESERVED_VM} or its lease is left over from an earlier run. Run: vm down ${CONTRACT_PR}`)
+}
+
 function skipReason(target: Target): string | undefined {
-  if (target.platform === 'win') return Bun.which('prlctl') === null ? 'hypervisor missing' : 'base missing'
+  if (target.platform === 'win') return 'win contract not implemented'
   if (Bun.which('tart') === null) return 'hypervisor missing'
   if (!Bun.spawnSync(['tart', 'get', BASE_VM]).success) return 'base missing'
   const stats = statfsSync(homedir())
   if (stats.bavail * stats.bsize < MIN_FREE_BYTES) return 'disk below threshold'
   const rows = tartRows()
   if (rows.filter(row => row.state === 'running').length >= MAC_GUEST_LIMIT) return 'mac limit reached'
-  if (leaseFileExists() || rows.some(row => row.name === RESERVED_VM)) return `a lease or VM already exists for ${RESERVED_VM}`
   return undefined
 }
 
 export function skipUnless(target: Target): string | undefined {
+  if (target.platform === 'mac' && Bun.which('tart') !== null) refuseLeftovers()
   const reason = skipReason(target)
   if (reason !== undefined && process.env['VM_CONTRACT_REQUIRED'] === '1') throw new Error(`contract suite is required, but: ${reason}`)
   if (reason !== undefined) console.log(`contract suite skipped (${target.platform}): ${reason}`)
@@ -107,10 +114,19 @@ export async function bringDown(target: Target): Promise<void> {
 }
 
 export async function withVm<Result>(target: Target, body: () => Promise<Result>): Promise<Result> {
+  let failure: unknown
   try {
     await bringUp(target)
     return await body()
+  } catch (error) {
+    failure = error
+    throw error
   } finally {
-    await bringDown(target)
+    try {
+      await bringDown(target)
+    } catch (downError) {
+      if (failure !== undefined) throw new AggregateError([failure, downError], 'the contract body failed, and vm down failed too')
+      throw downError
+    }
   }
 }

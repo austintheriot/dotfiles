@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto'
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {PULL_DIR} from '../src/config'
 import {bringDown, bringUp, CONTRACT_PR, leaseFileExists, runVm, runVmThroughHead, skipUnless, tartHasVm, vmArgs, withVm, type Target} from './harness'
 
 const target: Target = {platform: 'mac'}
@@ -18,6 +19,7 @@ describe.skipIf(skipReason !== undefined)('mac contract: lifecycle', () => {
   test('up then down leaves no VM and no lease', async () => {
     await withVm(target, async () => {
       expect(tartHasVm(`pr-qa-${CONTRACT_PR}`)).toBe(true)
+      expect(leaseFileExists()).toBe(true)
     })
     expect(tartHasVm(`pr-qa-${CONTRACT_PR}`)).toBe(false)
     expect(leaseFileExists()).toBe(false)
@@ -78,7 +80,9 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
     expect(result.code).toBe(141)
     let running = true
     for (let attempt = 0; attempt < 10 && running; attempt++) {
-      running = decode((await exec('pgrep -x yes || true')).stdout).trim() !== ''
+      const probe = await exec('pgrep -x yes')
+      expect([0, 1]).toContain(probe.code)
+      running = probe.code === 0
       if (running) await sleep(1000)
     }
     expect(running).toBe(false)
@@ -99,7 +103,7 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
 
   test('a 3 second recording step becomes an MP4 with one video stream', async () => {
     const step = 'contract-step'
-    const output = `/tmp/pr-review-qa/pr-qa-${CONTRACT_PR}-step-${step}.mp4`
+    const output = join(PULL_DIR, `pr-qa-${CONTRACT_PR}-step-${step}.mp4`)
     try {
       const beforeStart = Date.now()
       const started = await runVm(vmArgs('record start', target, [step, 'contract caption']))
@@ -120,7 +124,7 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
       expect(duration).toBeLessThanOrEqual(longestWall + 1)
     } finally {
       rmSync(output, {force: true})
-      rmSync(`/tmp/pr-review-qa/pr-qa-${CONTRACT_PR}-video`, {recursive: true, force: true})
+      rmSync(join(PULL_DIR, `pr-qa-${CONTRACT_PR}-video`), {recursive: true, force: true})
     }
   })
 })

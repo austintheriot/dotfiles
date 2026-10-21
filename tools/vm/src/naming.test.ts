@@ -49,3 +49,26 @@ describe('baseName', () => {
     expect(LEGACY_BASE).toBe('pr-qa-base')
   })
 })
+
+describe('input validation', () => {
+  const exitCodeOf = (action: () => unknown): number | undefined => {
+    try {
+      action()
+    } catch (error) {
+      return error instanceof VmError ? error.exitCode : undefined
+    }
+    return undefined
+  }
+
+  for (const slot of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    test(`baseName refuses win slot ${slot}`, () => {
+      expect(exitCodeOf(() => baseName('win', slot))).toBe(64)
+    })
+  }
+
+  for (const pr of [0, -3, 2.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
+    test(`vmName refuses pr ${pr}`, () => {
+      expect(exitCodeOf(() => vmName({pr, platform: 'mac'}))).toBe(64)
+    })
+  }
+})

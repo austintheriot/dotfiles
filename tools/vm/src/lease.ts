@@ -1,4 +1,5 @@
 import {z} from 'zod'
+import {parseVmName} from './naming'
 import type {HypervisorVm, StopOutcome, VmState} from './vm-types'
 
 // Only a VM the hypervisor reports as stopped is free, so a suspended or transitioning VM is never reclaimed.
@@ -11,7 +12,6 @@ export type Vm = {name: string; state: VmState}
 export type Reclaim = {vm: string; reason: string}
 export type Claim = {ok: true} | {ok: false; reason: string}
 
-export const QA_VM = /^pr-qa-(\d+)$/
 const PS_LINE = /^\s*(\d+)\s+(\d+)\s+(\w{3} \w{3}\s+\d+ \d\d:\d\d:\d\d \d{4})\s+(.+)$/
 
 // Expects `ps -A -o pid=,ppid=,lstart=,comm=` run with LC_ALL=C.
@@ -24,7 +24,7 @@ export function parseProcessTable(output: string): Proc[] {
   })
 }
 
-export const qaVms = (vms: readonly HypervisorVm[]): Vm[] => vms.flatMap(vm => (QA_VM.test(vm.name) ? [{name: vm.name, state: vm.state}] : []))
+export const qaVms = (vms: readonly HypervisorVm[]): Vm[] => vms.flatMap(vm => (parseVmName(vm.name) !== undefined ?[{name: vm.name, state: vm.state}] : []))
 
 // Cloning a base that is not exactly stopped, including a suspended one, copies a disk another process can still write.
 export function baseState(vms: readonly HypervisorVm[], base: string): 'missing' | 'running' | 'stopped' {
@@ -33,7 +33,7 @@ export function baseState(vms: readonly HypervisorVm[], base: string): 'missing'
   return vm.state === 'stopped' ? 'stopped' : 'running'
 }
 
-const LeaseFile = z.object({vm: z.string().regex(QA_VM), owner: z.object({pid: z.number().int().positive(), started: z.string()})})
+const LeaseFile = z.object({vm: z.string().refine(name => parseVmName(name) !== undefined), owner: z.object({pid: z.number().int().positive(), started: z.string()})})
 
 const parseJson = (text: string): unknown => {
   try {
@@ -78,7 +78,10 @@ const holderOf = (name: string, leases: Lease[], table: Proc[]): Holder => {
   return running ? {kind: 'live', lease, command: running.command} : {kind: 'exited', lease}
 }
 
-const prOf = (vm: string) => QA_VM.exec(vm)?.[1] ?? vm
+export const prOf = (vm: string): string => {
+  const parsed = parseVmName(vm)
+  return parsed === undefined ? vm : String(parsed.id.pr)
+}
 
 // Only a stopped VM is reclaimed. A resumed Claude session gets a new pid, so an exited owner does not
 // prove that nothing uses an occupied VM.

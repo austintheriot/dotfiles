@@ -63,7 +63,7 @@ export function parseMarkText(value: string): string {
   return value
 }
 
-const prArgument = () => new Argument('<pr>', 'pull request number; the VM is pr-qa-<pr>').argParser(parsePr)
+const prArgument = () => new Argument('<pr>', 'pull request number; the VM is pr-qa-<pr>-<platform>').argParser(parsePr)
 
 type Output = {writeOut: (text: string) => void; writeErr: (text: string) => void}
 
@@ -97,7 +97,7 @@ function buildProgram(env: Record<string, string | undefined>, output: Output, e
 
   program
     .command('pull')
-    .description('copy one VM file to the host: /tmp/pr-review-qa/pr-qa-<pr>-<name> by default')
+    .description('copy one VM file to the host: /tmp/pr-review-qa/pr-qa-<pr>-<platform>-<name> by default')
     .addArgument(prArgument())
     .argument('<vm-path>', 'the file in the VM', parsePullPath)
     .option('--to <dir>', 'write <dir>/<name> instead, for example a QA unit directory')
@@ -113,7 +113,7 @@ function buildProgram(env: Record<string, string | undefined>, output: Output, e
     .action((pr, step, caption) => emit({kind: 'record-start', pr, step, caption}))
   record
     .command('stop')
-    .description('stop the recording and edit it into /tmp/pr-review-qa/pr-qa-<pr>-step-<step>.mp4')
+    .description('stop the recording and edit it into /tmp/pr-review-qa/pr-qa-<pr>-<platform>-step-<step>.mp4')
     .addArgument(prArgument())
     .action(pr => emit({kind: 'record-stop', pr}))
   record

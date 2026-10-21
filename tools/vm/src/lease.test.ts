@@ -361,3 +361,54 @@ describe('baseState', () => {
     expect(baseState([{name: 'pr-qa-1', state: 'stopped'}], 'pr-qa-base')).toBe('missing')
   })
 })
+
+describe('current-form VM names', () => {
+  const table = [proc(100, 1, 'claude'), proc(200, 1, 'claude')]
+  const self = {pid: 100, started: STARTED}
+  const name = 'pr-qa-7-mac'
+
+  test('qaVms keeps a current name next to a legacy name and drops other platforms and bases', () => {
+    const vms: HypervisorVm[] = [
+      {name: name, state: 'running'},
+      {name: 'pr-qa-8', state: 'stopped'},
+      {name: 'pr-qa-9-linux', state: 'stopped'},
+      {name: 'pr-qa-base-mac', state: 'stopped'}
+    ]
+    expect(qaVms(vms)).toEqual([
+      {name: name, state: 'running'},
+      {name: 'pr-qa-8', state: 'stopped'}
+    ])
+  })
+
+  test('parseLease reads a lease for a current name', () => {
+    expect(parseLease(`{"vm":"${name}","owner":{"pid":100,"started":"${STARTED}"}}`)).toEqual(lease(name, 100))
+  })
+
+  test('claimVm refuses a current-name VM another running session owns', () => {
+    const claim = claimVm(name, qaVms([{name, state: 'running'}]), [lease(name, 200)], table, self)
+    expect(claim.ok).toBe(false)
+  })
+
+  test('planRestart finds a current-name VM', () => {
+    expect(planRestart(name, qaVms([{name, state: 'running'}]), [lease(name, 100)], table, self)).toEqual({kind: 'restart'})
+  })
+
+  test('planReclaim reclaims a stopped current-name VM whose owner exited', () => {
+    expect(planReclaim(qaVms([{name, state: 'stopped'}]), [lease(name, 300)], table)).toEqual([{vm: name, reason: 'its owner, pid 300, exited'}])
+  })
+
+  test('staleLeases flags an occupied current-name VM whose owner exited', () => {
+    expect(staleLeases(qaVms([{name, state: 'running'}]), [lease(name, 300)], table)).toEqual([{vm: name, ownerPid: 300, state: 'running'}])
+  })
+
+  test('describeVms lists a current-name VM with its owner', () => {
+    const rows = describeVms(qaVms([{name, state: 'running'}]), [lease(name, 100)], table)
+    expect(rows.map(row => row.vm)).toEqual([name])
+    expect(rows[0]?.owner).not.toBe('')
+  })
+
+  test('stale and restart hints name the PR, not the full VM name', () => {
+    const notices = staleNotices(staleLeases(qaVms([{name, state: 'running'}]), [lease(name, 300)], table))
+    expect(notices.join('\n')).toContain('vm down 7')
+  })
+})

@@ -3,7 +3,7 @@ import {mkdtempSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT} from '../config'
-import {VmError} from '../proc'
+import {VmError} from '../errors'
 import {readProvisionFiles} from './provision'
 
 const dirs: string[] = []

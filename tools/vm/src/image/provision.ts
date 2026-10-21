@@ -1,8 +1,9 @@
 import {existsSync, readFileSync, statSync} from 'node:fs'
 import {homedir} from 'node:os'
 import {EXIT} from '../config'
-import {expandHome, type Profile} from '../profile'
-import {run, tartExec, VmError} from '../proc'
+import {expandHome, type Profile} from '../profile-core'
+import {VmError} from '../errors'
+import {run, tartExec} from '../proc'
 import {writeMarker} from './base-image'
 
 export const BUN_VERSION = '1.3.14'

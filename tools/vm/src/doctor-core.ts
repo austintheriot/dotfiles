@@ -1,6 +1,6 @@
 import {APPROVE_MAX_AGE_DAYS, markerAgeDays} from './image/plan'
-import type {HostImageState, ImageStep} from './image/base-image'
-import type {ProfileStatus} from './profile'
+import type {HostImageState, ImageStep} from './image/steps'
+import type {ProfileStatus} from './profile-core'
 
 export const MIN_BUN = '1.2.0'
 

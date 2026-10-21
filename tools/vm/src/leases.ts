@@ -1,8 +1,10 @@
 import {existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {LEASE_DIR, EXIT} from './config'
-import {claimVm, findOwner, parseLease, parseProcessTable, parseTartList, planReclaim, type Lease, type Owner, type Proc, type Vm} from './lease'
-import {output, run, VmError, warn} from './proc'
+import {claimVm, findOwner, parseLease, parseProcessTable, planReclaim, type Lease, type Owner, type Proc, type Vm} from './lease'
+import {parseTartList} from './platform/mac/tart'
+import {VmError} from './errors'
+import {output, run, warn} from './proc'
 
 const leasePath = (vm: string) => join(LEASE_DIR, `${vm}.json`)
 

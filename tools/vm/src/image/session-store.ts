@@ -3,7 +3,8 @@ import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'no
 import {userInfo} from 'node:os'
 import {dirname} from 'node:path'
 import {EXIT, SESSION_FILE, SESSION_KEY_SERVICE} from '../config'
-import {run, VmError} from '../proc'
+import {VmError} from '../errors'
+import {run} from '../proc'
 import {parseSessionRecord, type Parsed, type SessionRecord} from './session'
 
 const FORMAT = 1

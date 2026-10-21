@@ -1,6 +1,8 @@
 import {z} from 'zod'
-import {CHROME_PORT, EXIT, GUEST_DIR, GUEST_TOOL_FILES, VM_BUN, VM_GUEST_TOOLS} from '../config'
-import {run, VmError, zsh} from '../proc'
+import {EXIT, GUEST_TOOL_FILES} from '../config'
+import {VmError} from '../errors'
+import {CHROME_PORT, GUEST_DIR, VM_BUN, VM_GUEST_TOOLS} from '../platform/mac/constants'
+import {run, zsh} from '../proc'
 import {CdpCookie, classifyGoogleSession, toCookieParam, type GoogleSessionState} from './session'
 
 export function copyGuestTools(vm: string): void {

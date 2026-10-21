@@ -2,7 +2,7 @@ import {afterEach, describe, expect, test} from 'bun:test'
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import type {WarmConfig} from '../profile'
+import type {WarmConfig} from '../profile-core'
 import {dueInstalls, warmInputs, warmScript} from './warm'
 
 const dirs: string[] = []

@@ -4,7 +4,7 @@ import {EXIT} from './config'
 import {doctor, printChecks} from './doctor'
 import {bunTooOld, MIN_BUN} from './doctor-core'
 import {loadProfile} from './profile'
-import {VmError} from './proc'
+import {VmError} from './errors'
 
 async function main(argv: string[], env: Record<string, string | undefined>): Promise<number> {
   if (bunTooOld(Bun.version, MIN_BUN)) {

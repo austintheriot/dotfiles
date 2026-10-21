@@ -7,7 +7,7 @@ export type Vm = {name: string; running: boolean}
 export type Reclaim = {vm: string; reason: string}
 export type Claim = {ok: true} | {ok: false; reason: string}
 
-const QA_VM = /^pr-qa-(\d+)$/
+export const QA_VM = /^pr-qa-(\d+)$/
 const PS_LINE = /^\s*(\d+)\s+(\d+)\s+(\w{3} \w{3}\s+\d+ \d\d:\d\d:\d\d \d{4})\s+(.+)$/
 
 // Expects `ps -A -o pid=,ppid=,lstart=,comm=` run with LC_ALL=C.
@@ -20,7 +20,6 @@ export function parseProcessTable(output: string): Proc[] {
   })
 }
 
-const TartList = z.array(z.object({Name: z.string(), State: z.string()}))
 const LeaseFile = z.object({vm: z.string().regex(QA_VM), owner: z.object({pid: z.number().int().positive(), started: z.string()})})
 
 const parseJson = (text: string): unknown => {
@@ -29,13 +28,6 @@ const parseJson = (text: string): unknown => {
   } catch {
     return undefined
   }
-}
-
-// Expects `tart list --format json`.
-export function parseTartList(json: string): Vm[] {
-  const parsed = TartList.safeParse(parseJson(json))
-  if (!parsed.success) throw new Error(`tart list returned an unexpected shape: ${parsed.error.issues[0]?.message ?? 'not JSON'}`)
-  return parsed.data.flatMap(entry => (QA_VM.test(entry.Name) ? [{name: entry.Name, running: entry.State === 'running'}] : []))
 }
 
 export function parseLease(text: string): Lease | undefined {

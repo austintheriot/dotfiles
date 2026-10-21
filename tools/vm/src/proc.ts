@@ -1,14 +1,6 @@
 import {closeSync, fstatSync, openSync} from 'node:fs'
 import type {Writable} from 'node:stream'
-
-export class VmError extends Error {
-  public constructor(
-    message: string,
-    public readonly exitCode: number
-  ) {
-    super(message)
-  }
-}
+import {VmError} from './errors'
 
 type Io = 'inherit' | 'pipe' | 'ignore'
 export type RunOptions = {stdin?: string | 'inherit'; stdout?: Io | {file: string}; stderr?: Io; env?: Record<string, string>}

@@ -1,5 +1,6 @@
 import {EXIT} from '../config'
-import {tartExec, VmError, warn, type RunResult} from '../proc'
+import {VmError} from '../errors'
+import {tartExec, warn, type RunResult} from '../proc'
 import {writeMarker} from './base-image'
 import {chromePolicy, chromePolicyDigest, grantTable, plistXml, PROMPTS_OFF_SCRIPT, replaydScript, tccCheckSql, tccSql, WRITE_CHROME_POLICY_COMMAND, type TccDb} from './grants'
 

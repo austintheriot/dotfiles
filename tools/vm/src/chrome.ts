@@ -1,4 +1,4 @@
-import {CHROME_PORT, VM_SCREEN} from './config'
+import {CHROME_PORT, VM_SCREEN} from './platform/mac/constants'
 import {chromePolicy, plistXml, WRITE_CHROME_POLICY_COMMAND} from './image/grants'
 import {sleep, succeeds, tartExec, warn} from './proc'
 

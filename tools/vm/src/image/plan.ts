@@ -1,5 +1,5 @@
 import {BASE_IMAGE} from '../config'
-import {IMAGE_STEPS, type ImageStep, type Marker, type Markers, type StepInputs} from './base-image'
+import {IMAGE_STEPS, type ImageStep, type Marker, type Markers, type StepInputs} from './steps'
 
 export const APPROVE_MAX_AGE_DAYS = 28
 const DAY_MS = 24 * 60 * 60 * 1000

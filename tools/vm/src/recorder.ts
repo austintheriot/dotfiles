@@ -1,5 +1,5 @@
 import {RECORDER_REFUSED_EXIT} from '../video/recording-state'
-import {VmError} from './proc'
+import {VmError} from './errors'
 
 export function stopFailure(vm: string, code: number): VmError {
   if (code === RECORDER_REFUSED_EXIT) return new VmError('', code)

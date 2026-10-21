@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {claimVm, confirmStopped, describeVms, findOwner, parseLease, parseProcessTable, parseTartList, planReclaim, planRestart, type Lease, type Proc} from './lease'
+import {claimVm, confirmStopped, describeVms, findOwner, parseLease, parseProcessTable, planReclaim, planRestart, type Lease, type Proc} from './lease'
 
 const STARTED = 'Wed Oct 14 10:00:21 2026'
 const proc = (pid: number, ppid: number, command: string, started = STARTED): Proc => ({pid, ppid, started, command})
@@ -16,26 +16,6 @@ describe('parseProcessTable', () => {
 
   test('skips lines it cannot read', () => {
     expect(parseProcessTable('garbage\n')).toEqual([])
-  })
-})
-
-describe('parseTartList', () => {
-  test('keeps only per-PR QA VMs', () => {
-    const json = JSON.stringify([
-      {Name: 'pr-qa-1165', State: 'stopped'},
-      {Name: 'pr-qa-64420', State: 'running'},
-      {Name: 'pr-qa-base', State: 'stopped'},
-      {Name: 'ghcr.io/cirruslabs/macos-tahoe-base:latest', State: 'stopped'}
-    ])
-    expect(parseTartList(json)).toEqual([
-      {name: 'pr-qa-1165', running: false},
-      {name: 'pr-qa-64420', running: true}
-    ])
-  })
-
-  test('refuses output that is not a VM list', () => {
-    expect(() => parseTartList('{}')).toThrow('tart list')
-    expect(() => parseTartList('[{"Name": 3}]')).toThrow('tart list')
   })
 })
 

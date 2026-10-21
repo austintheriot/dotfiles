@@ -1,6 +1,7 @@
 import {quitChrome, startChrome} from '../chrome'
 import {EXIT} from '../config'
-import {tartExec, VmError, warn} from '../proc'
+import {VmError} from '../errors'
+import {tartExec, warn} from '../proc'
 import {readMarkers, writeMarker} from './base-image'
 import {agentPath, LOCAL_NETWORK_SCRIPTED, REPLAYD_SCRIPTED} from './grant'
 import {lastAlertedScript} from './grants'

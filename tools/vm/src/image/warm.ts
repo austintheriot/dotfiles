@@ -1,10 +1,12 @@
 import {existsSync, readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {EXIT} from '../config'
-import type {WarmConfig} from '../profile'
-import {run, tartExec, VmError} from '../proc'
+import type {WarmConfig} from '../profile-core'
+import {VmError} from '../errors'
+import {run, tartExec} from '../proc'
 import {copyCheckout} from '../worktree'
-import {writeMarker, type StepInputs} from './base-image'
+import {writeMarker} from './base-image'
+import type {StepInputs} from './steps'
 import {shellQuote} from './grants'
 
 type Install = WarmConfig['installs'][number]

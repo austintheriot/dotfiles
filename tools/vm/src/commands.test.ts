@@ -3,7 +3,7 @@ import {existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync} 
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import type {Command} from './args'
-import {destroyAfterFailedBoot, down, execute, orderedSegments, ownedVm, removeFonts, replaceOldClone, restart, up} from './commands'
+import {commandPlatform, destroyAfterFailedBoot, down, execute, orderedSegments, ownedVm, removeFonts, replaceOldClone, restart, up} from './commands'
 import {EXIT, fontsDir} from './config'
 import {VmError} from './errors'
 import {leaseId, type Audio, type Lease, type Owner, type Proc, type StoredLease} from './lease'
@@ -335,36 +335,55 @@ describe('orderedSegments', () => {
   })
 })
 
+const MAC_7 = {pr: 7, platform: 'mac'} as const
+const WIN_7 = {pr: 7, platform: 'win'} as const
+
 const GUARDED: Exclude<Command, {kind: 'doctor'}>[] = [
-  {kind: 'exec', pr: 7, commandLine: 'true'},
-  {kind: 'pull', pr: 7, path: '/tmp/a', to: undefined},
-  {kind: 'record-start', pr: 7, step: '1', caption: 'open'},
-  {kind: 'record-stop', pr: 7},
-  {kind: 'record-mark', pr: 7, mark: 'key', text: 'Enter'},
-  {kind: 'record-pause', pr: 7, reason: 'human sign-in'},
-  {kind: 'record-resume', pr: 7},
-  {kind: 'browser', pr: 7},
-  {kind: 'session-inject-electron', pr: 7, port: 9222, url: undefined}
+  {kind: 'exec', id: MAC_7, commandLine: 'true', target: {platform: 'mac'}},
+  {kind: 'pull', id: MAC_7, path: '/tmp/a', to: undefined},
+  {kind: 'push', id: MAC_7, name: 'a.png'},
+  {kind: 'record-start', id: MAC_7, step: '1', caption: 'open'},
+  {kind: 'record-stop', id: MAC_7},
+  {kind: 'record-mark', id: MAC_7, mark: 'key', text: 'Enter'},
+  {kind: 'record-pause', id: MAC_7, reason: 'human sign-in'},
+  {kind: 'record-resume', id: MAC_7},
+  {kind: 'browser', id: MAC_7},
+  {kind: 'session-inject-electron', id: MAC_7, port: 9222, url: undefined}
 ]
 
 const UNGUARDED: Exclude<Command, {kind: 'doctor'}>[] = [
-  {kind: 'up', pr: 7, worktree: '/tmp/wt', window: false},
-  {kind: 'down', pr: 7},
-  {kind: 'restart', pr: 7, window: false},
-  {kind: 'record-rerender', pr: 7, step: '1'},
-  {kind: 'list'},
-  {kind: 'image-build', checkout: undefined},
-  {kind: 'image-provision'},
-  {kind: 'image-warm', checkout: '/tmp/wt'},
-  {kind: 'image-grant'},
-  {kind: 'image-approve'},
-  {kind: 'image-signin'}
+  {kind: 'up', id: MAC_7, worktree: '/tmp/wt', window: false, audio: {mic: 'none', access: 'prompt'}},
+  {kind: 'down', id: MAC_7},
+  {kind: 'restart', id: MAC_7, window: false},
+  {kind: 'record-rerender', id: MAC_7, step: '1'},
+  {kind: 'list', json: false},
+  {kind: 'image-build', platform: 'mac', checkout: undefined},
+  {kind: 'image-provision', platform: 'mac'},
+  {kind: 'image-warm', platform: 'mac', checkout: '/tmp/wt'},
+  {kind: 'image-grant', platform: 'mac'},
+  {kind: 'image-approve', platform: 'mac'},
+  {kind: 'image-signin', platform: 'mac'},
+  {kind: 'image-audio', platform: 'mac'}
 ]
+
+describe('commandPlatform', () => {
+  test('reads the platform of the VM or image a command names', () => {
+    expect(commandPlatform({kind: 'down', id: WIN_7})).toBe('win')
+    expect(commandPlatform({kind: 'image-grant', platform: 'win'})).toBe('win')
+    expect(commandPlatform({kind: 'doctor', platform: 'win'})).toBe('win')
+  })
+
+  test('is undefined for a command that names no platform', () => {
+    expect(commandPlatform({kind: 'list', json: false})).toBeUndefined()
+    expect(commandPlatform({kind: 'doctor'})).toBeUndefined()
+  })
+})
 
 describe('ownedVm', () => {
   for (const command of GUARDED) {
-    test(`${command.kind} acts on the mac VM of its PR, so it checks the owner`, () => {
+    test(`${command.kind} acts on the VM of its PR and platform, so it checks the owner`, () => {
       expect(ownedVm(command)).toEqual({pr: 7, platform: 'mac'})
+      expect(ownedVm({...command, id: WIN_7} as typeof command)).toEqual({pr: 7, platform: 'win'})
     })
   }
 
@@ -419,6 +438,24 @@ describe('execute', () => {
       expect(error).toBeInstanceOf(VmError)
       expect(error instanceof VmError ? error.exitCode : undefined).toBe(EXIT.inUse)
       expect(checked).toEqual([{pr: 7, platform: 'mac'}])
+    })
+  }
+})
+
+describe('execute for commands this build cannot run yet', () => {
+  const unavailable: Exclude<Command, {kind: 'doctor'}>[] = [
+    {kind: 'push', id: MAC_7, name: 'a.png'},
+    {kind: 'exec', id: WIN_7, commandLine: 'ls', target: {platform: 'win', token: 'standard'}},
+    {kind: 'image-audio', platform: 'mac'}
+  ]
+  for (const command of unavailable) {
+    test(`${command.kind} exits 69 and touches nothing`, async () => {
+      const error = await execute(command, {}, noProfile, untouchedPlatform, () => {}).then(
+        () => undefined,
+        (failure: unknown) => failure
+      )
+      expect(error).toBeInstanceOf(VmError)
+      expect(error instanceof VmError ? error.exitCode : undefined).toBe(EXIT.unavailable)
     })
   }
 })

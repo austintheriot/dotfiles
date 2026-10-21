@@ -2,7 +2,7 @@ import {copyFileSync, existsSync, mkdirSync, readdirSync, rmSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import type {Command} from './args'
 import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
-import {LEGACY_BASE, vmName, type VmId} from './naming'
+import {LEGACY_BASE, recordOutput, vmName, type PlatformName, type VmId} from './naming'
 import {loadSession} from './image/session-store'
 import {BOOTED_MAC_AUDIO, baseState, confirmStopped, describeVms, formatVmList, planRestart, restartLease, type LeaseRequest, type StoredLease} from './lease'
 import {FILE_LEASES, FILE_SHELL, guardOwner, prepareLease, processTable, type LeaseShell} from './leases'
@@ -140,8 +140,8 @@ export function down(hypervisor: IHypervisor, pr: number, env: Env, shell: DownS
   })
 }
 
-function pull(platform: IPlatform, pr: number, path: string, to: string | undefined): void {
-  const vm = vmName({pr, platform: 'mac'})
+function pull(platform: IPlatform, id: VmId, path: string, to: string | undefined): void {
+  const vm = vmName(id)
   mkdirSync(to ?? PULL_DIR, {recursive: true})
   const target = to === undefined ? join(PULL_DIR, `${vm}-${basename(path)}`) : join(to, basename(path))
   platform.guest.pull(vm, path, target)
@@ -158,23 +158,26 @@ export function orderedSegments(files: readonly string[], segmentIndex: IPlatfor
     .map(segment => segment.file)
 }
 
-function renderStep(platform: IPlatform, vm: string, dir: string): number {
+function renderStep(platform: IPlatform, id: VmId, dir: string): number {
+  const vm = vmName(id)
   const recording = join(dir, 'recording.json')
   if (!existsSync(recording)) throw new VmError(`no kept sources in ${dir}`, EXIT.noInput)
   const movies = orderedSegments(readdirSync(dir), platform.recorder.segmentIndex).map(file => join(dir, file))
-  const step = readRecordingStep(recording)
-  return run([process.execPath, join(VIDEO_DIR, 'render.ts'), recording, join(dir, 'timeline.jsonl'), fontsDir(vm), join(PULL_DIR, `${vm}-step-${step}.mp4`), ...movies], {
-    stdout: 'inherit',
-    stderr: 'inherit'
-  }).code
+  const output = recordOutput(id, readRecordingStep(recording))
+  const rendered = run([process.execPath, join(VIDEO_DIR, 'render.ts'), recording, join(dir, 'timeline.jsonl'), fontsDir(vm), output, ...movies], {stdout: 'pipe', stderr: 'inherit'})
+  process.stderr.write(rendered.stdout)
+  if (rendered.code === 0) console.log(output)
+  return rendered.code
 }
 
-function list(hypervisor: IHypervisor): void {
-  formatVmList(describeVms(hypervisor.listVms(), FILE_LEASES.read(), processTable())).forEach(line => console.log(line))
+function list(hypervisor: IHypervisor, json: boolean): void {
+  const rows = describeVms(hypervisor.listVms(), FILE_LEASES.read(), processTable())
+  if (json) console.log(JSON.stringify({data: rows}))
+  else formatVmList(rows).forEach(line => console.log(line))
 }
 
-async function exec(platform: IPlatform, pr: number, commandLine: string): Promise<number> {
-  const vm = vmName({pr, platform: 'mac'})
+async function exec(platform: IPlatform, id: VmId, commandLine: string): Promise<number> {
+  const vm = vmName(id)
   const result = await platform.guest.exec(vm, {commandLine, cwd: 'checkout', stdinPiped: hostStdinCarriesData()})
   if (shouldDiagnoseNetwork(result)) {
     const diagnosis = platform.guest.explainExecFailure(vm)
@@ -185,10 +188,16 @@ async function exec(platform: IPlatform, pr: number, commandLine: string): Promi
 
 type VmCommand = Exclude<Command, {kind: 'doctor'}>
 
+export function commandPlatform(command: Command): PlatformName | undefined {
+  if ('id' in command) return command.id.platform
+  return 'platform' in command ? command.platform : undefined
+}
+
 export function ownedVm(command: VmCommand): VmId | undefined {
   switch (command.kind) {
     case 'exec':
     case 'pull':
+    case 'push':
     case 'record-start':
     case 'record-stop':
     case 'record-mark':
@@ -196,7 +205,7 @@ export function ownedVm(command: VmCommand): VmId | undefined {
     case 'record-resume':
     case 'browser':
     case 'session-inject-electron':
-      return {pr: command.pr, platform: 'mac'}
+      return command.id
     // up and restart decide ownership through claimVm, which applies the same holder rule and also
     // refuses a stale or unowned occupied VM. down checks the owner itself, inside the lock it holds until the release.
     case 'up':
@@ -210,10 +219,11 @@ export function ownedVm(command: VmCommand): VmId | undefined {
     case 'image-grant':
     case 'image-approve':
     case 'image-signin':
+    case 'image-audio':
       return undefined
+    default:
+      return command satisfies never
   }
-  const unhandled: never = command
-  return unhandled
 }
 
 // Only the commands that set up a VM or the image read the profile, so a bad profile never breaks exec or record.
@@ -222,39 +232,44 @@ export async function execute(command: VmCommand, env: Env, readProfile: () => P
   if (owned !== undefined) guard(owned)
   switch (command.kind) {
     case 'up':
-      up(platform, command.pr, command.worktree, command.window, env, readProfile())
+      up(platform, command.id.pr, command.worktree, command.window, env, readProfile())
       return 0
     case 'exec':
-      return exec(platform, command.pr, command.commandLine)
+      switch (command.target.platform) {
+        case 'mac':
+          return exec(platform, command.id, command.commandLine)
+        case 'win':
+          throw new VmError('vm exec on win is not available in this build', EXIT.unavailable)
+        default:
+          return command.target satisfies never
+      }
     case 'pull':
-      pull(platform, command.pr, command.path, command.to)
+      pull(platform, command.id, command.path, command.to)
       return 0
+    case 'push':
+      throw new VmError('vm push is not available in this build', EXIT.unavailable)
     case 'record-start':
-      return platform.recorder.start(vmName({pr: command.pr, platform: 'mac'}), command.step, command.caption)
-    case 'record-stop': {
-      const vm = vmName({pr: command.pr, platform: 'mac'})
-      return renderStep(platform, vm, platform.recorder.stop(vm))
-    }
-    case 'record-rerender': {
-      const vm = vmName({pr: command.pr, platform: 'mac'})
-      return renderStep(platform, vm, join(videoDir(vm), `step-${command.step}`))
-    }
+      return platform.recorder.start(vmName(command.id), command.step, command.caption)
+    case 'record-stop':
+      return renderStep(platform, command.id, platform.recorder.stop(vmName(command.id)))
+    case 'record-rerender':
+      return renderStep(platform, command.id, join(videoDir(vmName(command.id)), `step-${command.step}`))
     case 'record-mark':
-      return platform.recorder.mark(vmName({pr: command.pr, platform: 'mac'}), command.mark, command.text)
+      return platform.recorder.mark(vmName(command.id), command.mark, command.text)
     case 'record-pause':
-      return platform.recorder.pause(vmName({pr: command.pr, platform: 'mac'}), command.reason)
+      return platform.recorder.pause(vmName(command.id), command.reason)
     case 'record-resume':
-      return platform.recorder.resume(vmName({pr: command.pr, platform: 'mac'}))
+      return platform.recorder.resume(vmName(command.id))
     case 'restart':
-      restart(platform, command.pr, command.window, env, readProfile())
+      restart(platform, command.id.pr, command.window, env, readProfile())
       return 0
     case 'down':
-      down(platform.hypervisor, command.pr, env)
+      down(platform.hypervisor, command.id.pr, env)
       return 0
     case 'browser':
-      return platform.guest.browser(vmName({pr: command.pr, platform: 'mac'}))
+      return platform.guest.browser(vmName(command.id))
     case 'list':
-      list(platform.hypervisor)
+      list(platform.hypervisor, command.json)
       return 0
     case 'image-build':
       await platform.image.build({checkout: command.checkout, profile: readProfile()})
@@ -272,6 +287,8 @@ export async function execute(command: VmCommand, env: Env, readProfile: () => P
     case 'image-signin':
       await platform.image.runStep('signin', {checkout: undefined, profile: readProfile()})
       return 0
+    case 'image-audio':
+      throw new VmError('vm image audio is not available in this build', EXIT.unavailable)
     case 'image-warm': {
       const profile = readProfile()
       if (profile.warm === undefined) throw new VmError('the vm profile defines no warm step, so there is nothing to warm', EXIT.config)
@@ -283,9 +300,11 @@ export async function execute(command: VmCommand, env: Env, readProfile: () => P
       const stored = loadSession()
       if (stored.kind === 'missing') throw new VmError('no stored Google session: run vm image signin', EXIT.noInput)
       if (stored.kind === 'invalid') throw new VmError(`stored Google session not usable: ${stored.reason}. Run vm image signin`, EXIT.noInput)
-      platform.guest.injectSession(vmName({pr: command.pr, platform: 'mac'}), stored.record.cookies, {port: command.port, url: command.url})
+      platform.guest.injectSession(vmName(command.id), stored.record.cookies, {port: command.port, url: command.url})
       console.log(`wrote ${stored.record.cookies.length} Google cookies into the Electron app on port ${command.port}`)
       return 0
     }
+    default:
+      return command satisfies never
   }
 }

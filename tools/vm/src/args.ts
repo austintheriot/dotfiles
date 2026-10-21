@@ -1,42 +1,74 @@
-import {Argument, Command as Program, CommanderError, InvalidArgumentError} from '@commander-js/extra-typings'
+import {Argument, Command as Program, CommanderError, InvalidArgumentError, Option} from '@commander-js/extra-typings'
 import manifest from '../package.json'
 import {ELECTRON_PORT} from './config'
+import type {Audio} from './lease'
+import {isPlatformName, PLATFORM_NAMES, type PlatformName, type VmId} from './naming'
 import {NOTE_MAX, textLength} from '../video/core'
 
 export const VERSION = manifest.version
 
 export type Pr = number
 export type MarkKind = 'key' | 'note'
+export type ExecTarget = {platform: 'mac'} | {platform: 'win'; token: 'standard' | 'elevated'; script?: string}
 export type Command =
-  | {kind: 'up'; pr: Pr; worktree: string; window: boolean}
-  | {kind: 'exec'; pr: Pr; commandLine: string}
-  | {kind: 'pull'; pr: Pr; path: string; to: string | undefined}
-  | {kind: 'record-start'; pr: Pr; step: string; caption: string}
-  | {kind: 'record-stop'; pr: Pr}
-  | {kind: 'record-rerender'; pr: Pr; step: string}
-  | {kind: 'record-mark'; pr: Pr; mark: MarkKind; text: string}
-  | {kind: 'record-pause'; pr: Pr; reason: string}
-  | {kind: 'record-resume'; pr: Pr}
-  | {kind: 'restart'; pr: Pr; window: boolean}
-  | {kind: 'down'; pr: Pr}
-  | {kind: 'browser'; pr: Pr}
-  | {kind: 'list'}
-  | {kind: 'image-build'; checkout: string | undefined}
-  | {kind: 'image-provision'}
-  | {kind: 'image-warm'; checkout: string}
-  | {kind: 'image-grant'}
-  | {kind: 'image-approve'}
-  | {kind: 'image-signin'}
-  | {kind: 'session-inject-electron'; pr: Pr; port: number; url: string | undefined}
-  | {kind: 'doctor'}
+  | {kind: 'up'; id: VmId; worktree: string; window: boolean; audio: Audio}
+  | {kind: 'exec'; id: VmId; commandLine: string; target: ExecTarget}
+  | {kind: 'pull'; id: VmId; path: string; to: string | undefined}
+  | {kind: 'push'; id: VmId; name: string; to?: string}
+  | {kind: 'record-start'; id: VmId; step: string; caption: string}
+  | {kind: 'record-stop'; id: VmId}
+  | {kind: 'record-rerender'; id: VmId; step: string}
+  | {kind: 'record-mark'; id: VmId; mark: MarkKind; text: string}
+  | {kind: 'record-pause'; id: VmId; reason: string}
+  | {kind: 'record-resume'; id: VmId}
+  | {kind: 'restart'; id: VmId; window: boolean; mic?: Audio['mic']}
+  | {kind: 'down'; id: VmId}
+  | {kind: 'browser'; id: VmId}
+  | {kind: 'list'; json: boolean}
+  | {kind: 'image-build'; platform: PlatformName; checkout: string | undefined}
+  | {kind: 'image-provision'; platform: PlatformName}
+  | {kind: 'image-warm'; platform: PlatformName; checkout: string}
+  | {kind: 'image-grant'; platform: PlatformName}
+  | {kind: 'image-approve'; platform: PlatformName}
+  | {kind: 'image-signin'; platform: PlatformName}
+  | {kind: 'image-audio'; platform: PlatformName}
+  | {kind: 'session-inject-electron'; id: VmId; port: number; url: string | undefined}
+  | {kind: 'doctor'; platform?: PlatformName}
 
 export type Parsed = {kind: 'run'; command: Command} | {kind: 'exit'; code: number; stdout: string; stderr: string}
 
 export const EX_USAGE = 64
 
+const MIC_DEVICES = ['none', 'loopback', 'host'] as const
+const MIC_ACCESS = ['prompt', 'granted'] as const
+const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+const PR_FIRST_VERBS = ['up', 'exec', 'pull', 'push', 'restart', 'down', 'browser']
+const PR_SECOND_VERBS = ['record', 'session']
+
+export const micHostAllowed = (stdinIsTty: boolean): boolean => stdinIsTty
+
+export function requestsHostMic(command: Command): boolean {
+  if (command.kind === 'up') return command.audio.mic === 'host'
+  return command.kind === 'restart' && command.mic === 'host'
+}
+
+// An old caller that leaves the platform out must fail. A default platform would act on the wrong VM.
+function preChangeForm(argv: readonly string[]): string | undefined {
+  const verb = argv[0] ?? ''
+  const prIndex = PR_FIRST_VERBS.includes(verb) ? 1 : PR_SECOND_VERBS.includes(verb) ? 2 : undefined
+  if (prIndex === undefined || !/^\d+$/.test(argv[prIndex] ?? '')) return undefined
+  if (isPlatformName(argv[prIndex + 1] ?? '')) return undefined
+  return ['vm', ...argv.slice(0, prIndex + 1), 'mac', ...argv.slice(prIndex + 1)].join(' ')
+}
+
 function parsePr(value: string): Pr {
   if (!/^\d+$/.test(value)) throw new InvalidArgumentError(`PR number must be digits, got '${value}'`)
   return Number(value)
+}
+
+export function parsePlatform(value: string): PlatformName {
+  if (!isPlatformName(value)) throw new InvalidArgumentError(`platform must be ${PLATFORM_NAMES.join(' or ')}, got '${value}'`)
+  return value
 }
 
 function parsePort(value: string): number {
@@ -50,10 +82,15 @@ function parseStep(value: string): string {
   return value
 }
 
+function parseFileName(value: string): string {
+  if (!PLAIN_NAME.test(value)) throw new InvalidArgumentError(`refusing file name '${value}': give a name with no directory`)
+  return value
+}
+
 // The file lands on the host as /tmp/pr-review-qa/<vm>-<name>, so the name must be plain.
 function parsePullPath(value: string): string {
   const name = value.split('/').at(-1) ?? ''
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) throw new InvalidArgumentError(`refusing file name '${name}'`)
+  if (!PLAIN_NAME.test(name)) throw new InvalidArgumentError(`refusing file name '${name}'`)
   return value
 }
 
@@ -64,13 +101,25 @@ export function parseMarkText(value: string): string {
 }
 
 const prArgument = () => new Argument('<pr>', 'pull request number; the VM is pr-qa-<pr>-<platform>').argParser(parsePr)
+const platformArgument = () => new Argument('<platform>', `the guest OS: ${PLATFORM_NAMES.join(' or ')}`).argParser(parsePlatform)
+const micOption = () => new Option('--mic <device>', 'the microphone device the VM connects (host needs a terminal on stdin)').choices(MIC_DEVICES)
+const micAccessOption = () => new Option('--mic-access <access>', 'the OS microphone permission').choices(MIC_ACCESS)
+const vmId = (pr: number, platform: PlatformName): VmId => ({pr, platform})
 
 type Output = {writeOut: (text: string) => void; writeErr: (text: string) => void}
 
 // Subcommands copy exitOverride and the output settings from their parent when they are created.
 function buildProgram(env: Record<string, string | undefined>, output: Output, emit: (command: Command) => void) {
+  const refuse = (message: string): never => {
+    output.writeErr(`error: ${message}\n`)
+    throw new CommanderError(EX_USAGE, 'vm.usage', message)
+  }
+  const refuseHostMicOnMac = (platform: PlatformName, mic: Audio['mic'] | undefined): void => {
+    if (platform === 'mac' && mic === 'host') refuse('--mic host is for win only: the mac VM runs without audio, so it has no host microphone to connect')
+  }
+
   const program = new Program('vm')
-    .description('Per-PR macOS QA VMs: boot one, run commands in it, record Dev QA steps, and delete it.')
+    .description('Per-PR QA VMs: boot one, run commands in it, record Dev QA steps, and delete it. Every VM command takes <pr> <platform>.')
     .version(VERSION)
     .exitOverride()
     .configureOutput(output)
@@ -79,143 +128,216 @@ function buildProgram(env: Record<string, string | undefined>, output: Output, e
 
   program
     .command('up')
-    .description('clone pr-qa-base, boot it, and copy the worktree paths the profile names into ~/wt')
+    .description('clone the base image, boot it, and copy the worktree paths the profile names into ~/wt')
+    .addOption(micOption().default('none' as const))
+    .addOption(micAccessOption().default('prompt' as const))
     .addArgument(prArgument())
+    .addArgument(platformArgument())
     .argument('<worktree>', 'a checkout of the PR head on the host')
     .option('--headless', 'boot without a VM window (also PR_REVIEW_VM_WINDOW=0)')
     .addHelpText('after', '\nExit codes: 73 another live session owns the VM, 75 the host is at its VM limit (retry later), 69 the VM did not boot.')
-    .action((pr, worktree, options) => emit({kind: 'up', pr, worktree, window: !options.headless && env['PR_REVIEW_VM_WINDOW'] !== '0'}))
+    .action((pr, platform, worktree, options) => {
+      refuseHostMicOnMac(platform, options.mic)
+      emit({
+        kind: 'up',
+        id: vmId(pr, platform),
+        worktree,
+        window: !options.headless && env['PR_REVIEW_VM_WINDOW'] !== '0',
+        audio: {mic: options.mic, access: options.micAccess}
+      })
+    })
 
   program
     .command('exec')
-    .description('run one zsh command line in ~/wt inside the VM')
+    .description('run one command line in the VM: zsh in ~/wt on mac')
+    .option('--elevated', 'win only: run with the admin token, for installers')
+    .option('--script <name>', 'win only: run a .ps1 file already pushed into the VM inbox, instead of a command line', parseFileName)
     .addArgument(prArgument())
-    .argument('<command-line...>', 'the command line; its words are joined with spaces')
+    .addArgument(platformArgument())
+    .argument('[command-line...]', 'the command line; its words are joined with spaces. Every word after <platform> is guest text, so options go before <pr>')
     .passThroughOptions()
-    .allowUnknownOption()
-    .action((pr, words) => emit({kind: 'exec', pr, commandLine: words.join(' ')}))
+    .action((pr, platform, words, options) => {
+      const id = vmId(pr, platform)
+      const commandLine = words.join(' ')
+      if (platform === 'mac') {
+        if (options.elevated) refuse('--elevated needs a win VM: a mac VM has no admin token to elevate to')
+        if (options.script !== undefined) refuse('--script needs a win VM: a mac VM has no inbox script runner')
+        if (commandLine === '') refuse('exec needs a command line')
+        emit({kind: 'exec', id, commandLine, target: {platform: 'mac'}})
+        return
+      }
+      if (options.script !== undefined && commandLine !== '') refuse('--script replaces the command line: give --script or a command line, not both')
+      if (options.script === undefined && commandLine === '') refuse('exec needs a command line or --script')
+      const token = options.elevated ? 'elevated' : 'standard'
+      emit({kind: 'exec', id, commandLine, target: {platform: 'win', token, ...(options.script === undefined ? {} : {script: options.script})}})
+    })
 
   program
     .command('pull')
     .description('copy one VM file to the host: /tmp/pr-review-qa/pr-qa-<pr>-<platform>-<name> by default')
     .addArgument(prArgument())
+    .addArgument(platformArgument())
     .argument('<vm-path>', 'the file in the VM', parsePullPath)
     .option('--to <dir>', 'write <dir>/<name> instead, for example a QA unit directory')
-    .action((pr, path, options) => emit({kind: 'pull', pr, path, to: options.to}))
+    .action((pr, platform, path, options) => emit({kind: 'pull', id: vmId(pr, platform), path, to: options.to}))
+
+  program
+    .command('push')
+    .description('copy one file from the VM inbox on the host (/tmp/pr-review-qa/<vm>/inbox/) into the VM')
+    .addArgument(prArgument())
+    .addArgument(platformArgument())
+    .argument('<name>', 'a file name in the inbox, with no directory', parseFileName)
+    .option('--to <vm-dir>', 'the directory in the VM; the transfer directory by default')
+    .action((pr, platform, name, options) => emit({kind: 'push', id: vmId(pr, platform), name, ...(options.to === undefined ? {} : {to: options.to})}))
 
   const record = program.command('record').description('record Dev QA steps as edited MP4 videos')
   record
     .command('start')
     .description('start a full-screen recording of one Dev QA step')
     .addArgument(prArgument())
+    .addArgument(platformArgument())
     .argument('<step>', 'the step name: letters, digits, or dashes', parseStep)
     .argument('<caption>', 'the caption the video shows')
-    .action((pr, step, caption) => emit({kind: 'record-start', pr, step, caption}))
+    .action((pr, platform, step, caption) => emit({kind: 'record-start', id: vmId(pr, platform), step, caption}))
   record
     .command('stop')
     .description('stop the recording and edit it into /tmp/pr-review-qa/pr-qa-<pr>-<platform>-step-<step>.mp4')
+    .addHelpText('after', '\nstdout is the output path and nothing else. Status lines go to stderr.')
     .addArgument(prArgument())
-    .action(pr => emit({kind: 'record-stop', pr}))
+    .addArgument(platformArgument())
+    .action((pr, platform) => emit({kind: 'record-stop', id: vmId(pr, platform)}))
   record
     .command('rerender')
     .description('edit a stopped step again from its kept sources')
     .addArgument(prArgument())
+    .addArgument(platformArgument())
     .argument('<step>', 'the step name', parseStep)
-    .action((pr, step) => emit({kind: 'record-rerender', pr, step}))
+    .action((pr, platform, step) => emit({kind: 'record-rerender', id: vmId(pr, platform), step}))
   record
     .command('mark')
     .description('show a key press (for example Meta+n) or a described action in the video')
     .addArgument(prArgument())
+    .addArgument(platformArgument())
     .addArgument(new Argument('<kind>', 'what to show').choices(['key', 'note'] as const))
     .argument('<text>', `the key, or the action to describe (at most ${NOTE_MAX} characters)`, parseMarkText)
-    .action((pr, mark, text) => emit({kind: 'record-mark', pr, mark, text}))
+    .action((pr, platform, mark, text) => emit({kind: 'record-mark', id: vmId(pr, platform), mark, text}))
   record
     .command('pause')
     .description('stop capturing the screen until resume, while a person does a step by hand (a sign-in, a consent screen)')
     .addArgument(prArgument())
+    .addArgument(platformArgument())
     .argument('[reason]', `what the person does; the video shows it on a dark card (at most ${NOTE_MAX} characters)`, parseMarkText, 'human sign-in')
-    .action((pr, reason) => emit({kind: 'record-pause', pr, reason}))
+    .action((pr, platform, reason) => emit({kind: 'record-pause', id: vmId(pr, platform), reason}))
   record
     .command('resume')
     .description('start capturing again after pause')
     .addArgument(prArgument())
-    .action(pr => emit({kind: 'record-resume', pr}))
+    .addArgument(platformArgument())
+    .action((pr, platform) => emit({kind: 'record-resume', id: vmId(pr, platform)}))
 
-  const image = program.command('image').description('build and maintain pr-qa-base, the image every QA VM clones')
+  const image = program.command('image').description('build and maintain the base image every QA VM clones')
   image
     .command('build')
     .description('run only the image steps that are due: provision, grant, approve, warm, signin')
+    .addArgument(platformArgument())
     .option('--checkout <path>', 'a checkout of the profile\'s project on the host; without it, warm is skipped')
     .addHelpText('after', '\nNeeds a terminal. Steps run in order, and provision reruns every later step.')
-    .action((options: {checkout?: string}) => emit({kind: 'image-build', checkout: options.checkout}))
+    .action((platform, options) => emit({kind: 'image-build', platform, checkout: options.checkout}))
   image
     .command('provision')
-    .description('install the toolchain and the profile\'s provision files in pr-qa-base')
-    .addHelpText('after', '\nExit codes: 66 pr-qa-base or a provision file is missing, 73 pr-qa-base is running, 75 the host is at its VM limit, 69 a guest step failed.')
-    .action(() => emit({kind: 'image-provision'}))
+    .description('install the toolchain and the profile\'s provision files in the base image')
+    .addArgument(platformArgument())
+    .addHelpText('after', '\nExit codes: 66 the base image or a provision file is missing, 73 the base image is running, 75 the host is at its VM limit, 69 a guest step failed.')
+    .action(platform => emit({kind: 'image-provision', platform}))
   image
     .command('grant')
-    .description('grant every macOS permission QA needs in pr-qa-base: privacy (TCC), Chrome policy, and prompts off')
+    .description('grant every macOS permission QA needs in the base image: privacy (TCC), Chrome policy, and prompts off')
+    .addArgument(platformArgument())
     .addHelpText('after', '\nNeeds SIP off in the guest. Rerun after a tart-guest-agent upgrade.')
-    .action(() => emit({kind: 'image-grant'}))
+    .action(platform => emit({kind: 'image-grant', platform}))
   image
     .command('approve')
-    .description('click the macOS prompts no script can answer in pr-qa-base, in its VM window')
+    .description('click the macOS prompts no script can answer in the base image, in its VM window')
+    .addArgument(platformArgument())
     .addHelpText('after', '\nNeeds a terminal. Run it after vm image grant.')
-    .action(() => emit({kind: 'image-approve'}))
+    .action(platform => emit({kind: 'image-approve', platform}))
   image
     .command('signin')
-    .description('restore or capture the Google session in pr-qa-base\'s Chrome, then store it sealed on the host')
+    .description('restore or capture the Google session in the base image\'s Chrome, then store it sealed on the host')
+    .addArgument(platformArgument())
     .addHelpText('after', '\nNeeds a terminal for the guided sign-in. Run it after vm image approve.')
-    .action(() => emit({kind: 'image-signin'}))
+    .action(platform => emit({kind: 'image-signin', platform}))
   image
     .command('warm')
-    .description('fill the package caches in pr-qa-base from a checkout, with the profile\'s warm installs, so PR VMs install without registry secrets')
+    .description('fill the package caches in the base image from a checkout, with the profile\'s warm installs, so PR VMs install without registry secrets')
+    .addArgument(platformArgument())
     .argument('<checkout>', 'a checkout of the profile\'s project on the host')
-    .action(checkout => emit({kind: 'image-warm', checkout}))
+    .action((platform, checkout) => emit({kind: 'image-warm', platform, checkout}))
+  image
+    .command('audio')
+    .description('install the loopback microphone driver in the base image, disconnected')
+    .addArgument(platformArgument())
+    .action(platform => emit({kind: 'image-audio', platform}))
 
-  const session = program.command('session').description('use the stored Google session outside pr-qa-base')
+  const session = program.command('session').description('use the stored Google session outside the base image')
   session
     .command('inject-electron')
     .description('write the stored Google cookies into an Electron app in the PR VM, so an OAuth2 Proxy page passes without a password')
     .addArgument(prArgument())
+    .addArgument(platformArgument())
     .option('--port <port>', 'the Electron app\'s CDP port', parsePort, ELECTRON_PORT)
     .option('--url <substring>', 'pick the shell page whose URL contains this')
-    .action((pr, options) => emit({kind: 'session-inject-electron', pr, port: options.port, url: options.url}))
+    .action((pr, platform, options) => emit({kind: 'session-inject-electron', id: vmId(pr, platform), port: options.port, url: options.url}))
 
   program
     .command('restart')
     .description('stop and boot the VM again, keeping ~/wt and its builds; use it when the network breaks after the host sleeps (Softnet) or after a guest reboot')
+    .addOption(micOption())
+    .addOption(micAccessOption().hideHelp())
     .addArgument(prArgument())
+    .addArgument(platformArgument())
     .option('--headless', 'boot without a VM window (also PR_REVIEW_VM_WINDOW=0)')
     .addHelpText(
       'after',
-      '\nExit codes: 66 the VM does not exist, 73 another live session owns the VM, 75 the host is at its VM limit (retry later), 69 the VM did not stop or did not boot.'
+      '\nWithout --mic, the VM keeps the device its lease records.\nExit codes: 66 the VM does not exist, 73 another live session owns the VM, 75 the host is at its VM limit (retry later), 69 the VM did not stop or did not boot.'
     )
-    .action((pr, options) => emit({kind: 'restart', pr, window: !options.headless && env['PR_REVIEW_VM_WINDOW'] !== '0'}))
+    .action((pr, platform, options) => {
+      if (options.micAccess !== undefined) refuse('--mic-access cannot change on restart: only a fresh clone can be trusted as "not granted". Run vm down, then vm up')
+      refuseHostMicOnMac(platform, options.mic)
+      emit({
+        kind: 'restart',
+        id: vmId(pr, platform),
+        window: !options.headless && env['PR_REVIEW_VM_WINDOW'] !== '0',
+        ...(options.mic === undefined ? {} : {mic: options.mic})
+      })
+    })
 
   program
     .command('down')
     .description('stop and delete the VM')
     .addArgument(prArgument())
-    .action(pr => emit({kind: 'down', pr}))
+    .addArgument(platformArgument())
+    .action((pr, platform) => emit({kind: 'down', id: vmId(pr, platform)}))
 
   program
     .command('browser')
     .description('stdio Playwright MCP server attached to the VM\'s Chrome (for an MCP config)')
     .addArgument(prArgument())
-    .action(pr => emit({kind: 'browser', pr}))
+    .addArgument(platformArgument())
+    .action((pr, platform) => emit({kind: 'browser', id: vmId(pr, platform)}))
 
   program
     .command('list')
     .alias('ls')
     .description('list the QA VMs and the session that owns each one')
-    .action(() => emit({kind: 'list'}))
+    .option('--json', 'print machine-readable output')
+    .action(options => emit({kind: 'list', json: options.json === true}))
 
   program
     .command('doctor')
     .description('check that this Mac can run QA VMs, and say how to fix what is missing')
-    .action(() => emit({kind: 'doctor'}))
+    .argument('[platform]', 'check one platform in full', parsePlatform)
+    .action(platform => emit(platform === undefined ? {kind: 'doctor'} : {kind: 'doctor', platform}))
 
   return program
 }
@@ -226,6 +348,11 @@ export async function parseArgs(argv: string[], env: Record<string, string | und
   let command: Command | undefined
   const output = {writeOut: (text: string) => void (stdout += text), writeErr: (text: string) => void (stderr += text)}
   const program = buildProgram(env, output, parsed => (command = parsed))
+  const oldForm = preChangeForm(argv)
+  if (oldForm !== undefined) {
+    const message = `every VM command now names the platform (${PLATFORM_NAMES.join(' or ')}) after the PR number. Run: ${oldForm}\n`
+    return {kind: 'exit', code: EX_USAGE, stdout, stderr: `error: ${message}`}
+  }
   try {
     if (argv.length === 0) {
       program.outputHelp()

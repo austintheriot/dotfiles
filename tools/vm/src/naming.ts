@@ -1,7 +1,8 @@
-import {EXIT} from './config'
+import {join} from 'node:path'
+import {EXIT, PULL_DIR} from './config'
 import {VmError} from './errors'
 
-const PLATFORM_NAMES = ['mac', 'win'] as const
+export const PLATFORM_NAMES = ['mac', 'win'] as const
 
 export type PlatformName = (typeof PLATFORM_NAMES)[number]
 export type VmId = {pr: number; platform: PlatformName}
@@ -12,7 +13,7 @@ export const LEGACY_BASE = 'pr-qa-base'
 const CURRENT_PATTERN = /^pr-qa-([1-9][0-9]*)-(mac|win)$/
 const LEGACY_PATTERN = /^pr-qa-([1-9][0-9]*)$/
 
-const isPlatformName = (value: string): value is PlatformName => PLATFORM_NAMES.some(name => name === value)
+export const isPlatformName = (value: string): value is PlatformName => PLATFORM_NAMES.some(name => name === value)
 
 export function vmName(id: VmId): string {
   if (!Number.isSafeInteger(id.pr) || id.pr < 1) throw new VmError(`a PR number must be a positive integer, got ${id.pr}`, EXIT.usage)
@@ -39,3 +40,5 @@ export function baseName(platform: PlatformName, slot?: number): string {
   if (!Number.isSafeInteger(slot) || slot < 1) throw new VmError(`a win base slot must be a positive integer, got ${slot}`, EXIT.usage)
   return `pr-qa-base-win-${slot}`
 }
+
+export const recordOutput = (id: VmId, step: string): string => join(PULL_DIR, `${vmName(id)}-step-${step}.mp4`)

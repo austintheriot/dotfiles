@@ -17,7 +17,7 @@ const LEASE_FILE = join(LEASE_DIR, `${RESERVED_VM}.json`)
 const MIN_FREE_BYTES = 60 * 1024 ** 3
 const MAC_GUEST_LIMIT = 2
 
-export const vmArgs = (verb: string, _target: Target, rest: string[]): string[] => [...verb.split(' '), String(CONTRACT_PR), ...rest]
+export const vmArgs = (verb: string, target: Target, rest: string[]): string[] => [...verb.split(' '), String(CONTRACT_PR), target.platform, ...rest]
 
 const contractEnv = (): Record<string, string> => {
   const env: Record<string, string> = {}

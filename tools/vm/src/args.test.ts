@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {parseArgs, type Command} from './args'
+import {micHostAllowed, parseArgs, requestsHostMic, type Command} from './args'
 
 const run = async (argv: string[], env: Record<string, string | undefined> = {}): Promise<Command> => {
   const parsed = await parseArgs(argv, env)
@@ -12,89 +12,249 @@ const exit = async (argv: string[]) => {
   return parsed
 }
 
+const MAC_7 = {pr: 7, platform: 'mac'} as const
+const WIN_7 = {pr: 7, platform: 'win'} as const
+
+describe('micHostAllowed', () => {
+  test('allows the real microphone only when stdin is a terminal', () => {
+    expect(micHostAllowed(true)).toBe(true)
+    expect(micHostAllowed(false)).toBe(false)
+  })
+})
+
+describe('requestsHostMic', () => {
+  test('is true for up and restart with the host microphone, and false for everything else', async () => {
+    expect(requestsHostMic(await run(['up', '--mic', 'host', '7', 'win', '/tmp/wt']))).toBe(true)
+    expect(requestsHostMic(await run(['restart', '--mic', 'host', '7', 'win']))).toBe(true)
+    expect(requestsHostMic(await run(['up', '--mic', 'loopback', '7', 'win', '/tmp/wt']))).toBe(false)
+    expect(requestsHostMic(await run(['restart', '7', 'win']))).toBe(false)
+    expect(requestsHostMic(await run(['down', '7', 'win']))).toBe(false)
+  })
+
+  test('a parse with --mic host succeeds when stdin is not a terminal, and the rule refuses it afterwards', async () => {
+    const command = await run(['up', '--mic', 'host', '7', 'win', '/tmp/wt'])
+    expect(requestsHostMic(command) && !micHostAllowed(false)).toBe(true)
+  })
+})
+
 describe('parseArgs', () => {
   test('up takes a PR and a worktree, and shows the VM window by default', async () => {
-    expect(await run(['up', '1234', '/tmp/wt'])).toEqual({kind: 'up', pr: 1234, worktree: '/tmp/wt', window: true})
+    expect(await run(['up', '1234', 'mac', '/tmp/wt'])).toEqual({
+      kind: 'up',
+      id: {pr: 1234, platform: 'mac'},
+      worktree: '/tmp/wt',
+      window: true,
+      audio: {mic: 'none', access: 'prompt'}
+    })
+  })
+
+  test('up names the platform, and win parses like mac', async () => {
+    expect(await run(['up', '7', 'win', '/tmp/wt'])).toMatchObject({id: {pr: 7, platform: 'win'}})
+  })
+
+  test('up sets the microphone device and permission with --mic and --mic-access', async () => {
+    expect(await run(['up', '--mic', 'loopback', '--mic-access', 'granted', '7', 'mac', '/tmp/wt'])).toMatchObject({audio: {mic: 'loopback', access: 'granted'}})
+    expect(await run(['up', '--mic', 'host', '7', 'win', '/tmp/wt'])).toMatchObject({audio: {mic: 'host', access: 'prompt'}})
+  })
+
+  test('up refuses --mic host on mac and names the option and the reason', async () => {
+    const refused = await exit(['up', '--mic', 'host', '7', 'mac', '/tmp/wt'])
+    expect(refused.code).toBe(64)
+    expect(refused.stderr).toContain('--mic host')
+    expect(refused.stderr).toContain('mac')
+  })
+
+  test('up refuses a --mic device or --mic-access value outside the closed choices', async () => {
+    expect((await exit(['up', '--mic', 'speaker', '7', 'mac', '/tmp/wt'])).code).toBe(64)
+    expect((await exit(['up', '--mic-access', 'maybe', '7', 'mac', '/tmp/wt'])).code).toBe(64)
   })
 
   test('up hides the window with --headless or PR_REVIEW_VM_WINDOW=0', async () => {
-    expect(await run(['up', '--headless', '1', '/tmp/wt'])).toMatchObject({window: false})
-    expect(await run(['up', '1', '/tmp/wt'], {PR_REVIEW_VM_WINDOW: '0'})).toMatchObject({window: false})
+    expect(await run(['up', '--headless', '1', 'mac', '/tmp/wt'])).toMatchObject({window: false})
+    expect(await run(['up', '1', 'mac', '/tmp/wt'], {PR_REVIEW_VM_WINDOW: '0'})).toMatchObject({window: false})
   })
 
   test('exec joins its words into one command line', async () => {
-    expect(await run(['exec', '7', 'cd', 'app', '&&', 'bun', 'install'])).toEqual({kind: 'exec', pr: 7, commandLine: 'cd app && bun install'})
+    expect(await run(['exec', '7', 'mac', 'cd', 'app', '&&', 'bun', 'install'])).toEqual({
+      kind: 'exec',
+      id: {pr: 7, platform: 'mac'},
+      commandLine: 'cd app && bun install',
+      target: {platform: 'mac'}
+    })
   })
 
   test('exec passes flags through to the VM command line', async () => {
-    expect(await run(['exec', '7', 'ls', '-la'])).toEqual({kind: 'exec', pr: 7, commandLine: 'ls -la'})
+    expect(await run(['exec', '7', 'mac', 'ls', '-la'])).toEqual({kind: 'exec', id: {pr: 7, platform: 'mac'}, commandLine: 'ls -la', target: {platform: 'mac'}})
+  })
+
+  test('exec on win runs with the standard token unless --elevated is given before the PR', async () => {
+    expect(await run(['exec', '7', 'win', 'ls'])).toEqual({kind: 'exec', id: {pr: 7, platform: 'win'}, commandLine: 'ls', target: {platform: 'win', token: 'standard'}})
+    expect(await run(['exec', '--elevated', '7', 'win', 'ls'])).toMatchObject({target: {platform: 'win', token: 'elevated'}})
+  })
+
+  test('exec --script names a pushed script and needs no command line', async () => {
+    expect(await run(['exec', '--script', 't.ps1', '7', 'win'])).toEqual({
+      kind: 'exec',
+      id: {pr: 7, platform: 'win'},
+      commandLine: '',
+      target: {platform: 'win', token: 'standard', script: 't.ps1'}
+    })
+  })
+
+  test('exec treats every word after the platform as guest text, even one that looks like an option', async () => {
+    expect(await run(['exec', '7', 'mac', '--elevated', 'ls'])).toMatchObject({commandLine: '--elevated ls', target: {platform: 'mac'}})
+  })
+
+  test('exec refuses the Windows-only options on mac and names the option and the reason', async () => {
+    const elevated = await exit(['exec', '--elevated', '7', 'mac', 'ls'])
+    expect(elevated.code).toBe(64)
+    expect(elevated.stderr).toContain('--elevated')
+    expect(elevated.stderr).toContain('win')
+    const script = await exit(['exec', '--script', 't.ps1', '7', 'mac'])
+    expect(script.code).toBe(64)
+    expect(script.stderr).toContain('--script')
+    expect(script.stderr).toContain('win')
+  })
+
+  test('exec refuses a missing command line, and a command line given together with --script', async () => {
+    expect((await exit(['exec', '7', 'mac'])).code).toBe(64)
+    expect((await exit(['exec', '7', 'win'])).code).toBe(64)
+    const both = await exit(['exec', '--script', 't.ps1', '7', 'win', 'ls'])
+    expect(both.code).toBe(64)
+    expect(both.stderr).toContain('--script')
+  })
+
+  test('exec refuses a platform that is neither mac nor win and names both', async () => {
+    const refused = await exit(['exec', '7', 'linux', 'ls'])
+    expect(refused.code).toBe(64)
+    expect(refused.stderr).toContain('mac')
+    expect(refused.stderr).toContain('win')
+  })
+
+  test('the pre-change forms exit 64 and show the new form', async () => {
+    const exec = await exit(['exec', '1234', 'cd app'])
+    expect(exec.code).toBe(64)
+    expect(exec.stderr).toContain('vm exec 1234 mac')
+    const down = await exit(['down', '1234'])
+    expect(down.code).toBe(64)
+    expect(down.stderr).toContain('vm down 1234 mac')
+    const up = await exit(['up', '1234', '/tmp/wt'])
+    expect(up.code).toBe(64)
+    expect(up.stderr).toContain('vm up 1234 mac /tmp/wt')
+    const record = await exit(['record', 'start', '1234', '2a', 'Open a note'])
+    expect(record.code).toBe(64)
+    expect(record.stderr).toContain('vm record start 1234 mac 2a Open a note')
+  })
+
+  test('the pre-change form never reaches a command, even when a later word is a platform', async () => {
+    expect((await exit(['pull', '7', '/tmp/a', 'mac'])).code).toBe(64)
   })
 
   test('pull keeps the VM path and refuses a file name that is unsafe on the host', async () => {
-    expect(await run(['pull', '7', '/tmp/pr-review-qa/shot.png'])).toEqual({kind: 'pull', pr: 7, path: '/tmp/pr-review-qa/shot.png', to: undefined})
-    expect((await exit(['pull', '7', '/tmp/.hidden'])).stderr).toContain("refusing file name '.hidden'")
+    expect(await run(['pull', '7', 'mac', '/tmp/pr-review-qa/shot.png'])).toEqual({kind: 'pull', id: {pr: 7, platform: 'mac'}, path: '/tmp/pr-review-qa/shot.png', to: undefined})
+    expect((await exit(['pull', '7', 'mac', '/tmp/.hidden'])).stderr).toContain("refusing file name '.hidden'")
   })
 
   test('pull --to writes into a host directory, for example a unit directory', async () => {
-    expect(await run(['pull', '7', '/tmp/shot.png', '--to', 'qa/agents/run/unit'])).toEqual({kind: 'pull', pr: 7, path: '/tmp/shot.png', to: 'qa/agents/run/unit'})
+    expect(await run(['pull', '7', 'mac', '/tmp/shot.png', '--to', 'qa/agents/run/unit'])).toEqual({
+      kind: 'pull',
+      id: {pr: 7, platform: 'mac'},
+      path: '/tmp/shot.png',
+      to: 'qa/agents/run/unit'
+    })
+  })
+
+  test('push takes a plain file name from the inbox, and --to names a guest directory', async () => {
+    expect(await run(['push', '7', 'mac', 'shot.png'])).toEqual({kind: 'push', id: {pr: 7, platform: 'mac'}, name: 'shot.png'})
+    expect(await run(['push', '7', 'mac', 'shot.png', '--to', '/tmp'])).toEqual({kind: 'push', id: {pr: 7, platform: 'mac'}, name: 'shot.png', to: '/tmp'})
+  })
+
+  test('push refuses a name that is a path', async () => {
+    expect((await exit(['push', '7', 'mac', '../x'])).code).toBe(64)
+    expect((await exit(['push', '7', 'mac', 'a/b'])).code).toBe(64)
+    expect((await exit(['push', '7', 'mac', '..'])).code).toBe(64)
   })
 
   test('record covers start, stop, rerender, and marks', async () => {
-    expect(await run(['record', 'start', '7', '2a', 'Open a note'])).toEqual({kind: 'record-start', pr: 7, step: '2a', caption: 'Open a note'})
-    expect(await run(['record', 'stop', '7'])).toEqual({kind: 'record-stop', pr: 7})
-    expect(await run(['record', 'rerender', '7', '3'])).toEqual({kind: 'record-rerender', pr: 7, step: '3'})
-    expect(await run(['record', 'mark', '7', 'key', 'Meta+n'])).toEqual({kind: 'record-mark', pr: 7, mark: 'key', text: 'Meta+n'})
-    expect(await run(['record', 'mark', '7', 'note', 'Dragged the file'])).toEqual({kind: 'record-mark', pr: 7, mark: 'note', text: 'Dragged the file'})
+    expect(await run(['record', 'start', '7', 'mac', '2a', 'Open a note'])).toEqual({kind: 'record-start', id: MAC_7, step: '2a', caption: 'Open a note'})
+    expect(await run(['record', 'stop', '7', 'mac'])).toEqual({kind: 'record-stop', id: MAC_7})
+    expect(await run(['record', 'rerender', '7', 'win', '3'])).toEqual({kind: 'record-rerender', id: WIN_7, step: '3'})
+    expect(await run(['record', 'mark', '7', 'mac', 'key', 'Meta+n'])).toEqual({kind: 'record-mark', id: MAC_7, mark: 'key', text: 'Meta+n'})
+    expect(await run(['record', 'mark', '7', 'mac', 'note', 'Dragged the file'])).toEqual({kind: 'record-mark', id: MAC_7, mark: 'note', text: 'Dragged the file'})
   })
 
   test('record pause takes an optional reason, and resume takes only the PR', async () => {
-    expect(await run(['record', 'pause', '7'])).toEqual({kind: 'record-pause', pr: 7, reason: 'human sign-in'})
-    expect(await run(['record', 'pause', '7', 'Google consent'])).toEqual({kind: 'record-pause', pr: 7, reason: 'Google consent'})
-    expect(await run(['record', 'resume', '7'])).toEqual({kind: 'record-resume', pr: 7})
+    expect(await run(['record', 'pause', '7', 'mac'])).toEqual({kind: 'record-pause', id: MAC_7, reason: 'human sign-in'})
+    expect(await run(['record', 'pause', '7', 'mac', 'Google consent'])).toEqual({kind: 'record-pause', id: MAC_7, reason: 'Google consent'})
+    expect(await run(['record', 'resume', '7', 'mac'])).toEqual({kind: 'record-resume', id: MAC_7})
   })
 
   test('record pause refuses a reason longer than the chip shows', async () => {
-    expect((await exit(['record', 'pause', '7', 'x'.repeat(41)])).code).toBe(64)
+    expect((await exit(['record', 'pause', '7', 'mac', 'x'.repeat(41)])).code).toBe(64)
   })
 
   test('record refuses a step name that is not letters, digits, or dashes', async () => {
-    expect((await exit(['record', 'start', '7', '../x', 'caption'])).stderr).toContain('step must be letters, digits, or dashes')
+    expect((await exit(['record', 'start', '7', 'mac', '../x', 'caption'])).stderr).toContain('step must be letters, digits, or dashes')
   })
 
   test('record refuses a mark kind other than key or note', async () => {
-    expect((await exit(['record', 'mark', '7', 'click', 'x'])).code).toBe(64)
+    expect((await exit(['record', 'mark', '7', 'mac', 'click', 'x'])).code).toBe(64)
   })
 
   test('record refuses mark text longer than the chip shows', async () => {
-    const refused = await exit(['record', 'mark', '7', 'note', 'x'.repeat(41)])
+    const refused = await exit(['record', 'mark', '7', 'mac', 'note', 'x'.repeat(41)])
     expect(refused.code).toBe(64)
     expect(refused.stderr).toContain('at most 40')
-    expect(await run(['record', 'mark', '7', 'note', 'x'.repeat(40)])).toMatchObject({text: 'x'.repeat(40)})
+    expect(await run(['record', 'mark', '7', 'mac', 'note', 'x'.repeat(40)])).toMatchObject({text: 'x'.repeat(40)})
   })
 
   test('record counts characters, not UTF-16 code units', async () => {
-    expect(await run(['record', 'mark', '7', 'note', '𝔸'.repeat(40)])).toMatchObject({text: '𝔸'.repeat(40)})
+    expect(await run(['record', 'mark', '7', 'mac', 'note', '𝔸'.repeat(40)])).toMatchObject({text: '𝔸'.repeat(40)})
   })
 
   test('down, browser, list, and doctor', async () => {
-    expect(await run(['down', '7'])).toEqual({kind: 'down', pr: 7})
-    expect(await run(['browser', '7'])).toEqual({kind: 'browser', pr: 7})
-    expect(await run(['list'])).toEqual({kind: 'list'})
-    expect(await run(['ls'])).toEqual({kind: 'list'})
+    expect(await run(['down', '7', 'mac'])).toEqual({kind: 'down', id: MAC_7})
+    expect(await run(['browser', '7', 'win'])).toEqual({kind: 'browser', id: WIN_7})
+    expect(await run(['list'])).toEqual({kind: 'list', json: false})
+    expect(await run(['ls'])).toEqual({kind: 'list', json: false})
+    expect(await run(['list', '--json'])).toEqual({kind: 'list', json: true})
     expect(await run(['doctor'])).toEqual({kind: 'doctor'})
+    expect(await run(['doctor', 'win'])).toEqual({kind: 'doctor', platform: 'win'})
+  })
+
+  test('doctor refuses a platform that is neither mac nor win', async () => {
+    const refused = await exit(['doctor', 'linux'])
+    expect(refused.code).toBe(64)
+    expect(refused.stderr).toContain('mac')
+    expect(refused.stderr).toContain('win')
   })
 
   test('restart takes a PR and refuses extra arguments', async () => {
-    expect(await run(['restart', '7'])).toEqual({kind: 'restart', pr: 7, window: true})
-    expect((await exit(['restart', '7', '8'])).code).toBe(64)
-    expect((await exit(['restart', 'x'])).stderr).toContain("PR number must be digits, got 'x'")
+    expect(await run(['restart', '7', 'mac'])).toEqual({kind: 'restart', id: MAC_7, window: true})
+    expect((await exit(['restart', '7', 'mac', '8'])).code).toBe(64)
+    expect((await exit(['restart', 'x', 'mac'])).stderr).toContain("PR number must be digits, got 'x'")
     expect(await exit(['restart', '--help'])).toMatchObject({code: 0, stdout: expect.stringContaining('Softnet')})
     expect(await exit(['restart', '--help'])).toMatchObject({stdout: expect.stringContaining('73 another live session owns the VM')})
   })
 
   test('restart hides the window with --headless or PR_REVIEW_VM_WINDOW=0, the same rule as up', async () => {
-    expect(await run(['restart', '--headless', '7'])).toEqual({kind: 'restart', pr: 7, window: false})
-    expect(await run(['restart', '7'], {PR_REVIEW_VM_WINDOW: '0'})).toMatchObject({window: false})
+    expect(await run(['restart', '--headless', '7', 'mac'])).toEqual({kind: 'restart', id: MAC_7, window: false})
+    expect(await run(['restart', '7', 'mac'], {PR_REVIEW_VM_WINDOW: '0'})).toMatchObject({window: false})
+  })
+
+  test('restart keeps the lease device without --mic, and --mic sets one', async () => {
+    expect(await run(['restart', '7', 'mac'])).not.toHaveProperty('mic')
+    expect(await run(['restart', '--mic', 'loopback', '7', 'mac'])).toEqual({kind: 'restart', id: MAC_7, window: true, mic: 'loopback'})
+  })
+
+  test('restart refuses --mic-access and --mic host on mac, naming the option and the reason', async () => {
+    const access = await exit(['restart', '--mic-access', 'granted', '7', 'mac'])
+    expect(access.code).toBe(64)
+    expect(access.stderr).toContain('--mic-access')
+    expect(access.stderr).toContain('fresh clone')
+    const host = await exit(['restart', '--mic', 'host', '7', 'mac'])
+    expect(host.code).toBe(64)
+    expect(host.stderr).toContain('--mic host')
   })
 
   test('help and version print and exit 0', async () => {
@@ -104,73 +264,83 @@ describe('parseArgs', () => {
   })
 
   test('refuses a PR that is not digits', async () => {
-    const result = await exit(['down', '7; rm -rf ~'])
+    const result = await exit(['down', '7; rm -rf ~', 'mac'])
     expect(result.code).toBe(64)
     expect(result.stderr).toContain("PR number must be digits, got '7; rm -rf ~'")
   })
 
   test('refuses missing and extra arguments with exit 64', async () => {
-    expect((await exit(['up', '7'])).code).toBe(64)
-    expect((await exit(['down', '7', '8'])).code).toBe(64)
+    expect((await exit(['up', '7', 'mac'])).code).toBe(64)
+    expect((await exit(['down', '7', 'mac', '8'])).code).toBe(64)
     expect((await exit(['exec', '7'])).code).toBe(64)
   })
 
   test('parses vm image build without a checkout', async () => {
-    expect(await run(['image', 'build'])).toEqual({kind: 'image-build', checkout: undefined})
+    expect(await run(['image', 'build', 'mac'])).toEqual({kind: 'image-build', platform: 'mac', checkout: undefined})
   })
 
   test('parses vm image build with a checkout', async () => {
-    expect(await run(['image', 'build', '--checkout', '/tmp/checkout'])).toEqual({kind: 'image-build', checkout: '/tmp/checkout'})
+    expect(await run(['image', 'build', 'mac', '--checkout', '/tmp/checkout'])).toEqual({kind: 'image-build', platform: 'mac', checkout: '/tmp/checkout'})
   })
 
   test('parses vm image provision', async () => {
-    expect(await run(['image', 'provision'])).toEqual({kind: 'image-provision'})
+    expect(await run(['image', 'provision', 'win'])).toEqual({kind: 'image-provision', platform: 'win'})
   })
 
   test('parses vm image grant', async () => {
-    expect(await run(['image', 'grant'])).toEqual({kind: 'image-grant'})
+    expect(await run(['image', 'grant', 'win'])).toEqual({kind: 'image-grant', platform: 'win'})
   })
 
   test('parses vm image approve', async () => {
-    expect(await run(['image', 'approve'])).toEqual({kind: 'image-approve'})
+    expect(await run(['image', 'approve', 'win'])).toEqual({kind: 'image-approve', platform: 'win'})
   })
 
   test('parses vm image signin', async () => {
-    expect(await run(['image', 'signin'])).toEqual({kind: 'image-signin'})
+    expect(await run(['image', 'signin', 'win'])).toEqual({kind: 'image-signin', platform: 'win'})
+  })
+
+  test('parses vm image audio', async () => {
+    expect(await run(['image', 'audio', 'mac'])).toEqual({kind: 'image-audio', platform: 'mac'})
   })
 
   test('parses vm image warm with a checkout', async () => {
-    expect(await run(['image', 'warm', '/tmp/checkout'])).toEqual({kind: 'image-warm', checkout: '/tmp/checkout'})
+    expect(await run(['image', 'warm', 'mac', '/tmp/checkout'])).toEqual({kind: 'image-warm', platform: 'mac', checkout: '/tmp/checkout'})
   })
 
   test('vm image warm needs a checkout', async () => {
-    expect((await exit(['image', 'warm'])).code).toBe(64)
+    expect((await exit(['image', 'warm', 'mac'])).code).toBe(64)
+    expect((await exit(['image', 'grant'])).code).toBe(64)
   })
 
   test('session inject-electron takes a PR and defaults to the Electron debugging port with no url', async () => {
-    expect(await run(['session', 'inject-electron', '63933'])).toEqual({kind: 'session-inject-electron', pr: 63933, port: 9224, url: undefined})
+    expect(await run(['session', 'inject-electron', '63933', 'mac'])).toEqual({
+      kind: 'session-inject-electron',
+      id: {pr: 63933, platform: 'mac'},
+      port: 9224,
+      url: undefined
+    })
   })
 
   test('session inject-electron takes --port and --url', async () => {
-    expect(await run(['session', 'inject-electron', '63933', '--port', '9300', '--url', 'staging'])).toEqual({
+    expect(await run(['session', 'inject-electron', '63933', 'mac', '--port', '9300', '--url', 'staging'])).toEqual({
       kind: 'session-inject-electron',
-      pr: 63933,
+      id: {pr: 63933, platform: 'mac'},
       port: 9300,
       url: 'staging'
     })
   })
 
   test('session inject-electron refuses a port that is not digits', async () => {
-    const result = await exit(['session', 'inject-electron', '63933', '--port', 'abc'])
+    const result = await exit(['session', 'inject-electron', '63933', 'mac', '--port', 'abc'])
     expect(result.code).toBe(64)
     expect(result.stderr).toContain("port must be 1 to 65535, got 'abc'")
   })
 
   test('session inject-electron refuses a port outside 1 to 65535', async () => {
-    const tooHigh = await exit(['session', 'inject-electron', '63933', '--port', '70000'])
+    const tooHigh = await exit(['session', 'inject-electron', '63933', 'mac', '--port', '70000'])
     expect(tooHigh.code).toBe(64)
     expect(tooHigh.stderr).toContain("port must be 1 to 65535, got '70000'")
-    const zero = await exit(['session', 'inject-electron', '63933', '--port', '0'])
+    const zero = await exit(['session', 'inject-electron', '63933', 'mac', '--port', '0'])
     expect(zero.code).toBe(64)
     expect(zero.stderr).toContain("port must be 1 to 65535, got '0'")
   })

@@ -113,6 +113,7 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
       const beforeStop = Date.now()
       const stopped = await runVm(vmArgs('record stop', target, []))
       expect(stopped.code).toBe(0)
+      expect(new TextDecoder().decode(stopped.stdout)).toBe(`${output}\n`)
       const probe = Bun.spawnSync(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type:format=duration', '-of', 'json', output])
       expect(probe.exitCode).toBe(0)
       const facts = JSON.parse(probe.stdout.toString()) as {streams: {codec_type: string}[]; format: {duration: string}}

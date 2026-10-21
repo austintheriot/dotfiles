@@ -1,6 +1,7 @@
 import {describe, expect, test} from 'bun:test'
 import {VmError} from './errors'
-import {baseName, LEGACY_BASE, parseVmName, vmName, type PlatformName} from './naming'
+import {PULL_DIR} from './config'
+import {baseName, LEGACY_BASE, parseVmName, recordOutput, vmName, type PlatformName} from './naming'
 
 const PLATFORMS: PlatformName[] = ['mac', 'win']
 
@@ -24,6 +25,16 @@ describe('vmName and parseVmName', () => {
       expect(parseVmName(name)).toBeUndefined()
     })
   }
+})
+
+describe('recordOutput', () => {
+  test('names the step video after the VM', () => {
+    expect(recordOutput({pr: 7, platform: 'mac'}, '2a')).toBe(`${PULL_DIR}/pr-qa-7-mac-step-2a.mp4`)
+  })
+
+  test('differs between platforms for one PR and step', () => {
+    expect(recordOutput({pr: 7, platform: 'win'}, '2a')).not.toBe(recordOutput({pr: 7, platform: 'mac'}, '2a'))
+  })
 })
 
 describe('baseName', () => {

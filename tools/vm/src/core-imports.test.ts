@@ -6,6 +6,7 @@ const TOOL_ROOT = join(import.meta.dir, '..')
 
 export const CORE_FILES = [
   'src/args.ts',
+  'src/vm-types.ts',
   'src/naming.ts',
   'src/lease.ts',
   'src/admission.ts',

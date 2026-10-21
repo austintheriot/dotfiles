@@ -4,7 +4,7 @@ import type {ProfileStatus} from './profile-core'
 
 export const MIN_BUN = '1.2.0'
 
-export type HostFacts = {
+export type MacHostFacts = {
   arch: string
   bunVersion: string
   tartVersion: string | undefined
@@ -16,8 +16,9 @@ export type HostFacts = {
   onPath: boolean
   image: HostImageState
   sessionStored: boolean
-  profile: ProfileStatus
 }
+
+export type HostFacts = MacHostFacts & {profile: ProfileStatus}
 
 export type Check = {name: string; ok: boolean; detail: string; fix: string}
 

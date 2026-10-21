@@ -1,4 +1,5 @@
 import {z} from 'zod'
+import type {HypervisorVm, StopOutcome} from './vm-types'
 
 export type Proc = {pid: number; ppid: number; started: string; command: string}
 export type Owner = {pid: number; started: string}
@@ -18,6 +19,16 @@ export function parseProcessTable(output: string): Proc[] {
     const [, pid, ppid, started, command] = match
     return [{pid: Number(pid), ppid: Number(ppid), started: (started ?? '').replace(/\s+/g, ' '), command: (command ?? '').trim()}]
   })
+}
+
+export const qaVms = (vms: readonly HypervisorVm[]): Vm[] =>
+  vms.flatMap(vm => (QA_VM.test(vm.name) ? [{name: vm.name, running: vm.state === 'running'}] : []))
+
+// Cloning a base that is not exactly stopped, including a suspended one, copies a disk another process can still write.
+export function baseState(vms: readonly HypervisorVm[], base: string): 'missing' | 'running' | 'stopped' {
+  const vm = vms.find(entry => entry.name === base)
+  if (vm === undefined) return 'missing'
+  return vm.state === 'stopped' ? 'stopped' : 'running'
 }
 
 const LeaseFile = z.object({vm: z.string().regex(QA_VM), owner: z.object({pid: z.number().int().positive(), started: z.string()})})
@@ -98,10 +109,10 @@ export function planRestart(name: string, vms: Vm[], leases: Lease[], table: Pro
 }
 
 // A boot check against a VM that never stopped finds the old instance and reports a reboot that did not happen.
-export function confirmStopped(name: string, vms: Vm[], stop: {code: number; stderr: string}): Claim {
+export function confirmStopped(name: string, vms: Vm[], stop: StopOutcome): Claim {
   const vm = vms.find(entry => entry.name === name)
   if (!vm) return {ok: false, reason: `${name} disappeared during tart stop`}
   if (!vm.running) return {ok: true}
-  const detail = stop.stderr.trim()
+  const detail = stop.ok ? '' : stop.detail.trim()
   return {ok: false, reason: `${name} is still running after tart stop${detail === '' ? '' : `: ${detail}`}`}
 }

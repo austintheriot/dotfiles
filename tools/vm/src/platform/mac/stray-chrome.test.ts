@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {strayChromePids} from './guest'
+import {strayChromePids} from './stray-chrome'
 
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const PROFILE = '/Users/admin/qa-chrome-profile'

@@ -1,4 +1,4 @@
-import {vmName} from './config'
+import {QA_VM} from '../../lease'
 
 export type NetworkProbe = {gateway: string | undefined; dnsResolves: boolean; hostAnswers: boolean}
 
@@ -23,10 +23,10 @@ export function parseProbe(text: string): NetworkProbe | undefined {
   return {gateway: fields.get('gateway') || undefined, dnsResolves: dns === 'ok', hostAnswers: tcp === 'ok'}
 }
 
-export function diagnoseNetwork(pr: number, probe: NetworkProbe): string | undefined {
-  const fix = `Run vm restart ${pr}.`
-  if (probe.gateway === undefined) return `${vmName(pr)} has no network: no default route. ${fix}`
-  if (!probe.dnsResolves) return `${vmName(pr)} has no DNS: ${PROBE_HOST} does not resolve through gateway ${probe.gateway}. ${fix}`
-  if (!probe.hostAnswers) return `${vmName(pr)} has no network: ${PROBE_HOST}:443 does not answer through gateway ${probe.gateway}. ${fix}`
+export function diagnoseNetwork(vm: string, probe: NetworkProbe): string | undefined {
+  const fix = `Run vm restart ${QA_VM.exec(vm)?.[1] ?? vm}.`
+  if (probe.gateway === undefined) return `${vm} has no network: no default route. ${fix}`
+  if (!probe.dnsResolves) return `${vm} has no DNS: ${PROBE_HOST} does not resolve through gateway ${probe.gateway}. ${fix}`
+  if (!probe.hostAnswers) return `${vm} has no network: ${PROBE_HOST}:443 does not answer through gateway ${probe.gateway}. ${fix}`
   return undefined
 }

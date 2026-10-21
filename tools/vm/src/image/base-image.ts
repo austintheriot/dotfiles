@@ -1,10 +1,11 @@
 import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs'
 import {dirname} from 'node:path'
-import {bootVm} from '../boot'
+import {bootVm} from '../platform/mac/boot'
 import {quitChrome} from '../chrome'
 import {BASE_IMAGE, EXIT, IMAGE_STATE_FILE} from '../config'
 import {VmError} from '../errors'
-import {run, tartExec, type RunResult} from '../proc'
+import {run, type RunResult} from '../proc'
+import {tartExec} from '../platform/mac/tart-exec'
 import {parseHostImageState, parseMarkerListing, type HostImageState, type ImageStep, type Markers, type StepInputs} from './steps'
 
 export function baseImageState(result: RunResult): 'missing' | 'running' | 'stopped' {

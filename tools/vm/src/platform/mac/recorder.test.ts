@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {RECORDER_REFUSED_EXIT} from '../video/recording-state'
+import {RECORDER_REFUSED_EXIT} from '../../../video/recording-state'
 import {stopFailure} from './recorder'
 
 describe('stopFailure', () => {

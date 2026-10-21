@@ -1,5 +1,6 @@
 import {describe, expect, test} from 'bun:test'
-import {claimVm, confirmStopped, describeVms, findOwner, parseLease, parseProcessTable, planReclaim, planRestart, type Lease, type Proc} from './lease'
+import {baseState, claimVm, confirmStopped, describeVms, findOwner, parseLease, parseProcessTable, planReclaim, planRestart, qaVms, type Lease, type Proc} from './lease'
+import type {HypervisorVm} from './vm-types'
 
 const STARTED = 'Wed Oct 14 10:00:21 2026'
 const proc = (pid: number, ppid: number, command: string, started = STARTED): Proc => ({pid, ppid, started, command})
@@ -163,25 +164,60 @@ describe('planRestart', () => {
 
 describe('confirmStopped', () => {
   test('accepts a VM that tart list shows stopped, whatever tart stop returned', () => {
-    expect(confirmStopped('pr-qa-1', [{name: 'pr-qa-1', running: false}], {code: 0, stderr: ''})).toEqual({ok: true})
-    expect(confirmStopped('pr-qa-1', [{name: 'pr-qa-1', running: false}], {code: 1, stderr: 'VM is not running'})).toEqual({ok: true})
+    expect(confirmStopped('pr-qa-1', [{name: 'pr-qa-1', running: false}], {ok: true})).toEqual({ok: true})
+    expect(confirmStopped('pr-qa-1', [{name: 'pr-qa-1', running: false}], {ok: false, detail: 'VM is not running'})).toEqual({ok: true})
   })
 
   test('refuses a VM that is still running after tart stop, and names the stop error', () => {
-    expect(confirmStopped('pr-qa-1', [{name: 'pr-qa-1', running: true}], {code: 1, stderr: 'timed out\n'})).toEqual({
+    expect(confirmStopped('pr-qa-1', [{name: 'pr-qa-1', running: true}], {ok: false, detail: 'timed out\n'})).toEqual({
       ok: false,
       reason: 'pr-qa-1 is still running after tart stop: timed out'
     })
   })
 
   test('refuses a VM that is still running even when tart stop exited 0', () => {
-    expect(confirmStopped('pr-qa-1', [{name: 'pr-qa-1', running: true}], {code: 0, stderr: ''})).toEqual({
+    expect(confirmStopped('pr-qa-1', [{name: 'pr-qa-1', running: true}], {ok: true})).toEqual({
       ok: false,
       reason: 'pr-qa-1 is still running after tart stop'
     })
   })
 
   test('refuses a VM that tart list no longer shows', () => {
-    expect(confirmStopped('pr-qa-1', [], {code: 0, stderr: ''})).toEqual({ok: false, reason: 'pr-qa-1 disappeared during tart stop'})
+    expect(confirmStopped('pr-qa-1', [], {ok: true})).toEqual({ok: false, reason: 'pr-qa-1 disappeared during tart stop'})
+  })
+})
+
+describe('qaVms', () => {
+  test('keeps only per-PR QA VMs and counts only running as running', () => {
+    const vms: HypervisorVm[] = [
+      {name: 'pr-qa-1165', state: 'stopped'},
+      {name: 'pr-qa-64420', state: 'running'},
+      {name: 'pr-qa-7', state: 'suspended'},
+      {name: 'pr-qa-base', state: 'stopped'},
+      {name: 'ghcr.io/cirruslabs/macos-tahoe-base:latest', state: 'stopped'}
+    ]
+    expect(qaVms(vms)).toEqual([
+      {name: 'pr-qa-1165', running: false},
+      {name: 'pr-qa-64420', running: true},
+      {name: 'pr-qa-7', running: false}
+    ])
+  })
+
+  test('returns nothing for an empty list', () => {
+    expect(qaVms([])).toEqual([])
+  })
+})
+
+describe('baseState', () => {
+  test('is stopped only when the base is exactly stopped', () => {
+    expect(baseState([{name: 'pr-qa-base', state: 'stopped'}], 'pr-qa-base')).toBe('stopped')
+  })
+
+  test('treats a suspended, running, paused, or transitioning base as running, so up refuses it', () => {
+    for (const state of ['suspended', 'running', 'paused', 'transitioning'] as const) expect(baseState([{name: 'pr-qa-base', state}], 'pr-qa-base')).toBe('running')
+  })
+
+  test('is missing when no VM has the base name', () => {
+    expect(baseState([{name: 'pr-qa-1', state: 'stopped'}], 'pr-qa-base')).toBe('missing')
   })
 })

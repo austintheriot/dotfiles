@@ -1,0 +1,56 @@
+import type {MarkKind} from '../args'
+import type {CdpCookie} from '../image/session'
+import type {ImageStep} from '../image/steps'
+import type {Profile} from '../profile-core'
+import type {Capacity, GuestCommand, GuestRun, GuestSetup, HypervisorVm, PlatformFacts, PlatformName, StopOutcome} from '../vm-types'
+import type {OsAction} from '../../video/os-input'
+
+export type StepPolicy = {step: string}
+export type ImageRequest = {checkout: string | undefined; profile: Profile}
+export type SessionTarget = {port: number; url: string | undefined}
+
+export interface IHypervisor {
+  listVms(): HypervisorVm[]
+  clone(base: string, vm: string): void
+  start(vm: string, options: {window: boolean; network: 'isolated' | 'shared'}): void
+  stop(vm: string): StopOutcome
+  destroy(vm: string): void
+}
+
+export interface IGuest {
+  exec(vm: string, command: GuestCommand): Promise<GuestRun>
+  push(vm: string, hostFile: string, guestDir: string | undefined): string
+  pull(vm: string, guestPath: string, hostFile: string): void
+  copyCheckout(vm: string, checkout: string, paths: readonly string[]): void
+  prepare(vm: string, setup: GuestSetup): void
+  sync(vm: string): void
+  explainExecFailure(vm: string): string | undefined
+  injectSession(vm: string, cookies: readonly CdpCookie[], target: SessionTarget): void
+  performOs(vm: string, action: OsAction): Promise<number>
+  browser(vm: string): Promise<number>
+}
+
+export interface IRecorder {
+  start(vm: string, step: string, caption: string): number
+  stop(vm: string): string
+  pause(vm: string, reason: string): number
+  resume(vm: string): number
+  mark(vm: string, kind: MarkKind, text: string): number
+  segmentPattern: RegExp
+}
+
+export interface IImageBuilder {
+  steps: readonly StepPolicy[]
+  build(request: ImageRequest): Promise<void>
+  runStep(step: ImageStep, request: ImageRequest): Promise<void>
+}
+
+export interface IPlatform {
+  name: PlatformName
+  capacity: Capacity
+  hypervisor: IHypervisor
+  guest: IGuest
+  recorder: IRecorder
+  image: IImageBuilder
+  doctorFacts(): PlatformFacts
+}

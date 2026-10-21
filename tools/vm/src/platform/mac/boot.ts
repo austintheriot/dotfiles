@@ -1,8 +1,8 @@
 import {spawn} from 'node:child_process'
 import {existsSync, openSync, readFileSync} from 'node:fs'
-import {EXIT} from './config'
-import {VmError} from './errors'
-import {sleep, succeeds} from './proc'
+import {EXIT} from '../../config'
+import {VmError} from '../../errors'
+import {sleep, succeeds} from '../../proc'
 
 // Returns once the guest agent answers. tart run exits at once when the host already runs two macOS VMs.
 function waitForBoot(vm: string, runner: number, log: string): void {

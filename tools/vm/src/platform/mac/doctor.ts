@@ -1,0 +1,40 @@
+import {existsSync, statSync} from 'node:fs'
+import {arch} from 'node:os'
+import {BASE_IMAGE, SESSION_FILE} from '../../config'
+import {readHostImageState} from '../../image/base-image'
+import {run, succeeds} from '../../proc'
+import type {PlatformFacts} from '../../vm-types'
+
+const SOFTNET = '/usr/local/bin/softnet'
+const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+
+function softnetFacts(): {owner: string; setuid: boolean} | undefined {
+  try {
+    const stat = statSync(SOFTNET)
+    return {owner: stat.uid === 0 ? 'root' : `uid ${stat.uid}`, setuid: (stat.mode & 0o4000) !== 0}
+  } catch {
+    return undefined
+  }
+}
+
+const found = (command: string) => Bun.which(command) !== null
+
+export function macDoctorFacts(): PlatformFacts {
+  const tart = found('tart') ? run(['tart', '--version']).stdout.trim() : undefined
+  return {
+    platform: 'mac',
+    facts: {
+      arch: arch(),
+      bunVersion: Bun.version,
+      tartVersion: tart || undefined,
+      softnet: softnetFacts(),
+      ffmpeg: found('ffmpeg'),
+      ffprobe: found('ffprobe'),
+      chrome: Bun.file(CHROME).size > 0,
+      baseImage: tart !== undefined && succeeds(['tart', 'get', BASE_IMAGE]),
+      onPath: found('vm'),
+      image: readHostImageState(),
+      sessionStored: existsSync(SESSION_FILE)
+    }
+  }
+}

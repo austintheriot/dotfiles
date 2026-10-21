@@ -3,7 +3,8 @@ import {EXIT} from './config'
 import {shellQuote} from './image/grants'
 import type {Profile} from './profile-core'
 import {VmError} from './errors'
-import {tartExec, zsh} from './proc'
+import {zsh} from './proc'
+import {tartExec} from './platform/mac/tart-exec'
 import {FONT_FILES} from '../video/overlays'
 
 type Fonts = NonNullable<Profile['fonts']>

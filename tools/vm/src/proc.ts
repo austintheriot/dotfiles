@@ -167,9 +167,6 @@ export function zsh(script: string, args: string[], options: RunOptions = {}): R
   return run(['/bin/zsh', '-c', script, 'zsh', ...args], options)
 }
 
-export const tartExec = (vm: string, script: string, options: RunOptions = {}) =>
-  run(['tart', 'exec', ...(options.stdin === undefined ? [] : ['-i']), vm, 'zsh', '-lc', script], options)
-
 export const warn = (message: string) => console.error(`WARNING: ${message}`)
 
 export const sleep = (ms: number) => Bun.sleepSync(ms)

@@ -1,6 +1,7 @@
 import {CHROME_PORT, VM_SCREEN} from './platform/mac/constants'
 import {chromePolicy, plistXml, WRITE_CHROME_POLICY_COMMAND} from './image/grants'
-import {sleep, succeeds, tartExec, warn} from './proc'
+import {sleep, succeeds, warn} from './proc'
+import {tartExec} from './platform/mac/tart-exec'
 
 // Media access comes from the Chrome policy that startChrome writes at every launch, because macOS
 // clears Managed Preferences at boot. --use-fake-ui-for-media-stream would show an unsupported-flag

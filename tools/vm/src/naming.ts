@@ -19,14 +19,18 @@ export function vmName(id: VmId): string {
   return `pr-qa-${id.pr}-${id.platform}`
 }
 
+// A PR past the safe integer range would round to a different PR, and so to another VM.
+const safePr = (digits: string | undefined): number | undefined => {
+  const pr = Number(digits)
+  return digits !== undefined && Number.isSafeInteger(pr) ? pr : undefined
+}
+
 export function parseVmName(name: string): ParsedVmName | undefined {
   const current = CURRENT_PATTERN.exec(name)
-  if (current?.[1] !== undefined && current[2] !== undefined && isPlatformName(current[2])) {
-    return {kind: 'current', id: {pr: Number(current[1]), platform: current[2]}}
-  }
-  const legacy = LEGACY_PATTERN.exec(name)
-  if (legacy?.[1] !== undefined) return {kind: 'legacy', id: {pr: Number(legacy[1]), platform: 'mac'}}
-  return undefined
+  const currentPr = safePr(current?.[1])
+  if (currentPr !== undefined && current?.[2] !== undefined && isPlatformName(current[2])) return {kind: 'current', id: {pr: currentPr, platform: current[2]}}
+  const legacyPr = safePr(LEGACY_PATTERN.exec(name)?.[1])
+  return legacyPr === undefined ? undefined : {kind: 'legacy', id: {pr: legacyPr, platform: 'mac'}}
 }
 
 export function baseName(platform: PlatformName, slot?: number): string {

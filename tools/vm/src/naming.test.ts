@@ -19,7 +19,7 @@ describe('vmName and parseVmName', () => {
     expect(parseVmName('pr-qa-12')).toEqual({kind: 'legacy', id: {pr: 12, platform: 'mac'}})
   })
 
-  for (const name of ['pr-qa-base', 'pr-qa-base-mac', 'pr-qa-base-win-1', 'pr-qa-12-linux', 'pr-qa-012-mac', 'pr-qa--mac', 'pr-qa-12-mac.pvm', 'xpr-qa-12-mac']) {
+  for (const name of ['pr-qa-base', 'pr-qa-base-mac', 'pr-qa-base-win-1', 'pr-qa-12-linux', 'pr-qa-012-mac', 'pr-qa--mac', 'pr-qa-12-mac.pvm', 'xpr-qa-12-mac', 'pr-qa-12345678901234567-mac', 'pr-qa-12345678901234567']) {
     test(`${name} is not a QA VM`, () => {
       expect(parseVmName(name)).toBeUndefined()
     })

@@ -2,9 +2,13 @@ import {describe, expect, test} from 'bun:test'
 import {existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {destroyAfterFailedBoot, down, orderedSegments, removeFonts, replaceOldClone} from './commands'
+import type {Command} from './args'
+import {destroyAfterFailedBoot, down, execute, orderedSegments, ownedVm, removeFonts, replaceOldClone} from './commands'
 import {EXIT, fontsDir} from './config'
 import {VmError} from './errors'
+import {vmName, type VmId} from './naming'
+import type {IPlatform} from './platform/types'
+import type {Profile} from './profile-core'
 import {createMacHypervisor} from './platform/mac/hypervisor'
 import {createMacRecorder} from './platform/mac/recorder'
 import {createFakeTart} from './test-support/fake-tart'
@@ -55,7 +59,7 @@ describe('replaceOldClone when the lease release also fails', () => {
 const downShell = (leases: string[], fonts: string[]) => {
   const heldLeases = new Set(leases)
   const heldFonts = new Set(fonts)
-  return {heldLeases, heldFonts, shell: {releaseLease: (vm: string) => void heldLeases.delete(vm), removeFonts: (vm: string) => void heldFonts.delete(vm)}}
+  return {heldLeases, heldFonts, shell: {releaseLease: (id: VmId) => void heldLeases.delete(vmName(id)), removeFonts: (vm: string) => void heldFonts.delete(vm)}}
 }
 
 describe('down', () => {
@@ -140,4 +144,92 @@ describe('orderedSegments', () => {
     const files = ['segment-10.mov', 'recording.json', 'segment-2.mov', 'segment-1.mov']
     expect(orderedSegments(files, createMacRecorder().segmentIndex)).toEqual(['segment-1.mov', 'segment-2.mov', 'segment-10.mov'])
   })
+})
+
+const GUARDED: Exclude<Command, {kind: 'doctor'}>[] = [
+  {kind: 'exec', pr: 7, commandLine: 'true'},
+  {kind: 'pull', pr: 7, path: '/tmp/a', to: undefined},
+  {kind: 'record-start', pr: 7, step: '1', caption: 'open'},
+  {kind: 'record-stop', pr: 7},
+  {kind: 'record-mark', pr: 7, mark: 'key', text: 'Enter'},
+  {kind: 'record-pause', pr: 7, reason: 'human sign-in'},
+  {kind: 'record-resume', pr: 7},
+  {kind: 'browser', pr: 7},
+  {kind: 'down', pr: 7},
+  {kind: 'session-inject-electron', pr: 7, port: 9222, url: undefined}
+]
+
+const UNGUARDED: Exclude<Command, {kind: 'doctor'}>[] = [
+  {kind: 'up', pr: 7, worktree: '/tmp/wt', window: false},
+  {kind: 'restart', pr: 7, window: false},
+  {kind: 'record-rerender', pr: 7, step: '1'},
+  {kind: 'list'},
+  {kind: 'image-build', checkout: undefined},
+  {kind: 'image-provision'},
+  {kind: 'image-warm', checkout: '/tmp/wt'},
+  {kind: 'image-grant'},
+  {kind: 'image-approve'},
+  {kind: 'image-signin'}
+]
+
+describe('ownedVm', () => {
+  for (const command of GUARDED) {
+    test(`${command.kind} acts on the mac VM of its PR, so it checks the owner`, () => {
+      expect(ownedVm(command)).toEqual({pr: 7, platform: 'mac'})
+    })
+  }
+
+  for (const command of UNGUARDED) {
+    test(`${command.kind} does not go through the owner check`, () => {
+      expect(ownedVm(command)).toBeUndefined()
+    })
+  }
+})
+
+const unused = (member: string) => (): never => {
+  throw new Error(`the owner check must refuse before ${member} runs`)
+}
+
+const untouchedPlatform: IPlatform = {
+  name: 'mac',
+  capacity: {kind: 'guests', max: 2},
+  hypervisor: {listVms: unused('listVms'), clone: unused('clone'), start: unused('start'), stop: unused('stop'), destroy: unused('destroy')},
+  guest: {
+    exec: unused('exec'),
+    push: unused('push'),
+    pull: unused('pull'),
+    copyCheckout: unused('copyCheckout'),
+    prepare: unused('prepare'),
+    sync: unused('sync'),
+    explainExecFailure: unused('explainExecFailure'),
+    injectSession: unused('injectSession'),
+    performOs: unused('performOs'),
+    browser: unused('browser')
+  },
+  recorder: {start: unused('start'), stop: unused('stop'), pause: unused('pause'), resume: unused('resume'), mark: unused('mark'), segmentIndex: unused('segmentIndex')},
+  image: {steps: [], build: unused('build'), runStep: unused('runStep')},
+  doctorFacts: unused('doctorFacts')
+}
+
+const noProfile = (): Profile => {
+  throw new Error('the owner check must refuse before the profile loads')
+}
+
+describe('execute', () => {
+  for (const command of GUARDED) {
+    test(`${command.kind} exits 73 and touches nothing when another live session holds the VM`, async () => {
+      const checked: VmId[] = []
+      const refuse = (id: VmId): void => {
+        checked.push(id)
+        throw new VmError(`refusing ${vmName(id)}: held`, EXIT.inUse)
+      }
+      const error = await execute(command, {}, noProfile, untouchedPlatform, refuse).then(
+        () => undefined,
+        (failure: unknown) => failure
+      )
+      expect(error).toBeInstanceOf(VmError)
+      expect(error instanceof VmError ? error.exitCode : undefined).toBe(EXIT.inUse)
+      expect(checked).toEqual([{pr: 7, platform: 'mac'}])
+    })
+  }
 })

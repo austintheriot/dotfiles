@@ -38,11 +38,11 @@ For web QA, add `vm browser <pr>` to an MCP config as a stdio server. It is a Pl
 
 | Command | What it does |
 |---|---|
-| `vm up <pr> <worktree> [--headless]` | Clone `pr-qa-base` as `pr-qa-<pr>`, boot it, and copy the tracked files under the profile's `worktree.paths` into `~/wt` |
+| `vm up <pr> <worktree> [--headless]` | Clone `pr-qa-base` as `pr-qa-<pr>-mac`, boot it, and copy the tracked files under the profile's `worktree.paths` into `~/wt` |
 | `vm exec <pr> <command-line...>` | Run one zsh command line in `~/wt` inside the VM. The exit code is the command's. When the host reader of its stdout closes (for example `vm exec ... \| head`), it stops the command and exits 141. When the guest agent is not ready yet, it retries once, unless stdin carries data or the command already printed output. When the command fails, `vm exec` checks the VM network and can print a diagnosis line on stderr |
-| `vm pull <pr> <vm-path> [--to <dir>]` | Copy one VM file to `/tmp/pr-review-qa/pr-qa-<pr>-<name>`, or to `<dir>/<name>` with `--to` |
+| `vm pull <pr> <vm-path> [--to <dir>]` | Copy one VM file to `/tmp/pr-review-qa/pr-qa-<pr>-mac-<name>`, or to `<dir>/<name>` with `--to` |
 | `vm record start <pr> <step> <caption>` | Start a full-screen recording of one QA step. It returns after the first frame is captured. When the recorder refuses (for example, a step is still recording), it prints the reason and exits 65 |
-| `vm record stop <pr>` | Stop it and edit it into `/tmp/pr-review-qa/pr-qa-<pr>-step-<step>.mp4`. After every file reaches the host, it deletes the guest movie files |
+| `vm record stop <pr>` | Stop it and edit it into `/tmp/pr-review-qa/pr-qa-<pr>-mac-step-<step>.mp4`. After every file reaches the host, it deletes the guest movie files |
 | `vm record rerender <pr> <step>` | Edit a stopped step again from its kept sources |
 | `vm record mark <pr> key\|note <text>` | Show a key press or a described action in the video. The text is at most 40 characters |
 | `vm record pause <pr> [reason]` | Stop capturing until `resume`. Optional: use it only for a step that shows a secret in plain text. The reason (default `human sign-in`, at most 40 characters) shows on a dark card in the video |
@@ -71,8 +71,8 @@ For web QA, add `vm browser <pr>` to an MCP config as a stdio server. It is a Pl
 | 0 | Success | |
 | 64 | Bad arguments | Read the usage line it prints |
 | 66 | A file to read is missing (`pull`, `rerender`), the VM does not exist (`restart`), `pr-qa-base` is missing (image steps), a provision file is missing (`vm image provision`), a required warm lockfile is missing (`vm image warm`), or the stored Google session is missing or invalid (`vm session inject-electron`) | Check the path. For `restart`, run `vm up`. For the image steps, follow [setup/README.md](setup/README.md). For the session, run `vm image signin` |
-| 69 | The VM did not boot, `restart` could not stop it, `up` could not delete the old clone of that PR (it releases the lease), `up`, `restart`, `list`, or `down` could not read the VM list (`tart list` failed, could not start, or printed an unexpected shape), `up` or `restart` could not read the process table (so ownership is unproven and the VM is left alone), Bun is missing or too old, a guest step of `vm image provision` failed, `vm image approve` or `vm image signin` has no terminal, SIP is on in the guest (`vm image grant`), `vm image approve` was not confirmed, or the Keychain read failed (`vm image signin`) | Read the reason it prints, then run `vm doctor`. For a missing terminal, run the command yourself in a terminal |
-| 73 | Another live session owns that PR's VM (`up`, `restart`), `up` or `restart` found the VM in any state except stopped (running, suspended, or transitioning) with no lease, or `pr-qa-base` is running (every image step and `vm up`) | Wait for it, or ask its owner (`vm list`) |
+| 69 | The VM did not boot, `restart` could not stop it, `up` could not delete the old clone of that PR (it releases the lease), `up`, `restart`, `list`, or `down` could not read the VM list (`tart list` failed, could not start, or printed an unexpected shape), a command that acts on a PR's VM could not read the process table (so ownership is unproven and the VM is left alone), Bun is missing or too old, a guest step of `vm image provision` failed, `vm image approve` or `vm image signin` has no terminal, SIP is on in the guest (`vm image grant`), `vm image approve` was not confirmed, or the Keychain read failed (`vm image signin`) | Read the reason it prints, then run `vm doctor`. For a missing terminal, run the command yourself in a terminal |
+| 73 | Another live session owns that PR's VM (`up`, `restart`, `exec`, `pull`, `record`, `browser`, `session inject-electron`, `down`), `up` or `restart` found the VM in any state except stopped (running, suspended, or transitioning) with no lease, or `pr-qa-base` is running (every image step and `vm up`) | Wait for it, or ask its owner (`vm list`) |
 | 74 | `record stop` or `rerender` found a file named like a kept segment (`segment-<n>.mov`) with no segment number, so the render cannot order it | Delete or rename that file in the step directory, then run `vm record rerender` |
 | 75 | The host already runs two macOS VMs, the most macOS allows | Retry later. Never stop another session's VM |
 | 78 | The profile is invalid (`up`, `restart`, every image step), or it has no `warm` section (`vm image warm`) | Read the reason it prints, then fix the profile. `vm doctor` shows the same reason |
@@ -80,7 +80,7 @@ For web QA, add `vm browser <pr>` to an MCP config as a stdio server. It is a Pl
 
 ## VM ownership
 
-macOS runs at most two macOS VMs at a time, so an abandoned VM blocks everyone. `vm up` writes a lease to `~/.cache/pr-review/vm-leases/` that names the owner: the nearest `claude` session above the caller, or the process in `QA_VM_OWNER_PID`. Before it clones, `up` deletes VMs whose owner has exited and stopped VMs with no lease. It never deletes a running VM whose owner it cannot find.
+macOS runs at most two macOS VMs at a time, so an abandoned VM blocks everyone. `vm up` writes a lease to `~/.cache/pr-review/vm-leases/` that names the owner: the nearest `claude` session above the caller, or the process in `QA_VM_OWNER_PID`. Before it clones, `up` deletes stopped VMs whose owner has exited and stopped VMs with no lease. It never deletes an occupied VM. Every command that acts on a PR's VM refuses with exit 73 when a different live session holds its lease. A lease whose owner exited blocks nobody, because a resumed session gets a new pid. Leases are schema v2 files named `pr-qa-<pr>-<platform>.json`. `vm` also reads the v1 files (`pr-qa-<pr>.json`) that older installs write, as mac leases.
 
 ## Environment
 

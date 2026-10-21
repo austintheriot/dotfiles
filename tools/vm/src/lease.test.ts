@@ -1,11 +1,13 @@
 import {describe, expect, test} from 'bun:test'
 import {
   baseState,
+  checkOwner,
   claimVm,
   confirmStopped,
   describeVms,
   findOwner,
   formatVmList,
+  leaseId,
   occupied,
   parseLease,
   parseProcessTable,
@@ -14,17 +16,27 @@ import {
   qaVms,
   staleLeases,
   staleNotices,
+  type Audio,
   type Lease,
   type Proc,
   type Stale,
-  type Vm,
   type VmRow
 } from './lease'
+import type {VmId} from './naming'
 import type {HypervisorVm} from './vm-types'
 
 const STARTED = 'Wed Oct 14 10:00:21 2026'
+const BOOTED_AUDIO: Audio = {mic: 'loopback', access: 'granted'}
 const proc = (pid: number, ppid: number, command: string, started = STARTED): Proc => ({pid, ppid, started, command})
-const lease = (vm: string, pid: number, started = STARTED): Lease => ({vm, owner: {pid, started}})
+const mac = (pr: number): VmId => ({pr, platform: 'mac'})
+const lease = (pr: number, pid: number, started = STARTED): Lease => ({version: 2, platform: 'mac', pr, owner: {pid, started}, audio: BOOTED_AUDIO})
+const ownerless = (pr: number): Lease => ({version: 2, platform: 'mac', pr, audio: BOOTED_AUDIO})
+
+const v1Lease = (vm: string, pid: number): Lease => {
+  const parsed = parseLease(JSON.stringify({vm, owner: {pid, started: STARTED}}))
+  if (parsed === undefined) throw new Error(`the v1 lease for ${vm} did not parse`)
+  return parsed
+}
 
 describe('parseProcessTable', () => {
   test('reads pid, parent, start time, and command from ps output', () => {
@@ -41,8 +53,48 @@ describe('parseProcessTable', () => {
 })
 
 describe('parseLease', () => {
-  test('reads a lease file', () => {
-    expect(parseLease('{"vm":"pr-qa-1","owner":{"pid":100,"started":"Wed Oct 14 10:00:21 2026"}}')).toEqual(lease('pr-qa-1', 100))
+  test('reads a v1 lease as a mac lease with the audio a VM booted by v1 code has', () => {
+    expect(parseLease(`{"vm":"pr-qa-12","owner":{"pid":100,"started":"${STARTED}"}}`)).toStrictEqual(lease(12, 100))
+  })
+
+  test('reads a v1 lease that names a current mac VM', () => {
+    expect(parseLease(`{"vm":"pr-qa-7-mac","owner":{"pid":100,"started":"${STARTED}"}}`)).toStrictEqual(lease(7, 100))
+  })
+
+  test('rejects a v1 lease for a win VM, because it has no slot', () => {
+    expect(parseLease(`{"vm":"pr-qa-7-win","owner":{"pid":100,"started":"${STARTED}"}}`)).toBeUndefined()
+  })
+
+  test('reads a v2 mac lease', () => {
+    const text = `{"version":2,"platform":"mac","pr":12,"owner":{"pid":100,"started":"${STARTED}"},"audio":{"mic":"host","access":"prompt"}}`
+    expect(parseLease(text)).toStrictEqual({version: 2, platform: 'mac', pr: 12, owner: {pid: 100, started: STARTED}, audio: {mic: 'host', access: 'prompt'}})
+  })
+
+  test('reads a v2 mac lease with no owner', () => {
+    expect(parseLease('{"version":2,"platform":"mac","pr":12,"audio":{"mic":"none","access":"prompt"}}')).toStrictEqual({
+      version: 2,
+      platform: 'mac',
+      pr: 12,
+      audio: {mic: 'none', access: 'prompt'}
+    })
+  })
+
+  test('reads a v2 win lease with slot 1', () => {
+    const text = `{"version":2,"platform":"win","pr":12,"slot":1,"owner":{"pid":100,"started":"${STARTED}"},"audio":{"mic":"loopback","access":"granted"}}`
+    expect(parseLease(text)).toStrictEqual({version: 2, platform: 'win', pr: 12, slot: 1, owner: {pid: 100, started: STARTED}, audio: BOOTED_AUDIO})
+  })
+
+  test('rejects a v2 win lease without a slot', () => {
+    expect(parseLease('{"version":2,"platform":"win","pr":12,"audio":{"mic":"loopback","access":"granted"}}')).toBeUndefined()
+  })
+
+  test('rejects an unknown version, even when the file also has v1 fields', () => {
+    expect(parseLease('{"version":3,"platform":"mac","pr":12,"audio":{"mic":"loopback","access":"granted"}}')).toBeUndefined()
+    expect(parseLease(`{"version":3,"vm":"pr-qa-12","owner":{"pid":100,"started":"${STARTED}"}}`)).toBeUndefined()
+  })
+
+  test('rejects a PR that is not a safe integer', () => {
+    expect(parseLease('{"version":2,"platform":"mac","pr":12345678901234567,"audio":{"mic":"loopback","access":"granted"}}')).toBeUndefined()
   })
 
   test('ignores a damaged lease, so its VM counts as unowned', () => {
@@ -51,26 +103,74 @@ describe('parseLease', () => {
   })
 })
 
+describe('leaseId', () => {
+  test('gives a v1 lease and a v2 win lease for the same PR two distinct VM ids', () => {
+    const win: Lease = {version: 2, platform: 'win', pr: 12, slot: 1, audio: BOOTED_AUDIO}
+    expect([v1Lease('pr-qa-12', 100), win].map(leaseId)).toEqual([
+      {pr: 12, platform: 'mac'},
+      {pr: 12, platform: 'win'}
+    ])
+  })
+})
+
+describe('checkOwner', () => {
+  const table = [proc(100, 1, 'claude'), proc(200, 1, 'claude')]
+  const self = {pid: 100, started: STARTED}
+
+  test('allows the owner the lease names', () => {
+    expect(checkOwner(lease(1, 100), self, table)).toEqual({ok: true})
+  })
+
+  test('refuses a caller when a different live session holds the lease, and names the holder pid', () => {
+    expect(checkOwner(lease(1, 200), self, table)).toEqual({ok: false, reason: 'pr-qa-1-mac belongs to pid 200, which is still running'})
+  })
+
+  test('allows a caller when the holder exited, because a resumed session gets a new pid', () => {
+    expect(checkOwner(lease(1, 300), self, table)).toEqual({ok: true})
+  })
+
+  test('allows a caller with no known owner on a lease with no owner', () => {
+    expect(checkOwner(ownerless(1), undefined, table)).toEqual({ok: true})
+  })
+
+  test('refuses a caller with no known owner on a lease a live session holds', () => {
+    expect(checkOwner(lease(1, 200), undefined, table)).toEqual({ok: false, reason: 'pr-qa-1-mac belongs to pid 200, which is still running'})
+  })
+
+  test('allows any caller when there is no lease', () => {
+    expect(checkOwner(undefined, undefined, table)).toEqual({ok: true})
+  })
+})
+
 describe('describeVms', () => {
   test('shows each VM with its owner and whether the owner still runs', () => {
     const table = [proc(100, 1, 'claude')]
-    const vms: Vm[] = [{name: 'pr-qa-1', state: 'running'}, {name: 'pr-qa-2', state: 'stopped'}, {name: 'pr-qa-3', state: 'running'}]
-    expect(describeVms(vms, [lease('pr-qa-1', 100), lease('pr-qa-2', 300)], table)).toEqual([
-      {vm: 'pr-qa-1', state: 'running', owner: 'pid 100 (claude)', stale: undefined},
-      {vm: 'pr-qa-2', state: 'stopped', owner: 'pid 300 (exited)', stale: undefined},
-      {vm: 'pr-qa-3', state: 'running', owner: 'unknown', stale: undefined}
+    const vms: HypervisorVm[] = [
+      {name: 'pr-qa-1-mac', state: 'running'},
+      {name: 'pr-qa-2-mac', state: 'stopped'},
+      {name: 'pr-qa-3-mac', state: 'running'}
+    ]
+    expect(describeVms(vms, [lease(1, 100), lease(2, 300)], table)).toEqual([
+      {vm: 'pr-qa-1-mac', state: 'running', owner: 'pid 100 (claude)', stale: undefined},
+      {vm: 'pr-qa-2-mac', state: 'stopped', owner: 'pid 300 (exited)', stale: undefined},
+      {vm: 'pr-qa-3-mac', state: 'running', owner: 'unknown', stale: undefined}
     ])
   })
 
   test('marks an occupied VM whose owner exited as stale', () => {
-    expect(describeVms([{name: 'pr-qa-1', state: 'running'}], [lease('pr-qa-1', 300)], [])).toEqual([
-      {vm: 'pr-qa-1', state: 'running', owner: 'pid 300 (exited)', stale: {vm: 'pr-qa-1', ownerPid: 300, state: 'running'}}
+    expect(describeVms([{name: 'pr-qa-1-mac', state: 'running'}], [lease(1, 300)], [])).toEqual([
+      {vm: 'pr-qa-1-mac', state: 'running', owner: 'pid 300 (exited)', stale: {vm: 'pr-qa-1-mac', ownerPid: 300, state: 'running'}}
     ])
   })
 
   test('shows the state the hypervisor reports, not only running or stopped', () => {
-    const vms: Vm[] = [{name: 'pr-qa-1', state: 'suspended'}, {name: 'pr-qa-2', state: 'transitioning'}]
+    const vms: HypervisorVm[] = [{name: 'pr-qa-1-mac', state: 'suspended'}, {name: 'pr-qa-2-mac', state: 'transitioning'}]
     expect(describeVms(vms, [], []).map(row => row.state)).toEqual(['suspended', 'transitioning'])
+  })
+
+  test('lists only QA VMs', () => {
+    const vms: HypervisorVm[] = [{name: 'pr-qa-1-mac', state: 'running'}, {name: 'pr-qa-base', state: 'stopped'}]
+    expect(describeVms(vms, [], []).map(row => row.vm)).toEqual(['pr-qa-1-mac'])
   })
 })
 
@@ -109,35 +209,61 @@ describe('planReclaim', () => {
   const table = [proc(100, 1, 'claude'), proc(200, 1, 'claude', 'Thu Oct 15 08:00:00 2026')]
 
   test('keeps a VM whose owner is still running', () => {
-    expect(planReclaim([{name: 'pr-qa-1', state: 'running'}], [lease('pr-qa-1', 100)], table)).toEqual([])
+    expect(planReclaim([{name: 'pr-qa-1-mac', state: 'running'}], [lease(1, 100)], table)).toEqual([])
   })
 
-  test('reclaims a stopped VM whose owner exited', () => {
-    expect(planReclaim([{name: 'pr-qa-1', state: 'stopped'}], [lease('pr-qa-1', 300)], table)).toEqual([
-      {vm: 'pr-qa-1', reason: 'its owner, pid 300, exited'}
+  test('reclaims a stopped VM whose owner exited, and names its VM id', () => {
+    expect(planReclaim([{name: 'pr-qa-1-mac', state: 'stopped'}], [lease(1, 300)], table)).toEqual([
+      {vm: 'pr-qa-1-mac', id: mac(1), reason: 'its owner, pid 300, exited'}
     ])
   })
 
   test('reclaims a stopped VM whose owner pid now belongs to another process', () => {
-    expect(planReclaim([{name: 'pr-qa-1', state: 'stopped'}], [lease('pr-qa-1', 200)], table)).toEqual([
-      {vm: 'pr-qa-1', reason: 'its owner, pid 200, exited'}
+    expect(planReclaim([{name: 'pr-qa-1-mac', state: 'stopped'}], [lease(1, 200)], table)).toEqual([
+      {vm: 'pr-qa-1-mac', id: mac(1), reason: 'its owner, pid 200, exited'}
     ])
   })
 
   test('keeps an occupied VM whose owner exited, because a resumed session gets a new pid and still uses it', () => {
-    for (const state of ['running', 'suspended', 'paused', 'transitioning'] as const) expect(planReclaim([{name: 'pr-qa-1', state}], [lease('pr-qa-1', 300)], table)).toEqual([])
+    for (const state of ['running', 'suspended', 'paused', 'transitioning'] as const) expect(planReclaim([{name: 'pr-qa-1-mac', state}], [lease(1, 300)], table)).toEqual([])
   })
 
   test('keeps a running VM with no lease, because its owner is unknown', () => {
-    expect(planReclaim([{name: 'pr-qa-1', state: 'running'}], [], table)).toEqual([])
+    expect(planReclaim([{name: 'pr-qa-1-mac', state: 'running'}], [], table)).toEqual([])
   })
 
   test('reclaims a stopped VM with no lease, because nothing can use it', () => {
-    expect(planReclaim([{name: 'pr-qa-1', state: 'stopped'}], [], table)).toEqual([{vm: 'pr-qa-1', reason: 'it is stopped and has no lease'}])
+    expect(planReclaim([{name: 'pr-qa-1-mac', state: 'stopped'}], [], table)).toEqual([{vm: 'pr-qa-1-mac', id: mac(1), reason: 'it is stopped and has no lease'}])
+  })
+
+  test('reclaims a stopped VM whose lease names no owner', () => {
+    expect(planReclaim([{name: 'pr-qa-1-mac', state: 'stopped'}], [ownerless(1)], table)).toEqual([
+      {vm: 'pr-qa-1-mac', id: mac(1), reason: 'it is stopped and its lease names no owner'}
+    ])
   })
 
   test('keeps a stopped VM whose owner is still running, because the owner may be cloning it', () => {
-    expect(planReclaim([{name: 'pr-qa-1', state: 'stopped'}], [lease('pr-qa-1', 100)], table)).toEqual([])
+    expect(planReclaim([{name: 'pr-qa-1-mac', state: 'stopped'}], [lease(1, 100)], table)).toEqual([])
+  })
+
+  test('does not touch a bare running legacy VM whose v1 lease owner is alive', () => {
+    expect(planReclaim([{name: 'pr-qa-12', state: 'running'}], [v1Lease('pr-qa-12', 100)], table)).toEqual([])
+  })
+
+  test('does not touch a stopped legacy VM whose v1 lease owner is alive', () => {
+    expect(planReclaim([{name: 'pr-qa-12', state: 'stopped'}], [v1Lease('pr-qa-12', 100)], table)).toEqual([])
+  })
+
+  test('keeps a stopped VM while another VM with the same VM id is occupied, because they share one lease', () => {
+    const vms: HypervisorVm[] = [
+      {name: 'pr-qa-12', state: 'stopped'},
+      {name: 'pr-qa-12-mac', state: 'running'}
+    ]
+    expect(planReclaim(vms, [lease(12, 300)], table)).toEqual([])
+  })
+
+  test('uses a live lease for the VM id over an exited one', () => {
+    expect(planReclaim([{name: 'pr-qa-12', state: 'stopped'}], [lease(12, 300), v1Lease('pr-qa-12', 100)], table)).toEqual([])
   })
 })
 
@@ -145,38 +271,38 @@ describe('staleLeases', () => {
   const table = [proc(100, 1, 'claude')]
 
   test('flags each occupied VM whose owner exited, with the owner pid and the VM state', () => {
-    const vms: Vm[] = [
-      {name: 'pr-qa-1', state: 'running'},
-      {name: 'pr-qa-2', state: 'suspended'},
-      {name: 'pr-qa-3', state: 'transitioning'}
+    const vms: HypervisorVm[] = [
+      {name: 'pr-qa-1-mac', state: 'running'},
+      {name: 'pr-qa-2-mac', state: 'suspended'},
+      {name: 'pr-qa-3-mac', state: 'transitioning'}
     ]
-    expect(staleLeases(vms, [lease('pr-qa-1', 300), lease('pr-qa-2', 301), lease('pr-qa-3', 302)], table)).toEqual([
-      {vm: 'pr-qa-1', ownerPid: 300, state: 'running'},
-      {vm: 'pr-qa-2', ownerPid: 301, state: 'suspended'},
-      {vm: 'pr-qa-3', ownerPid: 302, state: 'transitioning'}
+    expect(staleLeases(vms, [lease(1, 300), lease(2, 301), lease(3, 302)], table)).toEqual([
+      {vm: 'pr-qa-1-mac', ownerPid: 300, state: 'running'},
+      {vm: 'pr-qa-2-mac', ownerPid: 301, state: 'suspended'},
+      {vm: 'pr-qa-3-mac', ownerPid: 302, state: 'transitioning'}
     ])
   })
 
   test('does not flag a stopped VM whose owner exited, because up reclaims it', () => {
-    expect(staleLeases([{name: 'pr-qa-1', state: 'stopped'}], [lease('pr-qa-1', 300)], table)).toEqual([])
+    expect(staleLeases([{name: 'pr-qa-1-mac', state: 'stopped'}], [lease(1, 300)], table)).toEqual([])
   })
 
   test('does not flag a VM whose owner still runs, or a VM with no lease', () => {
-    const vms: Vm[] = [{name: 'pr-qa-1', state: 'running'}, {name: 'pr-qa-2', state: 'running'}]
-    expect(staleLeases(vms, [lease('pr-qa-1', 100)], table)).toEqual([])
+    const vms: HypervisorVm[] = [{name: 'pr-qa-1-mac', state: 'running'}, {name: 'pr-qa-2-mac', state: 'running'}]
+    expect(staleLeases(vms, [lease(1, 100)], table)).toEqual([])
   })
 })
 
 describe('staleNotices', () => {
   const stale: Stale[] = [
-    {vm: 'pr-qa-1', ownerPid: 300, state: 'running'},
-    {vm: 'pr-qa-2', ownerPid: 301, state: 'suspended'}
+    {vm: 'pr-qa-1-mac', ownerPid: 300, state: 'running'},
+    {vm: 'pr-qa-2-mac', ownerPid: 301, state: 'suspended'}
   ]
 
   test('names each stale VM, one line each, with the fact the stale refusal states', () => {
     expect(staleNotices(stale)).toEqual([
-      'pr-qa-1 is running and its owner, pid 300, exited. vm up leaves it alone. If nothing uses it, run vm down 1',
-      'pr-qa-2 is suspended and its owner, pid 301, exited. vm up leaves it alone. If nothing uses it, run vm down 2'
+      'pr-qa-1-mac is running and its owner, pid 300, exited. vm up leaves it alone. If nothing uses it, run vm down 1',
+      'pr-qa-2-mac is suspended and its owner, pid 301, exited. vm up leaves it alone. If nothing uses it, run vm down 2'
     ])
   })
 
@@ -188,10 +314,10 @@ describe('staleNotices', () => {
 describe('formatVmList', () => {
   test('aligns the columns and marks each stale lease', () => {
     const rows: VmRow[] = [
-      {vm: 'pr-qa-1', state: 'running', owner: 'pid 300 (exited)', stale: {vm: 'pr-qa-1', ownerPid: 300, state: 'running'}},
-      {vm: 'pr-qa-22', state: 'stopped', owner: 'pid 100 (claude)', stale: undefined}
+      {vm: 'pr-qa-1-mac', state: 'running', owner: 'pid 300 (exited)', stale: {vm: 'pr-qa-1-mac', ownerPid: 300, state: 'running'}},
+      {vm: 'pr-qa-22-mac', state: 'stopped', owner: 'pid 100 (claude)', stale: undefined}
     ]
-    expect(formatVmList(rows)).toEqual(['pr-qa-1   running  owner pid 300 (exited)  stale (owner 300 exited)', 'pr-qa-22  stopped  owner pid 100 (claude)'])
+    expect(formatVmList(rows)).toEqual(['pr-qa-1-mac   running  owner pid 300 (exited)  stale (owner 300 exited)', 'pr-qa-22-mac  stopped  owner pid 100 (claude)'])
   })
 
   test('says so when there are no QA VMs', () => {
@@ -204,52 +330,84 @@ describe('claimVm', () => {
   const self = {pid: 100, started: STARTED}
 
   test('allows a VM that does not exist', () => {
-    expect(claimVm('pr-qa-1', [], [], table, self)).toEqual({ok: true})
+    expect(claimVm(mac(1), [], [], table, self)).toEqual({ok: true})
   })
 
   test('allows the same owner to recreate its own VM', () => {
-    expect(claimVm('pr-qa-1', [{name: 'pr-qa-1', state: 'running'}], [lease('pr-qa-1', 100)], table, self)).toEqual({ok: true})
+    expect(claimVm(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [lease(1, 100)], table, self)).toEqual({ok: true})
   })
 
   test('refuses a VM another running session owns', () => {
-    expect(claimVm('pr-qa-1', [{name: 'pr-qa-1', state: 'running'}], [lease('pr-qa-1', 200)], table, self)).toEqual({
+    expect(claimVm(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [lease(1, 200)], table, self)).toEqual({
       ok: false,
       refusal: 'in-use',
-      reason: 'pr-qa-1 belongs to pid 200, which is still running'
+      reason: 'pr-qa-1-mac belongs to pid 200, which is still running'
     })
   })
 
   test('refuses a running VM with no lease, because its owner is unknown', () => {
-    expect(claimVm('pr-qa-1', [{name: 'pr-qa-1', state: 'running'}], [], table, self)).toEqual({
+    expect(claimVm(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [], table, self)).toEqual({
       ok: false,
       refusal: 'in-use',
-      reason: 'pr-qa-1 is running and has no lease, so its owner is unknown. If nothing uses it, run vm down 1, then vm up'
+      reason: 'pr-qa-1-mac is running and has no lease, so its owner is unknown. If nothing uses it, run vm down 1, then vm up'
+    })
+  })
+
+  test('refuses a running VM whose lease names no owner, because its owner is unknown', () => {
+    expect(claimVm(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [ownerless(1)], table, self)).toEqual({
+      ok: false,
+      refusal: 'in-use',
+      reason: 'pr-qa-1-mac is running and its lease names no owner, so its owner is unknown. If nothing uses it, run vm down 1, then vm up'
     })
   })
 
   test('refuses a suspended VM with no lease and names its real state', () => {
-    expect(claimVm('pr-qa-1', [{name: 'pr-qa-1', state: 'suspended'}], [], table, self)).toEqual({
+    expect(claimVm(mac(1), [{name: 'pr-qa-1-mac', state: 'suspended'}], [], table, self)).toEqual({
       ok: false,
       refusal: 'in-use',
-      reason: 'pr-qa-1 is suspended and has no lease, so its owner is unknown. If nothing uses it, run vm down 1, then vm up'
+      reason: 'pr-qa-1-mac is suspended and has no lease, so its owner is unknown. If nothing uses it, run vm down 1, then vm up'
     })
   })
 
   test('allows a stopped VM whose owner exited', () => {
-    expect(claimVm('pr-qa-1', [{name: 'pr-qa-1', state: 'stopped'}], [lease('pr-qa-1', 300)], table, self)).toEqual({ok: true})
+    expect(claimVm(mac(1), [{name: 'pr-qa-1-mac', state: 'stopped'}], [lease(1, 300)], table, self)).toEqual({ok: true})
   })
 
   test('refuses an occupied VM whose owner exited as stale, because a resumed session can still use it', () => {
     for (const state of ['running', 'suspended', 'paused', 'transitioning'] as const)
-      expect(claimVm('pr-qa-1', [{name: 'pr-qa-1', state}], [lease('pr-qa-1', 300)], table, self)).toEqual({
+      expect(claimVm(mac(1), [{name: 'pr-qa-1-mac', state}], [lease(1, 300)], table, self)).toEqual({
         ok: false,
         refusal: 'stale',
-        reason: `pr-qa-1 is ${state} and its owner, pid 300, exited. A resumed session gets a new pid and can still use it. If nothing uses it, run vm down 1, then vm up`
+        reason: `pr-qa-1-mac is ${state} and its owner, pid 300, exited. A resumed session gets a new pid and can still use it. If nothing uses it, run vm down 1, then vm up`
       })
   })
 
   test('refuses another session even when the caller has no known owner', () => {
-    expect(claimVm('pr-qa-1', [{name: 'pr-qa-1', state: 'running'}], [lease('pr-qa-1', 200)], table, undefined).ok).toBe(false)
+    expect(claimVm(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [lease(1, 200)], table, undefined).ok).toBe(false)
+  })
+
+  test('matches a legacy v1 lease to the claim for the mac VM id of its PR', () => {
+    expect(claimVm(mac(12), [{name: 'pr-qa-12-mac', state: 'running'}], [v1Lease('pr-qa-12', 200)], table, self)).toEqual({
+      ok: false,
+      refusal: 'in-use',
+      reason: 'pr-qa-12-mac belongs to pid 200, which is still running'
+    })
+  })
+
+  test('ignores a running legacy VM with no lease, because up replaces only the current name', () => {
+    expect(claimVm(mac(12), [{name: 'pr-qa-12', state: 'running'}], [], table, self)).toEqual({ok: true})
+  })
+
+  test('refuses a VM id another live session holds before its VM exists, because up takes the lease before it clones', () => {
+    expect(claimVm(mac(12), [], [lease(12, 200)], table, self)).toEqual({
+      ok: false,
+      refusal: 'in-use',
+      reason: 'pr-qa-12-mac belongs to pid 200, which is still running'
+    })
+  })
+
+  test('ignores a VM of the same PR on another platform', () => {
+    expect(claimVm(mac(12), [{name: 'pr-qa-12-win', state: 'running'}], [], table, self)).toEqual({ok: true})
   })
 })
 
@@ -258,62 +416,66 @@ describe('planRestart', () => {
   const self = {pid: 100, started: STARTED}
 
   test('names a VM that does not exist', () => {
-    expect(planRestart('pr-qa-1', [], [], table, self)).toEqual({kind: 'missing'})
+    expect(planRestart(mac(1), [], [], table, self)).toEqual({kind: 'missing'})
+  })
+
+  test('treats a VM with only a legacy name as missing, because restart stops the current name', () => {
+    expect(planRestart(mac(1), [{name: 'pr-qa-1', state: 'running'}], [lease(1, 100)], table, self)).toEqual({kind: 'missing'})
   })
 
   test('restarts the caller\'s own running VM', () => {
-    expect(planRestart('pr-qa-1', [{name: 'pr-qa-1', state: 'running'}], [lease('pr-qa-1', 100)], table, self)).toEqual({kind: 'restart'})
+    expect(planRestart(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [lease(1, 100)], table, self)).toEqual({kind: 'restart'})
   })
 
   test('restarts a stopped VM with no lease', () => {
-    expect(planRestart('pr-qa-1', [{name: 'pr-qa-1', state: 'stopped'}], [], table, self)).toEqual({kind: 'restart'})
+    expect(planRestart(mac(1), [{name: 'pr-qa-1-mac', state: 'stopped'}], [], table, self)).toEqual({kind: 'restart'})
   })
 
   test('refuses a VM another live session owns, the same rule up uses', () => {
-    expect(planRestart('pr-qa-1', [{name: 'pr-qa-1', state: 'running'}], [lease('pr-qa-1', 200)], table, self)).toEqual({
+    expect(planRestart(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [lease(1, 200)], table, self)).toEqual({
       kind: 'refused',
-      reason: 'pr-qa-1 belongs to pid 200, which is still running'
+      reason: 'pr-qa-1-mac belongs to pid 200, which is still running'
     })
   })
 
   test('restarts an occupied VM whose owner exited, because restart deletes nothing and a resumed session needs it', () => {
-    expect(planRestart('pr-qa-1', [{name: 'pr-qa-1', state: 'running'}], [lease('pr-qa-1', 300)], table, self)).toEqual({kind: 'restart'})
+    expect(planRestart(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [lease(1, 300)], table, self)).toEqual({kind: 'restart'})
   })
 
   test('refuses a running VM with no lease, because its owner is unknown', () => {
-    expect(planRestart('pr-qa-1', [{name: 'pr-qa-1', state: 'running'}], [], table, self).kind).toBe('refused')
+    expect(planRestart(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [], table, self).kind).toBe('refused')
   })
 })
 
 describe('confirmStopped', () => {
   test('accepts a VM that tart list shows stopped, whatever tart stop returned', () => {
-    expect(confirmStopped('pr-qa-1', [{name: 'pr-qa-1', state: 'stopped'}], {ok: true})).toEqual({ok: true})
-    expect(confirmStopped('pr-qa-1', [{name: 'pr-qa-1', state: 'stopped'}], {ok: false, detail: 'VM is not running'})).toEqual({ok: true})
+    expect(confirmStopped(mac(1), [{name: 'pr-qa-1-mac', state: 'stopped'}], {ok: true})).toEqual({ok: true})
+    expect(confirmStopped(mac(1), [{name: 'pr-qa-1-mac', state: 'stopped'}], {ok: false, detail: 'VM is not running'})).toEqual({ok: true})
   })
 
   test('refuses a VM that is still running after tart stop, and names the stop error', () => {
-    expect(confirmStopped('pr-qa-1', [{name: 'pr-qa-1', state: 'running'}], {ok: false, detail: 'timed out\n'})).toEqual({
+    expect(confirmStopped(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], {ok: false, detail: 'timed out\n'})).toEqual({
       ok: false,
-      reason: 'pr-qa-1 is still running after tart stop: timed out'
+      reason: 'pr-qa-1-mac is still running after tart stop: timed out'
     })
   })
 
   test('refuses a VM that tart stop left suspended, and names its real state', () => {
-    expect(confirmStopped('pr-qa-1', [{name: 'pr-qa-1', state: 'suspended'}], {ok: true})).toEqual({
+    expect(confirmStopped(mac(1), [{name: 'pr-qa-1-mac', state: 'suspended'}], {ok: true})).toEqual({
       ok: false,
-      reason: 'pr-qa-1 is still suspended after tart stop'
+      reason: 'pr-qa-1-mac is still suspended after tart stop'
     })
   })
 
   test('refuses a VM that is still running even when tart stop exited 0', () => {
-    expect(confirmStopped('pr-qa-1', [{name: 'pr-qa-1', state: 'running'}], {ok: true})).toEqual({
+    expect(confirmStopped(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], {ok: true})).toEqual({
       ok: false,
-      reason: 'pr-qa-1 is still running after tart stop'
+      reason: 'pr-qa-1-mac is still running after tart stop'
     })
   })
 
-  test('refuses a VM that tart list no longer shows', () => {
-    expect(confirmStopped('pr-qa-1', [], {ok: true})).toEqual({ok: false, reason: 'pr-qa-1 disappeared during tart stop'})
+  test('refuses a VM that tart list no longer shows, even when a legacy VM of the same PR is stopped', () => {
+    expect(confirmStopped(mac(1), [{name: 'pr-qa-1', state: 'stopped'}], {ok: true})).toEqual({ok: false, reason: 'pr-qa-1-mac disappeared during tart stop'})
   })
 })
 
@@ -321,14 +483,16 @@ describe('qaVms', () => {
   test('keeps only per-PR QA VMs with the state the hypervisor reports', () => {
     const vms: HypervisorVm[] = [
       {name: 'pr-qa-1165', state: 'stopped'},
-      {name: 'pr-qa-64420', state: 'running'},
+      {name: 'pr-qa-64420-mac', state: 'running'},
       {name: 'pr-qa-7', state: 'suspended'},
+      {name: 'pr-qa-9-linux', state: 'stopped'},
       {name: 'pr-qa-base', state: 'stopped'},
+      {name: 'pr-qa-base-mac', state: 'stopped'},
       {name: 'ghcr.io/cirruslabs/macos-tahoe-base:latest', state: 'stopped'}
     ]
     expect(qaVms(vms)).toEqual([
       {name: 'pr-qa-1165', state: 'stopped'},
-      {name: 'pr-qa-64420', state: 'running'},
+      {name: 'pr-qa-64420-mac', state: 'running'},
       {name: 'pr-qa-7', state: 'suspended'}
     ])
   })
@@ -339,12 +503,12 @@ describe('qaVms', () => {
 
   test('never offers a suspended, paused, or transitioning VM without a lease for reclaim', () => {
     const vms: HypervisorVm[] = [
-      {name: 'pr-qa-1', state: 'suspended'},
-      {name: 'pr-qa-2', state: 'transitioning'},
-      {name: 'pr-qa-3', state: 'paused'},
-      {name: 'pr-qa-4', state: 'stopped'}
+      {name: 'pr-qa-1-mac', state: 'suspended'},
+      {name: 'pr-qa-2-mac', state: 'transitioning'},
+      {name: 'pr-qa-3-mac', state: 'paused'},
+      {name: 'pr-qa-4-mac', state: 'stopped'}
     ]
-    expect(planReclaim(qaVms(vms), [], [])).toEqual([{vm: 'pr-qa-4', reason: 'it is stopped and has no lease'}])
+    expect(planReclaim(vms, [], [])).toEqual([{vm: 'pr-qa-4-mac', id: mac(4), reason: 'it is stopped and has no lease'}])
   })
 })
 
@@ -362,53 +526,21 @@ describe('baseState', () => {
   })
 })
 
-describe('current-form VM names', () => {
-  const table = [proc(100, 1, 'claude'), proc(200, 1, 'claude')]
-  const self = {pid: 100, started: STARTED}
-  const name = 'pr-qa-7-mac'
+describe('legacy VM names', () => {
+  const table = [proc(100, 1, 'claude')]
 
-  test('qaVms keeps a current name next to a legacy name and drops other platforms and bases', () => {
-    const vms: HypervisorVm[] = [
-      {name: name, state: 'running'},
-      {name: 'pr-qa-8', state: 'stopped'},
-      {name: 'pr-qa-9-linux', state: 'stopped'},
-      {name: 'pr-qa-base-mac', state: 'stopped'}
-    ]
-    expect(qaVms(vms)).toEqual([
-      {name: name, state: 'running'},
-      {name: 'pr-qa-8', state: 'stopped'}
+  test('staleLeases flags an occupied legacy VM whose owner exited, by its real name', () => {
+    expect(staleLeases([{name: 'pr-qa-7', state: 'running'}], [v1Lease('pr-qa-7', 300)], table)).toEqual([{vm: 'pr-qa-7', ownerPid: 300, state: 'running'}])
+  })
+
+  test('describeVms shows a legacy VM with the owner its v1 lease names', () => {
+    expect(describeVms([{name: 'pr-qa-7', state: 'running'}], [v1Lease('pr-qa-7', 100)], table)).toEqual([
+      {vm: 'pr-qa-7', state: 'running', owner: 'pid 100 (claude)', stale: undefined}
     ])
   })
 
-  test('parseLease reads a lease for a current name', () => {
-    expect(parseLease(`{"vm":"${name}","owner":{"pid":100,"started":"${STARTED}"}}`)).toEqual(lease(name, 100))
-  })
-
-  test('claimVm refuses a current-name VM another running session owns', () => {
-    const claim = claimVm(name, qaVms([{name, state: 'running'}]), [lease(name, 200)], table, self)
-    expect(claim.ok).toBe(false)
-  })
-
-  test('planRestart finds a current-name VM', () => {
-    expect(planRestart(name, qaVms([{name, state: 'running'}]), [lease(name, 100)], table, self)).toEqual({kind: 'restart'})
-  })
-
-  test('planReclaim reclaims a stopped current-name VM whose owner exited', () => {
-    expect(planReclaim(qaVms([{name, state: 'stopped'}]), [lease(name, 300)], table)).toEqual([{vm: name, reason: 'its owner, pid 300, exited'}])
-  })
-
-  test('staleLeases flags an occupied current-name VM whose owner exited', () => {
-    expect(staleLeases(qaVms([{name, state: 'running'}]), [lease(name, 300)], table)).toEqual([{vm: name, ownerPid: 300, state: 'running'}])
-  })
-
-  test('describeVms lists a current-name VM with its owner', () => {
-    const rows = describeVms(qaVms([{name, state: 'running'}]), [lease(name, 100)], table)
-    expect(rows.map(row => row.vm)).toEqual([name])
-    expect(rows[0]?.owner).not.toBe('')
-  })
-
-  test('stale and restart hints name the PR, not the full VM name', () => {
-    const notices = staleNotices(staleLeases(qaVms([{name, state: 'running'}]), [lease(name, 300)], table))
+  test('stale hints name the PR, not the full VM name', () => {
+    const notices = staleNotices(staleLeases([{name: 'pr-qa-7', state: 'running'}], [v1Lease('pr-qa-7', 300)], table))
     expect(notices.join('\n')).toContain('vm down 7')
   })
 })

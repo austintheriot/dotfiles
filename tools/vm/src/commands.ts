@@ -2,10 +2,10 @@ import {copyFileSync, existsSync, mkdirSync, readdirSync, rmSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import type {Command} from './args'
 import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
-import {LEGACY_BASE, vmName} from './naming'
+import {LEGACY_BASE, vmName, type VmId} from './naming'
 import {loadSession} from './image/session-store'
-import {baseState, confirmStopped, describeVms, formatVmList, planRestart, qaVms} from './lease'
-import {prepareLease, processTable, readLeases, readOwnership, releaseLease, takeLease} from './leases'
+import {BOOTED_MAC_AUDIO, baseState, confirmStopped, describeVms, formatVmList, leaseId, planRestart, withOwner, type LeaseRequest} from './lease'
+import {FILE_LEASES, guardOwner, prepareLease, processTable, readOwnership} from './leases'
 import type {IHypervisor, IPlatform} from './platform/types'
 import type {Profile} from './profile-core'
 import {errorText, VmError} from './errors'
@@ -56,24 +56,27 @@ export function destroyAfterFailedBoot(hypervisor: IHypervisor, vm: string, repo
   }
 }
 
+const macRequest = (pr: number): LeaseRequest => ({platform: 'mac', pr, audio: BOOTED_MAC_AUDIO})
+
 function up(platform: IPlatform, pr: number, worktree: string, window: boolean, env: Env, profile: Profile): void {
-  const vm = vmName({pr, platform: 'mac'})
+  const id: VmId = {pr, platform: 'mac'}
+  const vm = vmName(id)
   const {hypervisor} = platform
   if (!existsSync(worktree)) throw new VmError(`no worktree at ${worktree}`, EXIT.usage)
   if (baseState(hypervisor.listVms(), LEGACY_BASE) === 'running') throw new VmError(`${LEGACY_BASE} is running (a vm image step is using it); retry when it stops`, EXIT.inUse)
   try {
-    prepareLease(vm, readOwnership(env, hypervisor), hypervisor)
+    prepareLease(macRequest(pr), readOwnership(env, hypervisor), hypervisor)
   } catch (error) {
     if (error instanceof VmError) throw error
     throw new VmError(`could not check who owns ${vm}, so it was not replaced: ${errorText(error)}`, EXIT.unavailable, {cause: error})
   }
-  replaceOldClone(hypervisor, vm, releaseLease)
+  replaceOldClone(hypervisor, vm, () => FILE_LEASES.release(id))
   hypervisor.clone(LEGACY_BASE, vm)
   try {
     hypervisor.start(vm, {window, network: 'isolated'})
   } catch (error) {
     destroyAfterFailedBoot(hypervisor, vm)
-    releaseLease(vm)
+    FILE_LEASES.release(id)
     throw error
   }
   platform.guest.copyCheckout(vm, worktree, profile.worktree.paths)
@@ -91,37 +94,40 @@ function readOwnershipOrRefuse(vm: string, env: Env, hypervisor: IHypervisor): R
 }
 
 function restart(platform: IPlatform, pr: number, window: boolean, env: Env, profile: Profile): void {
-  const vm = vmName({pr, platform: 'mac'})
+  const id: VmId = {pr, platform: 'mac'}
+  const vm = vmName(id)
   const {hypervisor} = platform
   const {vms, leases, table, owner} = readOwnershipOrRefuse(vm, env, hypervisor)
-  const plan = planRestart(vm, vms, leases, table, owner)
+  const plan = planRestart(id, vms, leases, table, owner)
   if (plan.kind === 'missing') throw new VmError(`${vm} does not exist; run vm up ${pr} <worktree>`, EXIT.noInput)
   if (plan.kind === 'refused') throw new VmError(`refusing ${vm}: ${plan.reason}`, EXIT.inUse)
-  takeLease(vm, owner)
+  const held = leases.find(lease => vmName(leaseId(lease)) === vm)
+  FILE_LEASES.write(withOwner(held ?? macRequest(pr), owner))
   platform.guest.sync(vm)
   const stop = hypervisor.stop(vm)
-  const stopped = confirmStopped(vm, qaVms(hypervisor.listVms()), stop)
+  const stopped = confirmStopped(id, hypervisor.listVms(), stop)
   if (!stopped.ok) throw new VmError(`could not restart ${vm}: ${stopped.reason}`, EXIT.unavailable)
   hypervisor.start(vm, {window, network: 'isolated'})
   console.log(`${vm} restarted, ~/wt kept`)
   platform.guest.prepare(vm, guestSetup(profile, false))
 }
 
-type DownShell = {releaseLease: (vm: string) => void; removeFonts: (vm: string) => void}
+type DownShell = {releaseLease: (id: VmId) => void; removeFonts: (vm: string) => void}
 
-const DOWN_SHELL: DownShell = {releaseLease, removeFonts}
+const DOWN_SHELL: DownShell = {releaseLease: id => FILE_LEASES.release(id), removeFonts}
 
 export function down(hypervisor: IHypervisor, pr: number, shell: DownShell = DOWN_SHELL): void {
-  const vm = vmName({pr, platform: 'mac'})
+  const id: VmId = {pr, platform: 'mac'}
+  const vm = vmName(id)
   if (!hypervisor.listVms().some(entry => entry.name === vm)) {
-    shell.releaseLease(vm)
+    shell.releaseLease(id)
     shell.removeFonts(vm)
     console.log(`${vm} does not exist`)
     return
   }
   hypervisor.stop(vm)
   hypervisor.destroy(vm)
-  shell.releaseLease(vm)
+  shell.releaseLease(id)
   shell.removeFonts(vm)
   console.log(`${vm} deleted`)
 }
@@ -156,7 +162,7 @@ function renderStep(platform: IPlatform, vm: string, dir: string): number {
 }
 
 function list(hypervisor: IHypervisor): void {
-  formatVmList(describeVms(qaVms(hypervisor.listVms()), readLeases(), processTable())).forEach(line => console.log(line))
+  formatVmList(describeVms(hypervisor.listVms(), FILE_LEASES.read(), processTable())).forEach(line => console.log(line))
 }
 
 async function exec(platform: IPlatform, pr: number, commandLine: string): Promise<number> {
@@ -169,8 +175,43 @@ async function exec(platform: IPlatform, pr: number, commandLine: string): Promi
   return result.code
 }
 
+type VmCommand = Exclude<Command, {kind: 'doctor'}>
+
+export function ownedVm(command: VmCommand): VmId | undefined {
+  switch (command.kind) {
+    case 'exec':
+    case 'pull':
+    case 'record-start':
+    case 'record-stop':
+    case 'record-mark':
+    case 'record-pause':
+    case 'record-resume':
+    case 'browser':
+    case 'down':
+    case 'session-inject-electron':
+      return {pr: command.pr, platform: 'mac'}
+    // up and restart decide ownership through claimVm, which applies the same holder rule and also
+    // refuses a stale or unowned occupied VM.
+    case 'up':
+    case 'restart':
+    case 'record-rerender':
+    case 'list':
+    case 'image-build':
+    case 'image-provision':
+    case 'image-warm':
+    case 'image-grant':
+    case 'image-approve':
+    case 'image-signin':
+      return undefined
+  }
+  const unhandled: never = command
+  return unhandled
+}
+
 // Only the commands that set up a VM or the image read the profile, so a bad profile never breaks exec or record.
-export async function execute(command: Exclude<Command, {kind: 'doctor'}>, env: Env, readProfile: () => Profile, platform: IPlatform): Promise<number> {
+export async function execute(command: VmCommand, env: Env, readProfile: () => Profile, platform: IPlatform, guard: (id: VmId) => void = id => guardOwner(id, env)): Promise<number> {
+  const owned = ownedVm(command)
+  if (owned !== undefined) guard(owned)
   switch (command.kind) {
     case 'up':
       up(platform, command.pr, command.worktree, command.window, env, readProfile())

@@ -1,5 +1,5 @@
 import {z} from 'zod'
-import {parseVmName} from './naming'
+import {parseVmName, vmName, type VmId} from './naming'
 import type {HypervisorVm, StopOutcome, VmState} from './vm-types'
 
 // Only a VM the hypervisor reports as stopped is free, so a suspended or transitioning VM is never reclaimed.
@@ -7,10 +7,16 @@ export const occupied = (state: VmState): boolean => state !== 'stopped'
 
 export type Proc = {pid: number; ppid: number; started: string; command: string}
 export type Owner = {pid: number; started: string}
-export type Lease = {vm: string; owner: Owner}
-export type Vm = {name: string; state: VmState}
-export type Reclaim = {vm: string; reason: string}
+export type Audio = {mic: 'none' | 'loopback' | 'host'; access: 'prompt' | 'granted'}
+export type Lease =
+  | {version: 2; platform: 'mac'; pr: number; owner?: Owner; audio: Audio}
+  | {version: 2; platform: 'win'; pr: number; owner?: Owner; slot: number; audio: Audio}
+export type LeaseRequest = {platform: 'mac'; pr: number; audio: Audio} | {platform: 'win'; pr: number; slot: number; audio: Audio}
+export type Reclaim = {vm: string; id: VmId; reason: string}
 export type Claim = {ok: true} | {ok: false; reason: string}
+
+// A VM booted by the code before lease v2 has the loopback mic and a granted microphone permission.
+export const BOOTED_MAC_AUDIO: Audio = {mic: 'loopback', access: 'granted'}
 
 const PS_LINE = /^\s*(\d+)\s+(\d+)\s+(\w{3} \w{3}\s+\d+ \d\d:\d\d:\d\d \d{4})\s+(.+)$/
 
@@ -24,7 +30,7 @@ export function parseProcessTable(output: string): Proc[] {
   })
 }
 
-export const qaVms = (vms: readonly HypervisorVm[]): Vm[] => vms.flatMap(vm => (parseVmName(vm.name) !== undefined ?[{name: vm.name, state: vm.state}] : []))
+export const qaVms = (vms: readonly HypervisorVm[]): HypervisorVm[] => vms.filter(vm => parseVmName(vm.name) !== undefined)
 
 // Cloning a base that is not exactly stopped, including a suspended one, copies a disk another process can still write.
 export function baseState(vms: readonly HypervisorVm[], base: string): 'missing' | 'running' | 'stopped' {
@@ -33,7 +39,14 @@ export function baseState(vms: readonly HypervisorVm[], base: string): 'missing'
   return vm.state === 'stopped' ? 'stopped' : 'running'
 }
 
-const LeaseFile = z.object({vm: z.string().refine(name => parseVmName(name) !== undefined), owner: z.object({pid: z.number().int().positive(), started: z.string()})})
+const Count = z.number().int().positive().safe()
+const OwnerFields = z.object({pid: Count, started: z.string()})
+const AudioFields = z.object({mic: z.enum(['none', 'loopback', 'host']), access: z.enum(['prompt', 'granted'])})
+const LeaseV2 = z.discriminatedUnion('platform', [
+  z.object({version: z.literal(2), platform: z.literal('mac'), pr: Count, owner: OwnerFields.optional(), audio: AudioFields}),
+  z.object({version: z.literal(2), platform: z.literal('win'), pr: Count, slot: Count, owner: OwnerFields.optional(), audio: AudioFields})
+])
+const LeaseV1 = z.object({version: z.undefined(), vm: z.string(), owner: OwnerFields})
 
 const parseJson = (text: string): unknown => {
   try {
@@ -43,18 +56,37 @@ const parseJson = (text: string): unknown => {
   }
 }
 
-export function parseLease(text: string): Lease | undefined {
-  const parsed = LeaseFile.safeParse(parseJson(text))
-  return parsed.success ? parsed.data : undefined
+export function withOwner(request: LeaseRequest, owner: Owner | undefined): Lease {
+  const held = owner === undefined ? {} : {owner}
+  if (request.platform === 'mac') return {version: 2, platform: 'mac', pr: request.pr, audio: request.audio, ...held}
+  return {version: 2, platform: 'win', pr: request.pr, slot: request.slot, audio: request.audio, ...held}
 }
 
+// A v1 lease names no slot, so only a mac VM can come from one.
+function fromV1(vm: string, owner: Owner): Lease | undefined {
+  const parsed = parseVmName(vm)
+  if (parsed === undefined || parsed.id.platform !== 'mac') return undefined
+  return withOwner({platform: 'mac', pr: parsed.id.pr, audio: BOOTED_MAC_AUDIO}, owner)
+}
+
+export function parseLease(text: string): Lease | undefined {
+  const json = parseJson(text)
+  const current = LeaseV2.safeParse(json)
+  if (current.success) return withOwner(current.data, current.data.owner)
+  const legacy = LeaseV1.safeParse(json)
+  return legacy.success ? fromV1(legacy.data.vm, legacy.data.owner) : undefined
+}
+
+export const leaseId = (lease: Lease): VmId => ({pr: lease.pr, platform: lease.platform})
+
+const sameId = (left: VmId, right: VmId) => left.pr === right.pr && left.platform === right.platform
 const sameOwner = (left: Owner, right: Owner) => left.pid === right.pid && left.started === right.started
 const asOwner = (entry: Proc): Owner => ({pid: entry.pid, started: entry.started})
 const isClaude = (entry: Proc) => entry.command.split('/').at(-1) === 'claude'
 
 // The owner is the long-lived process the VM serves: the process the caller names (a scheduler does),
 // or else the nearest claude session above the caller.
-export function findOwner(table: Proc[], callerPid: number, namedPid?: number): Owner | undefined {
+export function findOwner(table: readonly Proc[], callerPid: number, namedPid?: number): Owner | undefined {
   const byPid = new Map(table.map(entry => [entry.pid, entry]))
   if (namedPid !== undefined) {
     const named = byPid.get(namedPid)
@@ -69,37 +101,78 @@ export function findOwner(table: Proc[], callerPid: number, namedPid?: number): 
   return claude && asOwner(claude)
 }
 
-type Holder = {kind: 'none'} | {kind: 'live'; lease: Lease; command: string} | {kind: 'exited'; lease: Lease}
+type Holder = {kind: 'none'; leased: boolean} | {kind: 'live'; lease: Lease; owner: Owner; command: string} | {kind: 'exited'; lease: Lease; owner: Owner}
 
-const holderOf = (name: string, leases: Lease[], table: Proc[]): Holder => {
-  const lease = leases.find(entry => entry.vm === name)
-  if (!lease) return {kind: 'none'}
-  const running = table.find(entry => sameOwner(asOwner(entry), lease.owner))
-  return running ? {kind: 'live', lease, command: running.command} : {kind: 'exited', lease}
+function leaseHolder(lease: Lease | undefined, table: readonly Proc[]): Holder {
+  if (lease === undefined) return {kind: 'none', leased: false}
+  const owner = lease.owner
+  if (owner === undefined) return {kind: 'none', leased: true}
+  const running = table.find(entry => sameOwner(asOwner(entry), owner))
+  return running ? {kind: 'live', lease, owner, command: running.command} : {kind: 'exited', lease, owner}
 }
+
+const HOLDER_RANK = {live: 0, exited: 1, none: 2} as const
+
+// The installed v1 vm and this one can each hold a lease for the same VM id, so the most alive holder decides.
+function holderOf(id: VmId, leases: readonly Lease[], table: readonly Proc[]): Holder {
+  const holders = leases.filter(lease => sameId(leaseId(lease), id)).map(lease => leaseHolder(lease, table))
+  return holders.sort((left, right) => HOLDER_RANK[left.kind] - HOLDER_RANK[right.kind])[0] ?? {kind: 'none', leased: false}
+}
+
+// Only a holder that still runs blocks another caller. A resumed Claude session gets a new pid, so it
+// must be able to use the VM its exited owner left.
+export function checkOwner(lease: Lease | undefined, caller: Owner | undefined, table: readonly Proc[]): Claim {
+  const holder = leaseHolder(lease, table)
+  if (holder.kind !== 'live') return {ok: true}
+  if (caller !== undefined && sameOwner(holder.owner, caller)) return {ok: true}
+  return {ok: false, reason: `${vmName(leaseId(holder.lease))} belongs to pid ${holder.owner.pid}, which is still running`}
+}
+
+export function checkVmOwner(id: VmId, leases: readonly Lease[], caller: Owner | undefined, table: readonly Proc[]): Claim {
+  const holder = holderOf(id, leases, table)
+  return holder.kind === 'live' ? checkOwner(holder.lease, caller, table) : {ok: true}
+}
+
+type IdentifiedVm = {vm: HypervisorVm; id: VmId}
+
+const identified = (vms: readonly HypervisorVm[]): IdentifiedVm[] =>
+  vms.flatMap(vm => {
+    const parsed = parseVmName(vm.name)
+    return parsed === undefined ? [] : [{vm, id: parsed.id}]
+  })
+
+const findVm = (id: VmId, vms: readonly HypervisorVm[]): HypervisorVm | undefined => vms.find(entry => entry.name === vmName(id))
 
 export const prOf = (vm: string): string => {
   const parsed = parseVmName(vm)
   return parsed === undefined ? vm : String(parsed.id.pr)
 }
 
+const noOwnerText = (leased: boolean) => (leased ? 'its lease names no owner' : 'has no lease')
+
+const reclaimReason = (holder: Exclude<Holder, {kind: 'live'}>): string =>
+  holder.kind === 'exited' ? `its owner, pid ${holder.owner.pid}, exited` : `it is stopped and ${noOwnerText(holder.leased)}`
+
 // Only a stopped VM is reclaimed. A resumed Claude session gets a new pid, so an exited owner does not
-// prove that nothing uses an occupied VM.
-export function planReclaim(vms: Vm[], leases: Lease[], table: Proc[]): Reclaim[] {
-  return vms.flatMap(vm => {
-    if (occupied(vm.state)) return []
-    const holder = holderOf(vm.name, leases, table)
+// prove that nothing uses an occupied VM. A legacy and a current VM of one PR share one lease, so neither
+// is reclaimed while the other is occupied.
+export function planReclaim(vms: readonly HypervisorVm[], leases: readonly Lease[], table: readonly Proc[]): Reclaim[] {
+  const all = identified(vms)
+  return all.flatMap(({vm, id}) => {
+    if (all.some(other => sameId(other.id, id) && occupied(other.vm.state))) return []
+    const holder = holderOf(id, leases, table)
     if (holder.kind === 'live') return []
-    return [{vm: vm.name, reason: holder.kind === 'exited' ? `its owner, pid ${holder.lease.owner.pid}, exited` : 'it is stopped and has no lease'}]
+    return [{vm: vm.name, id, reason: reclaimReason(holder)}]
   })
 }
 
 export type Stale = {vm: string; ownerPid: number; state: VmState}
 
-const staleLease = (vm: Vm, holder: Holder): Stale | undefined =>
-  holder.kind === 'exited' && occupied(vm.state) ? {vm: vm.name, ownerPid: holder.lease.owner.pid, state: vm.state} : undefined
+const staleLease = (vm: HypervisorVm, holder: Holder): Stale | undefined =>
+  holder.kind === 'exited' && occupied(vm.state) ? {vm: vm.name, ownerPid: holder.owner.pid, state: vm.state} : undefined
 
-export const staleLeases = (vms: Vm[], leases: Lease[], table: Proc[]): Stale[] => vms.flatMap(vm => staleLease(vm, holderOf(vm.name, leases, table)) ?? [])
+export const staleLeases = (vms: readonly HypervisorVm[], leases: readonly Lease[], table: readonly Proc[]): Stale[] =>
+  identified(vms).flatMap(({vm, id}) => staleLease(vm, holderOf(id, leases, table)) ?? [])
 
 const staleMark = (stale: Stale) => `stale (owner ${stale.ownerPid} exited)`
 const ownerExited = (stale: Stale) => `${stale.vm} is ${stale.state} and its owner, pid ${stale.ownerPid}, exited`
@@ -110,34 +183,33 @@ export const staleNotices = (stale: Stale[]): string[] =>
 // A stale refusal is separate from in-use, because restart accepts a stale VM (it deletes nothing) and up exits 75 for it.
 export type VmClaim = {ok: true} | {ok: false; refusal: 'in-use' | 'stale'; reason: string}
 
-export function claimVm(name: string, vms: Vm[], leases: Lease[], table: Proc[], self: Owner | undefined): VmClaim {
-  const vm = vms.find(entry => entry.name === name)
-  if (!vm) return {ok: true}
-  const holder = holderOf(name, leases, table)
+// A live holder blocks the claim even before its VM exists, because up takes the lease before it clones.
+export function claimVm(id: VmId, vms: readonly HypervisorVm[], leases: readonly Lease[], table: readonly Proc[], self: Owner | undefined): VmClaim {
+  const holder = holderOf(id, leases, table)
   if (holder.kind === 'live') {
-    const mine = self !== undefined && sameOwner(holder.lease.owner, self)
-    return mine ? {ok: true} : {ok: false, refusal: 'in-use', reason: `${name} belongs to pid ${holder.lease.owner.pid}, which is still running`}
+    const check = checkOwner(holder.lease, self, table)
+    return check.ok ? check : {ok: false, refusal: 'in-use', reason: check.reason}
   }
-  if (holder.kind === 'exited') {
-    const stale = staleLease(vm, holder)
-    if (stale === undefined) return {ok: true}
-    return {ok: false, refusal: 'stale', reason: `${ownerExited(stale)}. A resumed session gets a new pid and can still use it. If nothing uses it, run vm down ${prOf(name)}, then vm up`}
-  }
-  if (!occupied(vm.state)) return {ok: true}
-  return {ok: false, refusal: 'in-use', reason: `${name} is ${vm.state} and has no lease, so its owner is unknown. If nothing uses it, run vm down ${prOf(name)}, then vm up`}
+  const vm = findVm(id, vms)
+  if (vm === undefined || !occupied(vm.state)) return {ok: true}
+  const stale = staleLease(vm, holder)
+  if (stale !== undefined)
+    return {ok: false, refusal: 'stale', reason: `${ownerExited(stale)}. A resumed session gets a new pid and can still use it. If nothing uses it, run vm down ${id.pr}, then vm up`}
+  const leased = holder.kind === 'none' && holder.leased
+  return {ok: false, refusal: 'in-use', reason: `${vm.name} is ${vm.state} and ${noOwnerText(leased)}, so its owner is unknown. If nothing uses it, run vm down ${id.pr}, then vm up`}
 }
 
 export type VmRow = {vm: string; state: VmState; owner: string; stale: Stale | undefined}
 
 const ownerText = (holder: Holder): string => {
   if (holder.kind === 'none') return 'unknown'
-  if (holder.kind === 'live') return `pid ${holder.lease.owner.pid} (${holder.command.split('/').at(-1)})`
-  return `pid ${holder.lease.owner.pid} (exited)`
+  if (holder.kind === 'live') return `pid ${holder.owner.pid} (${holder.command.split('/').at(-1)})`
+  return `pid ${holder.owner.pid} (exited)`
 }
 
-export function describeVms(vms: Vm[], leases: Lease[], table: Proc[]): VmRow[] {
-  return vms.map(vm => {
-    const holder = holderOf(vm.name, leases, table)
+export function describeVms(vms: readonly HypervisorVm[], leases: readonly Lease[], table: readonly Proc[]): VmRow[] {
+  return identified(vms).map(({vm, id}) => {
+    const holder = holderOf(id, leases, table)
     return {vm: vm.name, state: vm.state, owner: ownerText(holder), stale: staleLease(vm, holder)}
   })
 }
@@ -151,15 +223,16 @@ export function formatVmList(rows: VmRow[]): string[] {
 
 export type RestartPlan = {kind: 'missing'} | {kind: 'refused'; reason: string} | {kind: 'restart'}
 
-export function planRestart(name: string, vms: Vm[], leases: Lease[], table: Proc[], self: Owner | undefined): RestartPlan {
-  if (!vms.some(entry => entry.name === name)) return {kind: 'missing'}
-  const claim = claimVm(name, vms, leases, table, self)
+export function planRestart(id: VmId, vms: readonly HypervisorVm[], leases: readonly Lease[], table: readonly Proc[], self: Owner | undefined): RestartPlan {
+  if (findVm(id, vms) === undefined) return {kind: 'missing'}
+  const claim = claimVm(id, vms, leases, table, self)
   return claim.ok || claim.refusal === 'stale' ? {kind: 'restart'} : {kind: 'refused', reason: claim.reason}
 }
 
 // A boot check against a VM that never stopped finds the old instance and reports a reboot that did not happen.
-export function confirmStopped(name: string, vms: Vm[], stop: StopOutcome): Claim {
-  const vm = vms.find(entry => entry.name === name)
+export function confirmStopped(id: VmId, vms: readonly HypervisorVm[], stop: StopOutcome): Claim {
+  const name = vmName(id)
+  const vm = findVm(id, vms)
   if (!vm) return {ok: false, reason: `${name} disappeared during tart stop`}
   if (!occupied(vm.state)) return {ok: true}
   const detail = stop.ok ? '' : stop.detail.trim()

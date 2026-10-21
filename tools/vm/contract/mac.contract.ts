@@ -3,8 +3,8 @@ import {createHash} from 'node:crypto'
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {PULL_DIR} from '../src/config'
-import {bringDown, bringUp, CONTRACT_PR, leaseFileExists, runVm, runVmThroughHead, skipUnless, tartHasVm, vmArgs, withVm, type Target} from './harness'
+import {PULL_DIR, videoDir} from '../src/config'
+import {bringDown, bringUp, leaseFileExists, RESERVED_VM, runVm, runVmThroughHead, skipUnless, tartHasVm, vmArgs, withVm, type Target} from './harness'
 
 const target: Target = {platform: 'mac'}
 const skipReason = skipUnless(target)
@@ -18,10 +18,10 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 describe.skipIf(skipReason !== undefined)('mac contract: lifecycle', () => {
   test('up then down leaves no VM and no lease', async () => {
     await withVm(target, async () => {
-      expect(tartHasVm(`pr-qa-${CONTRACT_PR}`)).toBe(true)
+      expect(tartHasVm(RESERVED_VM)).toBe(true)
       expect(leaseFileExists()).toBe(true)
     })
-    expect(tartHasVm(`pr-qa-${CONTRACT_PR}`)).toBe(false)
+    expect(tartHasVm(RESERVED_VM)).toBe(false)
     expect(leaseFileExists()).toBe(false)
   })
 })
@@ -103,7 +103,7 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
 
   test('a 3 second recording step becomes an MP4 with one video stream', async () => {
     const step = 'contract-step'
-    const output = join(PULL_DIR, `pr-qa-${CONTRACT_PR}-step-${step}.mp4`)
+    const output = join(PULL_DIR, `${RESERVED_VM}-step-${step}.mp4`)
     try {
       const beforeStart = Date.now()
       const started = await runVm(vmArgs('record start', target, [step, 'contract caption']))
@@ -124,7 +124,7 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
       expect(duration).toBeLessThanOrEqual(longestWall + 1)
     } finally {
       rmSync(output, {force: true})
-      rmSync(join(PULL_DIR, `pr-qa-${CONTRACT_PR}-video`), {recursive: true, force: true})
+      rmSync(videoDir(RESERVED_VM), {recursive: true, force: true})
     }
   })
 })

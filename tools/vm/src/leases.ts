@@ -1,35 +1,93 @@
-import {existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {randomUUID} from 'node:crypto'
+import {mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {LEASE_DIR, EXIT} from './config'
-import {claimVm, findOwner, parseLease, parseProcessTable, planReclaim, qaVms, staleLeases, staleNotices, type Lease, type Owner, type Proc, type Vm} from './lease'
+import {checkVmOwner, claimVm, findOwner, leaseId, parseLease, parseProcessTable, planReclaim, staleLeases, staleNotices, withOwner, type Lease, type LeaseRequest, type Owner, type Proc} from './lease'
+import {vmName, type VmId} from './naming'
 import type {IHypervisor} from './platform/types'
-import {VmError} from './errors'
+import type {HypervisorVm} from './vm-types'
+import {errorText, VmError} from './errors'
 import {output, warn} from './proc'
 
-const leasePath = (vm: string) => join(LEASE_DIR, `${vm}.json`)
+type Env = Record<string, string | undefined>
 
 export const processTable = (): Proc[] => parseProcessTable(output(['/bin/ps', '-A', '-o', 'pid=,ppid=,lstart=,comm='], {env: {LC_ALL: 'C'}}))
 
-export function readLeases(): Lease[] {
-  if (!existsSync(LEASE_DIR)) return []
-  return readdirSync(LEASE_DIR).flatMap(file => parseLease(readFileSync(join(LEASE_DIR, file), 'utf8')) ?? [])
+const isMissing = (error: unknown) => error instanceof Error && 'code' in error && error.code === 'ENOENT'
+
+function leaseFiles(dir: string): string[] {
+  try {
+    return readdirSync(dir).filter(file => file.endsWith('.json'))
+  } catch (error) {
+    if (isMissing(error)) return []
+    throw error
+  }
 }
 
-export const releaseLease = (vm: string) => rmSync(leasePath(vm), {force: true})
+const readText = (path: string): string | undefined => {
+  try {
+    return readFileSync(path, 'utf8')
+  } catch {
+    return undefined
+  }
+}
+
+// The installed vm shares this directory: it writes v1 files and can delete one between the listing and the read.
+export function readLeases(dir: string): Lease[] {
+  return leaseFiles(dir).flatMap(file => {
+    const text = readText(join(dir, file))
+    return (text === undefined ? undefined : parseLease(text)) ?? []
+  })
+}
+
+// A reader never sees a half-written lease, because the rename replaces the file in one step.
+export function writeLease(dir: string, lease: Lease): void {
+  mkdirSync(dir, {recursive: true})
+  const file = `${vmName(leaseId(lease))}.json`
+  const temp = join(dir, `.${file}.${process.pid}.${randomUUID()}.tmp`)
+  try {
+    writeFileSync(temp, `${JSON.stringify(lease)}\n`)
+    renameSync(temp, join(dir, file))
+  } catch (error) {
+    rmSync(temp, {force: true})
+    throw error
+  }
+}
+
+const legacyLeaseFiles = (id: VmId): string[] => (id.platform === 'mac' ? [`pr-qa-${id.pr}.json`] : [])
+
+export function releaseLease(dir: string, id: VmId): void {
+  for (const file of [`${vmName(id)}.json`, ...legacyLeaseFiles(id)]) rmSync(join(dir, file), {force: true})
+}
 
 export interface ILeaseStore {
   read(): Lease[]
-  take(vm: string, owner: Owner | undefined): void
-  release(vm: string): void
+  write(lease: Lease): void
+  release(id: VmId): void
 }
 
-export type Ownership = {vms: Vm[]; table: Proc[]; leases: Lease[]; owner: Owner | undefined}
+export const fileLeaseStore = (dir: string, report: (message: string) => void = warn): ILeaseStore => ({
+  read: () => readLeases(dir),
+  write: lease => {
+    if (lease.owner === undefined) report(`no owner found for ${vmName(leaseId(lease))}, so vm up never reclaims it while it runs. Run vm down when done`)
+    writeLease(dir, lease)
+  },
+  release: id => releaseLease(dir, id)
+})
 
-export function readOwnership(env: Record<string, string | undefined>, hypervisor: IHypervisor, store: ILeaseStore = FILE_LEASES): Ownership {
-  const vms = qaVms(hypervisor.listVms())
-  const table = processTable()
+export const FILE_LEASES = fileLeaseStore(LEASE_DIR)
+
+export type Ownership = {vms: HypervisorVm[]; table: Proc[]; leases: Lease[]; owner: Owner | undefined}
+
+function callerOwner(env: Env, table: Proc[]): Owner | undefined {
   const named = env['QA_VM_OWNER_PID']
-  return {vms, table, leases: store.read(), owner: findOwner(table, process.pid, named ? Number(named) : undefined)}
+  return findOwner(table, process.pid, named ? Number(named) : undefined)
+}
+
+export function readOwnership(env: Env, hypervisor: IHypervisor, store: ILeaseStore = FILE_LEASES): Ownership {
+  const vms = hypervisor.listVms()
+  const table = processTable()
+  return {vms, table, leases: store.read(), owner: callerOwner(env, table)}
 }
 
 export type Report = {note: (message: string) => void; warn: (message: string) => void}
@@ -48,31 +106,34 @@ function destroyed(hypervisor: IHypervisor, vm: string): boolean {
 // Refuses a VM another live session owns or an occupied VM whose owner exited, reclaims stopped abandoned VMs,
 // and takes the lease before the clone,
 // so a concurrent up never mistakes the new clone for an abandoned one.
-export function prepareLease(vm: string, ownership: Ownership, hypervisor: IHypervisor, store: ILeaseStore = FILE_LEASES, report: Report = STDERR): void {
+export function prepareLease(request: LeaseRequest, ownership: Ownership, hypervisor: IHypervisor, store: ILeaseStore = FILE_LEASES, report: Report = STDERR): void {
   const {vms, table, leases, owner} = ownership
+  const id: VmId = {pr: request.pr, platform: request.platform}
 
-  const claim = claimVm(vm, vms, leases, table, owner)
-  if (!claim.ok) throw new VmError(`refusing ${vm}: ${claim.reason}`, claim.refusal === 'stale' ? EXIT.tempFail : EXIT.inUse)
+  const claim = claimVm(id, vms, leases, table, owner)
+  if (!claim.ok) throw new VmError(`refusing ${vmName(id)}: ${claim.reason}`, claim.refusal === 'stale' ? EXIT.tempFail : EXIT.inUse)
 
-  for (const {vm: abandoned, reason} of planReclaim(vms, leases, table)) {
-    hypervisor.stop(abandoned)
-    const deleted = destroyed(hypervisor, abandoned)
-    if (deleted) store.release(abandoned)
-    report.note(deleted ? `reclaimed ${abandoned}: ${reason}` : `could not reclaim ${abandoned} (${reason})`)
+  for (const abandoned of planReclaim(vms, leases, table)) {
+    hypervisor.stop(abandoned.vm)
+    const deleted = destroyed(hypervisor, abandoned.vm)
+    if (deleted) store.release(abandoned.id)
+    report.note(deleted ? `reclaimed ${abandoned.vm}: ${abandoned.reason}` : `could not reclaim ${abandoned.vm} (${abandoned.reason})`)
   }
   staleNotices(staleLeases(vms, leases, table)).forEach(report.warn)
 
-  store.take(vm, owner)
+  store.write(withOwner(request, owner))
 }
 
-export function takeLease(vm: string, owner: Owner | undefined): void {
-  mkdirSync(LEASE_DIR, {recursive: true})
-  if (owner === undefined) {
-    releaseLease(vm)
-    warn(`no owner found for ${vm}, so it is never reclaimed automatically. Run vm down when done`)
-  } else {
-    writeFileSync(leasePath(vm), `${JSON.stringify({vm, owner} satisfies Lease)}\n`)
+function checkOrRefuse(id: VmId, env: Env, store: ILeaseStore, readTable: () => Proc[]) {
+  try {
+    const table = readTable()
+    return checkVmOwner(id, store.read(), callerOwner(env, table), table)
+  } catch (error) {
+    throw new VmError(`could not check who owns ${vmName(id)}, so it was left alone: ${errorText(error)}`, EXIT.unavailable, {cause: error})
   }
 }
 
-const FILE_LEASES: ILeaseStore = {read: readLeases, take: takeLease, release: releaseLease}
+export function guardOwner(id: VmId, env: Env, store: ILeaseStore = FILE_LEASES, readTable: () => Proc[] = processTable): void {
+  const check = checkOrRefuse(id, env, store, readTable)
+  if (!check.ok) throw new VmError(`refusing ${vmName(id)}: ${check.reason}`, EXIT.inUse)
+}

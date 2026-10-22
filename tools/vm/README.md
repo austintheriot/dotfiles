@@ -8,7 +8,7 @@ The tool is project-neutral. A project profile, a JSON file that lives outside t
 
 ## Install
 
-You need a Mac with Apple silicon, [Bun](https://bun.sh), and [Homebrew](https://brew.sh).
+You need a Mac with Apple silicon, [Homebrew](https://brew.sh), and [Bun](https://bun.sh) installed with Homebrew (`brew install oven-sh/bun/bun`). `bin/vm` uses Bun only from `/opt/homebrew/bin/bun` or `/usr/local/bin/bun`, and exits 69 when neither exists.
 
 ```sh
 ./install.sh
@@ -25,9 +25,9 @@ vm up 1234 mac ~/code/project/pr-1234          # boot pr-qa-1234-mac with that c
 vm exec 1234 mac 'cd app && bun install'       # run a command in ~/wt inside the VM
 vm record start 1234 mac 1 'Open a new file'   # start recording QA step 1
 vm record mark 1234 mac key Meta+n             # show a key press in the video
-vm record stop 1234 mac                        # keep the sources in /tmp/pr-review-qa/pr-qa-1234-mac-video/step-1/
+vm record stop 1234 mac                        # keep the sources in ~/Library/Caches/vm/drop/pr-qa-1234-mac-video/step-1/
 vm render 1234 mac 1                           # edit the step into /tmp/pr-review-qa/pr-qa-1234-mac-step-1.mp4
-vm pull 1234 mac /tmp/shot.png                 # copy a VM file to /tmp/pr-review-qa/
+vm pull 1234 mac /tmp/shot.png                 # copy a VM file to ~/Library/Caches/vm/drop/pr-qa-1234-mac/shot.png
 vm down 1234 mac                               # delete the VM
 ```
 
@@ -59,11 +59,11 @@ The old call form, with no platform, never runs. `vm exec 1234 'cd app'` exits 6
 |---|---|
 | `vm up [--headless] [--mic none\|loopback\|host] [--mic-access prompt\|granted] <pr> <platform> <worktree>` | Clone `pr-qa-base-mac` as `pr-qa-<pr>-mac`, boot it, and copy the tracked files under the profile's `worktree.paths` into `~/wt`. The VM has no microphone by default. See [Audio](#audio). `--mic host` is for `win` only, so `vm up <pr> mac --mic host` exits 64. The lease records the audio options |
 | `vm exec [--elevated] [--script <name>] <pr> <platform> <command-line...>` | Run one zsh command line in `~/wt` inside the VM. The exit code is the command's. `--elevated` and `--script` are for `win` only, so with `mac` they exit 64. Put every option before `<pr>`: `vm exec` treats each word after `<platform>` as guest text. When `~/wt` does not exist in the guest, `vm exec` prints `vm: ~/wt does not exist in this VM, so the command did not run` to stderr and exits 66. A guest command can also exit 66, so read stderr to tell the two apart. When the host reader of its stdout closes (for example `vm exec ... \| head`), it stops the command and exits 141. When the guest agent is not ready yet, it retries once, unless stdin carries data or the command already printed output. When the command fails, `vm exec` checks the VM network and can print a diagnosis line on stderr |
-| `vm pull <pr> <platform> <vm-path> [--to <dir>]` | Copy one VM file to `/tmp/pr-review-qa/pr-qa-<pr>-<platform>-<name>`, or to `<dir>/<name>` with `--to`. stdout is one line: the host path. See [Host file rules](#host-file-rules) for the paths that `vm pull` accepts and refuses. When the guest agent is not ready, it retries the copy once from byte 0 |
+| `vm pull <pr> <platform> <vm-path>` | Copy one VM file to `~/Library/Caches/vm/drop/pr-qa-<pr>-<platform>/<name>`. `<name>` is the last segment of `<vm-path>`. stdout is one line: the host path. Copy the file from there to where you need it. `--to` exits 64 and names the drop path. See [Host file rules](#host-file-rules). When the guest agent is not ready, it retries the copy once from byte 0 |
 | `vm push <pr> <platform> <name> [--to <vm-dir>]` | Copy one file from the VM's host inbox, `/tmp/pr-review-qa/pr-qa-<pr>-<platform>/inbox/<name>`, into the VM. Put the file in the inbox first. `vm push` reads no other host path. Without `--to`, the file goes to `~/xfer` in the VM. stdout is exactly one line: the guest path. See [Host file rules](#host-file-rules) |
 | `vm record start <pr> <platform> <step> <caption>` | Start a full-screen recording of one QA step. The step name is 1 to 32 letters, digits, or dashes. It returns after the first frame is captured. When the recorder refuses (for example, a step is still recording), it prints the reason and exits 65 |
-| `vm record stop <pr> <platform>` | Stop the recording and copy its sources into `/tmp/pr-review-qa/pr-qa-<pr>-<platform>-video/step-<step>/`. It renders nothing. stdout is the step directory and nothing else. The last stderr line is the next command, `next: vm render <pr> <platform> <step>`. The step in the guest's `recording.json` must equal the step that `record start` recorded on the host. When the two differ, or the host has no record, it exits 65, keeps nothing, and deletes nothing. The sources then stay in `<vm>-video/incoming/`. After the host keeps the sources, it deletes the guest movie files |
-| `vm render <pr> <platform> <step>` | Edit a stopped step from its kept sources in `<vm>-video/step-<step>/` into `/tmp/pr-review-qa/pr-qa-<pr>-<platform>-step-<step>.mp4`. Run it inside the agent sandbox. stdout is the MP4 path and nothing else. `vm down` deletes the fonts of the VM and keeps `<vm>-video/`. After `vm down`, a render prints a `WARNING:` line and uses system fonts. A failed render exits 70 |
+| `vm record stop <pr> <platform>` | Stop the recording and copy its sources into `~/Library/Caches/vm/drop/pr-qa-<pr>-<platform>-video/step-<step>/`. It renders nothing. stdout is the step directory and nothing else. The last stderr line is the next command, `next: vm render <pr> <platform> <step>`. The step in the guest's `recording.json` must equal the step that `record start` recorded on the host. When the two differ, or the host has no record, it exits 65, keeps nothing, and deletes nothing. The sources then stay in `<vm>-video/incoming/`. After the host keeps the sources, it deletes the guest movie files |
+| `vm render <pr> <platform> <step>` | Edit a stopped step from its kept sources in `~/Library/Caches/vm/drop/<vm>-video/step-<step>/` into `/tmp/pr-review-qa/pr-qa-<pr>-<platform>-step-<step>.mp4`. Run it inside the agent sandbox. stdout is the MP4 path and nothing else. `vm down` deletes the fonts of the VM and never touches the drop root. After `vm down`, a render prints a `WARNING:` line and uses system fonts. A failed render exits 70 |
 | `vm record rerender <pr> <platform> <step>` | Renders nothing and exits 64. The message names the `vm render` command to run instead. `vm record` runs outside the agent sandbox, and the render must run inside it. This form goes in the next release |
 | `vm record mark <pr> <platform> key\|note <text>` | Show a key press or a described action in the video. The text is at most 40 characters |
 | `vm record pause <pr> <platform> [reason]` | Stop capturing until `resume`. Use it only for a step that shows a secret in plain text. The reason (default `human sign-in`, at most 40 characters) shows on a dark card in the video |
@@ -78,7 +78,7 @@ The old call form, with no platform, never runs. `vm exec 1234 'cd app'` exits 6
 | `vm image signin <platform>` | Restore or capture the Google session in `pr-qa-base-mac`'s Chrome, then store it sealed on the host. Needs a terminal for the guided sign-in |
 | `vm image warm <platform> <checkout>` | Fill the package caches in `pr-qa-base-mac` with the profile's `warm.installs`, run on a copy of the checkout |
 | `vm session inject-electron <pr> <platform> [--port <port>] [--url <substring>]` | Write the stored Google cookies into an Electron app in the PR VM, so an OAuth2 Proxy page passes without a password |
-| `vm down <pr> <platform>` | Stop and delete the VM, then delete its inbox, its Windows slot, its lease, and its fonts. Then delete `/tmp/pr-review-qa/<vm>/` when it is empty. `<vm>-image.txt` and `<vm>-video/` stay |
+| `vm down <pr> <platform>` | Stop and delete the VM, then delete its inbox, its Windows slot, its lease, and its fonts. Then delete `/tmp/pr-review-qa/<vm>/` when it is empty. `<vm>-image.txt` stays. `vm down` runs inside the agent sandbox, so it cannot delete the drop root. See [The rule](#the-rule) |
 | `vm list [--json]` (alias `vm ls`) | List the QA VMs of every enabled platform with platform, state, slot, audio, and the session that owns each one. See [vm list](#vm-list) |
 | `vm doctor [<platform>]` | Check that this Mac can run QA VMs, and show which profile `vm` reads. See [vm doctor](#vm-doctor) |
 
@@ -130,11 +130,11 @@ These lines are a contract, because scripts parse them.
 |---|---|---|
 | `image: <versions>` | stdout of `vm up` and `vm restart` | One line: `image: macOS <version>, Chrome <version>, node <version>, bun <version>, cliclick <version>, image provisioned <date or unknown>`. When the version query fails, the line is `image: unknown: the version query failed`. The same text, without `image: `, goes to `/tmp/pr-review-qa/<vm>-image.txt` |
 | `WARNING: <reason>` | stderr | One line for each unexpected case. Examples: the Google session is signed out, the base image needs `vm image grant mac`, a render has an input warning, and `vm list` skipped a platform. When Chrome does not open its port, `vm up` prints `<vm> ready` and then `WARNING: Chrome did not open port <port>, so qa-browser will fail` on its own line |
-| `vm record stop` | stdout | The step directory `/tmp/pr-review-qa/pr-qa-<pr>-<platform>-video/step-<step>`, and nothing else |
+| `vm record stop` | stdout | The step directory `~/Library/Caches/vm/drop/pr-qa-<pr>-<platform>-video/step-<step>` (home expanded), and nothing else |
 | `vm record stop` | stderr | The last line is `next: vm render <pr> <platform> <step>` |
 | `vm render` | stdout | The path of the MP4, and nothing else. When the render fails, stdout is empty |
 | `vm push` | stdout | One line: the guest path |
-| `vm pull` | stdout | One line: the host path, as you named the directory (`/tmp/...`, not `/private/tmp/...`) |
+| `vm pull` | stdout | One line: the host path `~/Library/Caches/vm/drop/<vm>/<name>` (home expanded) |
 | `vm list --json` | stdout | `{"data": [...]}`. See [vm list](#vm-list) |
 
 Status lines of `vm record start`, `mark`, `pause`, and `resume` go to stdout and are not a contract.
@@ -147,15 +147,15 @@ When the guest agent is not ready and stderr is a terminal, `vm exec` prints a d
 |---|---|---|
 | 0 | Success | |
 | 1 | `vm` crashed with an error that it did not expect. No known failure exits 1. A guest command (`exec`) or the guest recorder (`record start`, `mark`, `pause`, `resume`) can also return 1, because `vm` passes their exit code through | Report the stack trace |
-| 64 | Bad arguments, `vm record rerender` (it names `vm render` instead), a worktree path that does not exist (`up`), the old call form with no platform, an option that the platform does not take (`--elevated`, `--script`, or `--mic host` with `mac`, `--mic-access` on `restart`), a host path that `pull` or `push` refuses (see [Host file rules](#host-file-rules)), or a file name longer than 238 bytes in UTF-8 (`pull`, `push`), because the temp name adds 17 bytes to the 255-byte limit | Read the usage line or the reason it prints |
+| 64 | Bad arguments, `vm record rerender` (it names `vm render` instead), a worktree path that does not exist (`up`), the old call form with no platform, an option that the platform does not take (`--elevated`, `--script`, or `--mic host` with `mac`, `--mic-access` on `restart`), `--to` on `pull` (the message names the drop path), a file name that `pull` or `push` refuses (see [Host file rules](#host-file-rules)), or a file name longer than 238 bytes in UTF-8 (`pull`, `push`), because the temp name adds 17 bytes to the 255-byte limit | Read the usage line or the reason it prints |
 | 65 | The recorder refused (`record start`, `record stop`, and the other `record` commands). Or `record stop` found a guest `recording.json` that names no step, or names a step that is not a step name | Read the reason it prints. The sources stay in `<vm>-video/incoming/`. For a step problem, run `vm record start` again |
 | 66 | A file to read is missing (`pull`, `push`, `render`), `vm doctor` found the base image, an image step, or the Google session missing, `~/wt` is missing in the guest (`exec`), the VM does not exist (`restart`), `pr-qa-base-mac` is missing (image steps), only the old base name `pr-qa-base` exists (`up` and every image step except `vm image build`, and the message prints `tart rename pr-qa-base pr-qa-base-mac`), a provision file is missing (`vm image provision`), a required warm lockfile is missing (`vm image warm`), the clone has no BlackHole driver (`vm up --mic loopback`, fix: `vm image audio mac`), or the stored Google session is missing or invalid (`vm session inject-electron`) | Check the path. For `restart`, run `vm up`. For the image steps, follow [setup/README.md](setup/README.md). For the old base name, run `vm image build mac` or the printed `tart rename` command. For the session, run `vm image signin mac` |
 | 69 | The VM did not boot, a `tart` command ran longer than its time bound (see [Admission](#admission)), `restart` could not stop it, `up` could not delete the old clone of that PR (it releases the lease), `up`, `restart`, or `down` could not read the VM list (`tart list` failed, could not start, or printed an unexpected shape), `vm list` could not read the list of any enabled platform, a command that acts on a PR's VM could not read the process table or a lease file (so ownership is unproven and the VM is left alone), a command named `win` while the profile enables it (not available in this build), Bun is missing or too old, a guest step of `vm image provision` failed, `vm image approve` or `vm image signin` has no terminal, `--mic host` has no terminal on stdin, SIP is on in the guest (`vm image grant`), `vm image approve` was not confirmed, the Keychain read failed (`vm image signin`), `tart delete` failed (`vm down`), `ps` failed (`vm list` and every ownership check), a file copy into the guest failed (`vm push`), the loopback device check in the guest failed (`vm up` and `vm restart`), or `vm doctor` found a host tool missing | Read the reason it prints, then run `vm doctor`. For a missing terminal, run the command yourself in a terminal |
 | 70 | The recorder in the guest printed a result that does not match the protocol, or it crashed during `record stop`. Or the render failed (`render`) | Read the reason it prints. For the recorder, run `vm record stop` again, or `vm down` and `vm up` to get a new VM. For a failed render, the sources stay in the step directory: run the `vm render` command that the message names |
 | 73 | Another live session owns that PR's VM (`up`, `restart`, `exec`, `pull`, `push`, `record`, `browser`, `session inject-electron`, `down`), `up` found a VM of that PR that is not stopped and whose lease owner exited (only `vm down <pr> <platform>` clears it, so a retry does not help), `up` or `restart` found the VM in any state except stopped (running, suspended, paused, or transitioning) with no lease, a lease has a newer version than this `vm` reads, another `vm` command held the lock of that VM for 30 s, `pr-qa-base-mac` is running (every image step and `vm up`), or the old `pr-qa-base` is running (`vm image build`) | Wait for it, or ask its owner (`vm list`). For a VM whose owner exited, run the `vm down` command that the message names |
-| 74 | `vm up`, or `restart` of a stopped or suspended VM, found 10 GB or less of spare disk. `up` reclaims abandoned VMs first, so their space counts as free. Or `vm doctor` found 10 GB or less of free disk. Or `exec`, `push`, or `record start` found less than 3 GB of free disk. Or `record stop` could not copy a source file from the guest. Or `vm` could not delete a file or directory under `/tmp/pr-review-qa` (`record stop`, `render`, `down`, `up`), and the message names the path. Or `record stop` or `render` found a file named like a kept segment (`segment-<n>.mov`) with no segment number, so the render cannot order it | For `up`, `restart`, `exec`, `push`, and `record start`: free disk space, then retry. For a failed copy, read the reason it prints. The guest files stay in the VM, and `<vm>-video/incoming/` holds the files that arrived. For a failed delete: fix the permissions of the path it names, or delete that path, then retry. For a segment name: delete or rename that file in the step directory, then run `vm render` |
+| 74 | `vm up`, or `restart` of a stopped or suspended VM, found 10 GB or less of spare disk. `up` reclaims abandoned VMs first, so their space counts as free. Or `vm doctor` found 10 GB or less of free disk. Or `exec`, `push`, or `record start` found less than 3 GB of free disk. Or `record stop` could not copy a source file from the guest. Or `vm` could not delete a file or directory under `/tmp/pr-review-qa` or the drop root (`pull`, `record start`, `record stop`, `render`, `down`, `up`), and the message names the path. Or `record stop` or `render` found a file named like a kept segment (`segment-<n>.mov`) with no segment number, so the render cannot order it. Or `pull` or `record start` or `record stop` found a directory from home down to the drop root that is a symlink, is not a directory, or has another owner, and the message names it | For `up`, `restart`, `exec`, `push`, and `record start`: free disk space, then retry. For a failed copy, read the reason it prints. The guest files stay in the VM, and `<vm>-video/incoming/` holds the files that arrived. For a failed delete: fix the permissions of the path it names, or delete that path, then retry. For a segment name: delete or rename that file in the step directory, then run `vm render`. For the drop root: make the path that it names a real directory that you own |
 | 75 | The host already runs two macOS VMs, the most macOS allows (`up`, or `restart` of a stopped or suspended VM). The admission check or `tart run` reports the limit. Or `up` or `restart` waited 1201 s for the admission lock (see [Admission](#admission)) | Retry later. Never stop another session's VM. A full host can also follow a spent reclaim credit (see [VM ownership](#vm-ownership)): retry, and the next `up` reclaims the VM that this `up` left |
-| 78 | `VM_PROFILE` is set for `exec`, `pull`, or `record`, which read only the default profile. Or the profile is invalid (`up`, `restart`, every image step, `vm doctor`). A `hostRoots` entry that overlaps the pull deny list makes the profile invalid. Or the profile has no `warm` section (`vm image warm`), or a command names a platform that the profile does not enable | Read the reason it prints, then fix the profile. `vm doctor` shows the same reason |
+| 78 | `VM_PROFILE` is set for `exec`, `pull`, or `record`, which read only the default profile. Or the profile is invalid (`up`, `restart`, every image step, `vm doctor`). Or the profile has no `warm` section (`vm image warm`), or a command names a platform that the profile does not enable | Read the reason it prints, then fix the profile. `vm doctor` shows the same reason |
 | 125 | Reserved for Windows. This build never returns it | |
 | 141 | `exec`: the host reader of stdout closed (for example `vm exec ... \| head`), and `vm` stopped the guest command | Nothing. This is the shell's closed-pipe code |
 
@@ -195,7 +195,7 @@ When a command runs past its bound, `vm` kills it and exits 69. The message name
 
 ### Teardown
 
-`vm down`, a reclaim, and a failed or interrupted `vm up` release a VM with one plan, in this order: the clone (stop, then delete), the inbox, the fonts, the VM directory `/tmp/pr-review-qa/<vm>/` (only when it is empty), the Windows slot, and the lease. `<vm>-image.txt` and `<vm>-video/` are run results, so they stay. When the clone cannot be deleted, the fonts, the VM directory, the slot, and the lease stay, so admission still counts the VM, a recording of it still renders, and `vm down` can still find it. The other steps run after a failed step, and the command exits with the code of the first failure.
+`vm down`, a reclaim, and a failed or interrupted `vm up` release a VM with one plan, in this order: the clone (stop, then delete), the inbox, the fonts, the VM directory `/tmp/pr-review-qa/<vm>/` (only when it is empty), the Windows slot, and the lease. `<vm>-image.txt` is a run result, so it stays. The recording is in the drop root, and the release never touches the drop root. When the clone cannot be deleted, the fonts, the VM directory, the slot, and the lease stay, so admission still counts the VM, a recording of it still renders, and `vm down` can still find it. The other steps run after a failed step, and the command exits with the code of the first failure.
 
 When a signal ends `tart stop` or `tart delete` early, `vm` runs that command once more, in what is left of its bound. A command that ran past its bound is not run again. When the retry also ends by a signal, two cases follow:
 
@@ -241,17 +241,21 @@ A later change deletes the bare-name and v1 code. It goes only when `vm doctor` 
 
 ## Host file rules
 
+### The rule
+
+The agent sandbox config runs `vm exec`, `vm pull`, and `vm record` outside the sandbox. Every other `vm` command runs inside it, `vm render` too. An unsandboxed `vm` command writes host files only under the drop root, `~/Library/Caches/vm/drop`. No sandbox `allowWrite` entry covers the drop root or a parent of it, so the agent cannot create, rename, or link anything there. A sandboxed command only reads the drop root, because the sandbox refuses a write there.
+
 ### Threat model
 
-The agent sandbox config runs `vm exec`, `vm pull`, and `vm record` outside the sandbox. Every other `vm` command runs inside it, `vm render` too. The agent runs as the same user as `vm`. It can write `~/.cache/pr-review`, `/tmp`, and `~/.bun`. So an unsandboxed `vm` command trusts nothing in a directory that the agent can write. It keeps no state there that decides what it does next. It opens each file there without following a link, and it never writes outside the directories that these rules name. Work that reads files the agent chose, such as the render, runs inside the sandbox, so the sandbox read rules apply to it.
+The agent runs as the same user as `vm`. It can write `~/.cache/pr-review`, `/tmp`, and `~/.bun`. So an unsandboxed `vm` command keeps no state in a directory that the agent can write, and it opens each file there without following a link. Work that reads files the agent chose, such as the render, runs inside the sandbox, so the sandbox read rules apply to it.
 
-The agent sandbox must not run `vm render` unsandboxed, and must not grant writes to vm's install directory or put an agent-writable directory on the PATH that vm inherits.
+The agent sandbox must not run `vm render` unsandboxed, must not grant writes to vm's install directory, and must not grant writes to the drop root or a parent of it. `vm` does not enforce that sentence. The sandbox config enforces it.
 
-`vm` does not enforce that sentence. The sandbox config enforces it. When the config breaks it, the agent can change the code that an unsandboxed `vm` runs. An unsandboxed command inherits the environment of the agent, and the agent can write a profile in `/tmp`. So `vm exec`, `vm pull`, and `vm record` read only `~/.claude/local/vm/profile.json`, which the sandbox cannot write. When `VM_PROFILE` is set, they exit 78 and name it. The pull deny list holds no matter which profile `vm` reads. The render runs headless Chrome. No test ran that render under the macOS Seatbelt sandbox.
+An unsandboxed command inherits the environment of the agent. So `bin/vm` starts Bun under `env -i`. It sets `HOME` from the password database (`id -P`) and `PATH` to `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:~/.local/bin`, with `~/.local/bin` last because Tart can live there. It passes only the variables in [Environment](#environment). `vm` itself also reads the home from the password database, never from `$HOME`. `vm exec`, `vm pull`, and `vm record` read only `~/.claude/local/vm/profile.json`, which the sandbox cannot write. When `VM_PROFILE` is set, they exit 78 and name it. The render runs headless Chrome. No test ran that render under the macOS Seatbelt sandbox.
 
 ### Exit codes of a refusal
 
-Every refusal exits 64, except a missing file, which exits 66, and a guest recording step that is not a step name, which exits 65.
+Every refusal exits 64, except a missing file, which exits 66, a guest recording step that is not a step name, which exits 65, and a drop root chain that is not real directories that you own, which exits 74.
 
 ### Reads in a directory that the agent can write
 
@@ -267,30 +271,20 @@ Every refusal exits 64, except a missing file, which exits 66, and a guest recor
 
 ### vm pull
 
-- Without `--to`, the file goes to `/tmp/pr-review-qa/<vm>-<name>`. `<name>` is the last segment of the VM path. It follows the same name rule as `vm push`.
-- With `--to <dir>`, `<dir>` must already exist. Its real path (after `realpath`) must be under `/tmp/pr-review-qa/` or under a root that the profile lists in [`hostRoots`](#project-profile). A root that does not exist is ignored. When the profile is invalid, `vm pull` warns and accepts only `/tmp/pr-review-qa/`.
-- `vm pull` runs outside the agent sandbox, so it never writes to a path on its deny list, whatever `hostRoots` says. It refuses a target directory that is one of these paths or is inside one, and a target file that is one of them. It exits 64. The deny list is:
-  - the lease directory `~/.cache/pr-review/vm-leases`
-  - the image state file `~/.cache/pr-review/vm-image-state.json`
-  - the root of `vm` itself: the directory that holds the running code, and `~/tools/vm`
-  - `~/.local/bin`, `~/.bun`, and `~/Library/LaunchAgents`
-  - `~/.claude` and `~/.config`
-  - every `.git` directory
-  - the shell rc files `~/.zshrc`, `~/.zprofile`, `~/.bashrc`, `~/.bash_profile`, and `~/.profile`
-- `vm` compares these paths in any letter case. It checks the `--to` path as you typed it and its real path. It also checks the real path of each deny-list entry, so a symlink at `~/.config` does not open the directory it points to.
-- `vm pull` refuses five targets. The first is a directory under any `.git` or `.claude` directory. The second is a file named `.git` or `.claude` (in any letter case). The third is an existing symlink or non-regular file at the target name. The fourth is an existing hard link at the target name (a file with more than one link). The fifth is a `/tmp/pr-review-qa` that is a symlink.
-- `vm pull` changes into the target directory once and checks that directory with `realpath`. It writes the bytes through a temp file that it creates itself in that directory (mode 0600, never through a symlink), and it renames the file into place.
+- `vm pull` writes the file to `~/Library/Caches/vm/drop/<vm>/<name>` and nowhere else. `<name>` is the last segment of the VM path. It follows the same name rule as `vm push`. The guest path chooses only the name, never the directory.
+- `vm pull` has no `--to`. Copy the file from the drop path that it prints.
+- `vm` creates the drop root and `<vm>/` with mode 0700. Before each write, it checks every directory from your home down to `<vm>/` with `lstat`. Each one must be a real directory that you own. Otherwise `vm pull` exits 74 and names the path. This check proves that the drop root is outside the sandbox. The agent cannot write those directories, so it cannot race the check.
+- `vm pull` refuses an existing symlink, hard link, or non-regular file at the target name. It writes the bytes through a temp file that it creates itself (mode 0600, `O_EXCL`, never through a symlink), and it renames the file into place.
+- `vm down` runs inside the sandbox and cannot delete the drop root. So each `vm pull` and `vm record start` first deletes the entries in the drop root whose modification time is more than 7 days old. It deletes a symlink as a link and never follows it. A failed delete prints a `WARNING:` line, and the command goes on.
 
 ### vm record
 
+- `vm record` writes everything on the host under `~/Library/Caches/vm/drop/<vm>-video/`: the sources directory `incoming/`, the kept `step-<step>/` directories, and the segments, `recording.json`, `timeline.jsonl`, and stop logs in them. `vm` creates and checks `<vm>-video/` as `vm pull` does `<vm>/`, and a broken chain exits 74. `record stop` prints the drop path of the step that it kept.
 - The guest writes `recording.json`, so its step is untrusted. `vm record stop` keeps the sources under that step only when the step is a step name. Otherwise it keeps nothing and exits 65. The step name rule is the guard for the path, so a guest step cannot name a directory outside `<vm>-video/`.
 - `vm` keeps no host state for a recording. The guest or the agent can choose which valid step name `vm record stop` keeps. That choice changes only which `step-<step>/` directory the sources go to.
-- `vm render` runs inside the agent sandbox, so the sandbox read rules bind the renderer, ffmpeg, and Chrome. The renderer writes the MP4 in a work directory `<vm>-video/render-<random>/` first. `vm` then copies it to `/tmp/pr-review-qa` through a temp file and a rename, and deletes the work directory one directory at a time. A symlink at the MP4 name loses only its name. `vm` writes `<vm>-image.txt` the same way.
-- `vm` deletes a directory under `/tmp/pr-review-qa` one directory at a time. It changes into each directory and checks it with `realpath` before it deletes the entries in it.
 - A step name is 1 to 32 letters, digits, or dashes. `vm` checks this rule at every place that builds a host path from a step: the step directory and the MP4 name.
-- `/tmp/pr-review-qa` and `<vm>-video/` must be real directories that you own. A symlink at either is refused. `vm` changes into `<vm>-video/` a single time and checks it with `realpath`. After that check, it uses only one-component names. It writes each source through a temp file that it creates itself, and it deletes a symlink at a step directory without following it.
-
-The pull rules have one limit. A process that can write the parent of the target directory can rename that directory during a pull. It can then create a new directory at the old path. `vm` keeps its working directory, so it keeps writing into the moved directory. Before the rename, `vm` compares the real path of its working directory with the expected path. When they differ, it refuses and deletes its temp file. A move after that check is not detected. The bytes land in the moved directory, and the agent moved that directory itself. So the moved directory is still inside the agent-writable area. A later swap of the directory path does not change where `vm` writes, but a rename during the pull does. For that reason, do not list a root in `hostRoots` whose parent an agent can write.
+- `vm render` runs inside the agent sandbox, so the sandbox read rules bind the renderer, ffmpeg, and Chrome. It reads the kept step from the drop root and writes nothing there. The renderer writes the MP4 in a work directory `/tmp/pr-review-qa/<vm>-render-<random>/` first. `vm` then copies it to `/tmp/pr-review-qa` through a temp file and a rename, and deletes the work directory one directory at a time. A symlink at the MP4 name loses only its name. `vm` writes `<vm>-image.txt` the same way.
+- `vm` deletes a directory one directory at a time. It changes into each directory and checks it with `realpath` before it deletes the entries in it.
 
 ## Audio
 
@@ -310,6 +304,8 @@ The default on every platform is no microphone: no device connected, and the OS 
 
 ## Environment
 
+`bin/vm` passes only these variables, and `TERM`, `NO_COLOR`, `LANG`, `LC_ALL`, and `VM_CONTRACT_REQUIRED`, to `vm`. It drops every other variable of the caller.
+
 | Variable | Effect |
 |---|---|
 | `VM_PROFILE` | The project profile to read. Default: `~/.claude/local/vm/profile.json`. `vm exec`, `vm pull`, and `vm record` refuse it and exit 78, because they run outside the agent sandbox. Unset it for those commands |
@@ -318,9 +314,9 @@ The default on every platform is no microphone: no device connected, and the OS 
 
 ## Project profile
 
-`vm up`, `vm restart`, and the image steps read a project profile. `vm pull --to` reads only its `hostRoots`. If the profile is invalid, `vm pull --to` warns and accepts only `/tmp/pr-review-qa/`. Other commands never read it, so a bad profile cannot break a running QA session. `vm` reads the file that `VM_PROFILE` names, or `~/.claude/local/vm/profile.json`. `vm exec`, `vm pull`, and `vm record` read only `~/.claude/local/vm/profile.json`. When `VM_PROFILE` is set and not empty, they exit 78. Keep the profile outside this repository: it names private paths, hosts, and secret names.
+`vm up`, `vm restart`, and the image steps read a project profile. Other commands read only its platform list, and an invalid profile falls back to the default list, so a bad profile cannot break a running QA session. `vm` reads the file that `VM_PROFILE` names, or `~/.claude/local/vm/profile.json`. `vm exec`, `vm pull`, and `vm record` read only `~/.claude/local/vm/profile.json`. When `VM_PROFILE` is set and not empty, they exit 78. Keep the profile outside this repository: it names private paths, hosts, and secret names.
 
-When no profile exists, `vm` copies the whole checkout into `~/wt` and adds no project setup. When the profile is invalid, those commands exit 78 and name the bad field. An unknown key is an error, so a typo cannot fall back to a default without a message.
+When no profile exists, `vm` copies the whole checkout into `~/wt` and adds no project setup. When the profile is invalid, those commands exit 78 and name the bad field. An unknown key is an error, so a typo cannot fall back to a default without a message. A removed key is not an error: a profile that still has `hostRoots` loads, and every command prints one `WARNING:` line that names the key as removed.
 
 Every section is optional.
 
@@ -330,7 +326,6 @@ Every section is optional.
 | `platforms` | `{"mac": {}}` | The platforms that the project uses, as an object. A key enables its platform, and at least one key must exist. `mac` takes `{}`. `win` takes `{"licenses": <number>}`, a whole number of 0 or more that defaults to 0. A command for a platform that the profile does not enable exits 78. This build does not run `win`, so a command for an enabled `win` exits 69 |
 | `worktree.paths` | `["."]` | Git pathspecs, relative to the checkout. `vm up` copies only the tracked files under them into `~/wt`. `vm image warm` copies the same paths into `~/warm` |
 | `fonts.ui`, `fonts.uiBold`, `fonts.mono` | none | `.woff2` files in the checkout. The video editor draws its captions and chips with them. Without them, it uses the system fonts |
-| `hostRoots` | `[]` | Absolute or `~/` host directories where `vm pull --to` can write, in addition to `/tmp/pr-review-qa/`. A root that does not exist is ignored. A root that is on the pull deny list, is inside it, or holds an entry of it makes the profile invalid (exit 78). So `~/` and `~/.cache/pr-review` are refused, because they hold the shell rc files and the lease directory. `vm` resolves each root with `realpath`, so do not list a root that an agent can replace with a symlink (a root whose parent the agent can write). See [Host file rules](#host-file-rules) |
 | `inputShims` | `[]` | CDP driver scripts in the checkout that take the `cdp.mjs` command line (`<port> <command> ...`). An entry is a path, or `{"path": <path>, "platforms": [...]}` with a non-empty platform list. A path applies to every enabled platform. `vm up` keeps each driver as `cdp.real.mjs` and puts a shim in its place, so desktop clicks and keys become real macOS input and show in videos |
 | `provision.files` | `[]` | `{host, guest}` pairs, with an optional `platforms` list. `vm image provision` copies each host file (a leading `~` is your home) to `guest`, relative to the guest home, readable only by its owner |
 | `warm.installs` | none | `{dir, command, lockfile, required}` entries, with an optional `platforms` list. An entry with no list applies to `mac` only, because its `command` is zsh text. `vm image warm` runs `command` in `~/warm/<dir>`. The hash of each `lockfile` decides when warm is due again. A missing lockfile stops warm when `required` is `true` (the default) and skips the install when it is `false` |
@@ -346,7 +341,6 @@ An example for a project with a web app under `app/`:
   "version": 1,
   "platforms": {"mac": {}},
   "worktree": {"paths": ["app", ".claude"]},
-  "hostRoots": ["~/code/project/qa-units"],
   "inputShims": [".claude/skills/drive-desktop/cdp.mjs"],
   "provision": {"files": [{"host": "~/.config/example/login.json", "guest": ".config/example/login.json"}]},
   "warm": {

@@ -417,7 +417,25 @@ async function imageStep(platform: IPlatform, step: string, request: ImageReques
   return base
 }
 
-const nextStep = (steps: readonly StepPolicy[], step: string): string | undefined => steps[steps.findIndex(policy => policy.step === step) + 1]?.step
+type ImageStepKind = Exclude<Extract<Command['kind'], `image-${string}`>, 'image-build'>
+const STEP_ARGUMENTS: Record<ImageStepKind, string> = {
+  'image-provision': '',
+  'image-grant': '',
+  'image-audio': '',
+  'image-approve': '',
+  'image-signin': '',
+  'image-warm': ' <checkout>'
+}
+
+const isImageStepKind = (kind: string): kind is ImageStepKind => Object.hasOwn(STEP_ARGUMENTS, kind)
+
+// A platform table can name a step that has no vm image verb, and a hint that names it would exit 64.
+function nextStepHint(steps: readonly StepPolicy[], step: string, platform: PlatformName): string | undefined {
+  const next = steps[steps.findIndex(policy => policy.step === step) + 1]?.step
+  if (next === undefined) return undefined
+  const kind = `image-${next}`
+  return isImageStepKind(kind) ? `vm image ${next} ${platform}${STEP_ARGUMENTS[kind]}` : undefined
+}
 
 const imageStepName = (kind: `image-${string}`): string => kind.slice('image-'.length)
 
@@ -549,8 +567,8 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       return 0
     case 'image-provision': {
       const base = await imageStep(platform, imageStepName(command.kind), {checkout: undefined, profile: imageProfile(readProfile())})
-      const next = nextStep(platform.image.steps, imageStepName(command.kind))
-      console.log(next === undefined ? `provisioned ${base}` : `provisioned ${base}. Next: vm image ${next} ${platform.name}`)
+      const hint = nextStepHint(platform.image.steps, imageStepName(command.kind), platform.name)
+      console.log(hint === undefined ? `provisioned ${base}` : `provisioned ${base}. Next: ${hint}`)
       return 0
     }
     case 'image-grant':

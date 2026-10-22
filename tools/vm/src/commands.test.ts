@@ -1284,10 +1284,27 @@ describe('vm image steps on their own', () => {
 
   test('the hint after provision names the next step of the platform table', async () => {
     const world = imagePlatform({'pr-qa-base-mac': 'stopped'})
+    const steps: StepPolicy[] = [{step: 'provision', rerun: 'when-due'}, {step: 'signin', rerun: 'always'}]
+    const platform = {...world.platform, image: {...world.image.builder, steps}}
+    const lines = await captured('log', () => execute({kind: 'image-provision', platform: 'mac'}, {}, () => DEFAULT_PROFILE, platform))
+    expect(lines).toContain('provisioned pr-qa-base-mac. Next: vm image signin mac')
+  })
+
+  test('the hint after provision names the argument of a next step that needs one', async () => {
+    const world = imagePlatform({'pr-qa-base-mac': 'stopped'})
+    const steps: StepPolicy[] = [{step: 'provision', rerun: 'when-due'}, {step: 'warm', rerun: 'when-due', needsCheckout: true}]
+    const platform = {...world.platform, image: {...world.image.builder, steps}}
+    const lines = await captured('log', () => execute({kind: 'image-provision', platform: 'mac'}, {}, () => DEFAULT_PROFILE, platform))
+    expect(lines).toContain('provisioned pr-qa-base-mac. Next: vm image warm mac <checkout>')
+  })
+
+  test('the hint after provision names no command when the next step has no vm image verb', async () => {
+    const world = imagePlatform({'pr-qa-base-mac': 'stopped'})
     const steps: StepPolicy[] = [{step: 'provision', rerun: 'when-due'}, {step: 'isolate', rerun: 'when-due'}]
     const platform = {...world.platform, image: {...world.image.builder, steps}}
     const lines = await captured('log', () => execute({kind: 'image-provision', platform: 'mac'}, {}, () => DEFAULT_PROFILE, platform))
-    expect(lines).toContain('provisioned pr-qa-base-mac. Next: vm image isolate mac')
+    expect(lines).toContain('provisioned pr-qa-base-mac')
+    expect(lines.some(line => line.includes('Next:'))).toBe(false)
   })
 
   test('the rename command stands alone on the last line of the refusal', async () => {

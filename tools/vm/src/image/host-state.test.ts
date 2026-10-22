@@ -1,8 +1,7 @@
 import {describe, expect, test} from 'bun:test'
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs'
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {readFileSync} from 'node:fs'
 import {z} from 'zod'
 import {readHostImageState, recordMarker, updateBaseImageState} from './host-state'
 

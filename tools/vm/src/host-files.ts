@@ -262,6 +262,19 @@ export const removeInbox = (path: string): void => removeVmEntry(path, INBOX, in
 
 export const removeFonts = (path: string): void => removeVmEntry(path, FONTS, fontsDir, 'the fonts directory of a vm')
 
+// The agent can write under the pull directory, so the fonts directory is made like the inbox: inside the pinned VM directory, never through a symlink.
+export function createFontsDir(vm: string, root: string = PULL_DIR): string {
+  mkdirSync(root, {recursive: true})
+  requireRealDirectory(root)
+  makeDirectory(join(root, vm), 0o755)
+  inDirectory(pinnedVmDir(vm, root), () => {
+    removeEntry(FONTS)
+    mkdirSync(FONTS, {mode: 0o755})
+    enforce(realDirectory(FONTS))
+  })
+  return fontsDir(vm, root)
+}
+
 const LEFT_IN_PLACE = ['ENOENT', 'ENOTEMPTY', 'EEXIST', 'ENOTDIR']
 
 // rmdir deletes only an empty directory and never follows a symlink, so it cannot delete a file the agent left in the VM directory.

@@ -3,7 +3,7 @@ import {existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT, fontsDir} from './config'
-import {createInbox, freshSourcesDir, keepSources, pinnedVideoDir, readStartedStep, removeFonts, removeInbox, removeVmDirectory, writeStartedStep} from './host-files'
+import {createFontsDir, createInbox, freshSourcesDir, keepSources, pinnedVideoDir, readStartedStep, removeFonts, removeInbox, removeVmDirectory, writeStartedStep} from './host-files'
 import {requireStepName} from './naming'
 import {inboxDir} from './host-paths'
 import {vmErrorFrom} from './test-support/vm-error'
@@ -134,6 +134,39 @@ describe('removeInbox', () => {
       mkdirSync(join(tree.pullRoot, VM, 'fonts'), {recursive: true})
       expect(vmErrorFrom(() => removeInbox(join(tree.pullRoot, VM, 'fonts'))).exitCode).toBe(EXIT.unavailable)
       expect(existsSync(join(tree.pullRoot, VM, 'fonts'))).toBe(true)
+    })
+  })
+})
+
+describe('createFontsDir', () => {
+  test('creates an empty fonts directory and replaces one that holds older fonts', () => {
+    withTree(tree => {
+      mkdirSync(fontsDir(VM, tree.pullRoot), {recursive: true})
+      writeFileSync(join(fontsDir(VM, tree.pullRoot), 'old.woff2'), 'font')
+      expect(createFontsDir(VM, tree.pullRoot)).toBe(fontsDir(VM, tree.pullRoot))
+      expect(readdirSync(fontsDir(VM, tree.pullRoot))).toEqual([])
+    })
+  })
+
+  test('replaces a symlink at the fonts path without following it', () => {
+    withTree(tree => {
+      mkdirSync(join(tree.pullRoot, VM), {recursive: true})
+      writeFileSync(join(tree.outside, 'keep.woff2'), 'font')
+      symlinkSync(tree.outside, fontsDir(VM, tree.pullRoot))
+      createFontsDir(VM, tree.pullRoot)
+      expect(lstatSync(fontsDir(VM, tree.pullRoot)).isDirectory()).toBe(true)
+      expect(readdirSync(tree.outside)).toEqual(['keep.woff2'])
+    })
+  })
+
+  test('refuses with 64 and touches nothing when the VM directory is a symlink', () => {
+    withTree(tree => {
+      mkdirSync(tree.pullRoot)
+      mkdirSync(join(tree.outside, 'fonts'))
+      writeFileSync(join(tree.outside, 'fonts', 'keep.woff2'), 'font')
+      symlinkSync(tree.outside, join(tree.pullRoot, VM))
+      expect(vmErrorFrom(() => createFontsDir(VM, tree.pullRoot)).exitCode).toBe(EXIT.usage)
+      expect(readdirSync(join(tree.outside, 'fonts'))).toEqual(['keep.woff2'])
     })
   })
 })

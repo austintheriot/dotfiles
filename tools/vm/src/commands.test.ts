@@ -22,6 +22,7 @@ import {createFakeTart} from './test-support/fake-tart'
 import {createFakeSignals, SignalExit} from './test-support/signal-host'
 import {createMemoryAdmission, createMemoryLeases, createMemoryLock, createMemorySlots} from './test-support/memory-leases'
 import {vmErrorFrom} from './test-support/vm-error'
+import type {RunResult} from './proc'
 import {COPY_COMPLETE, type GuestSetup, type VmState} from './vm-types'
 
 const STEP_1 = requireStepName('1')
@@ -1884,5 +1885,76 @@ describe('the hard floor', () => {
     const platform: IPlatform = {...noVmsPlatform, guest: {...untouchedPlatform.guest, exec: async vm => (acted.push(vm), {code: 0, stdoutClosed: false})}}
     await execute(FLOOR_COMMANDS[0] ?? {kind: 'list', json: false}, {}, noProfile, platform, {guard: () => {}, freeBytes: () => 3 * 2 ** 30})
     expect(acted).toEqual(['pr-qa-7-mac'])
+  })
+})
+
+describe('record rerender and stop render with a runner', () => {
+  const RENDERED: RunResult = {code: 0, stdout: '', stderr: ''}
+  const rendering: IPlatform = {...noVmsPlatform, recorder: {...untouchedPlatform.recorder, segmentIndex: createMacRecorder().segmentIndex}}
+
+  function keptStep(pullDir: string): string {
+    const step = join(pullDir, 'pr-qa-7-mac-video', 'step-1')
+    mkdirSync(step, {recursive: true})
+    writeFileSync(join(step, 'recording.json'), JSON.stringify({step: '1'}))
+    return step
+  }
+
+  test('rerender warns on its own WARNING: line when the fonts of the VM are gone, then renders with system fonts', async () => {
+    const world = pullWorld()
+    try {
+      keptStep(world.pullDir)
+      const renders: string[][] = []
+      const errors = await captured('error', () =>
+        execute({kind: 'record-rerender', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {guard: () => {}, pullDir: world.pullDir, runner: command => (renders.push(command), RENDERED)})
+      )
+      expect(errors).toContain(`WARNING: the fonts of pr-qa-7-mac are gone (${fontsDir('pr-qa-7-mac', world.pullDir)}), so the render uses system fonts`)
+      expect(renders).toHaveLength(1)
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('record stop with the started step keeps the sources, forgets the started step, discards the guest files, and prints the MP4 path', async () => {
+    const world = pullWorld()
+    try {
+      const discarded: string[][] = []
+      const platform: IPlatform = {
+        ...rendering,
+        recorder: {
+          ...rendering.recorder,
+          start: () => 0,
+          stop: (_vm, save) => {
+            save('recording.json', fd => (writeSync(fd, JSON.stringify({step: '1'})), COPY_COMPLETE))
+            save('segment-1.mov', fd => (writeSync(fd, 'movie'), COPY_COMPLETE))
+            return {guestFiles: ['/guest/step-1.mov'], logCount: 0}
+          },
+          discard: (_vm, guestFiles) => void discarded.push([...guestFiles])
+        }
+      }
+      const options = {guard: () => {}, pullDir: world.pullDir, runner: () => RENDERED, freeBytes: () => 100 * 2 ** 30}
+      await execute({kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'open'}, {}, noProfile, platform, options)
+      const printed = await captured('log', () => quietly(() => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, options)))
+      const video = join(world.pullDir, 'pr-qa-7-mac-video')
+      expect(readdirSync(video)).toEqual(['step-1'])
+      expect(readdirSync(join(video, 'step-1')).sort()).toEqual(['recording.json', 'segment-1.mov'])
+      expect(discarded).toEqual([['/guest/step-1.mov']])
+      expect(printed).toEqual([join(world.pullDir, 'pr-qa-7-mac-step-1.mp4')])
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('rerender prints no font warning while the fonts exist', async () => {
+    const world = pullWorld()
+    try {
+      keptStep(world.pullDir)
+      mkdirSync(fontsDir('pr-qa-7-mac', world.pullDir), {recursive: true})
+      const errors = await captured('error', () =>
+        execute({kind: 'record-rerender', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {guard: () => {}, pullDir: world.pullDir, runner: () => RENDERED})
+      )
+      expect(errors.filter(line => line.includes('fonts'))).toEqual([])
+    } finally {
+      world.cleanup()
+    }
   })
 })

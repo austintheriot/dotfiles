@@ -2,7 +2,7 @@ import {existsSync, mkdtempSync, rmSync, statfsSync, writeFileSync} from 'node:f
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {z} from 'zod'
-import {PULL_DIR} from '../src/config'
+import {dropRootFor, PULL_DIR, videoDir} from '../src/config'
 import {HOME, LEASE_DIR} from '../src/host-home'
 import {withinBound} from './bound'
 import {grantsMediaPerClone} from '../src/image/grants'
@@ -137,11 +137,18 @@ export async function bringUp(target: Target, upOptions: readonly string[] = [])
   if (result.code !== 0) throw new Error(`vm up exited ${result.code}: ${result.stderr}`)
 }
 
-// vm up writes the image summary as a run artifact that outlives the VM, so the contract run deletes its own.
+// vm up writes the image summary, and vm pull and vm record write the drop root. Those outlive the VM, so the contract
+// run deletes its own. The drop root is outside the agent sandbox, so this cleanup needs an unsandboxed contract run.
+function removeRunArtifacts(): void {
+  rmSync(join(PULL_DIR, `${RESERVED_VM}-image.txt`), {force: true})
+  const dropRoot = dropRootFor(HOME)
+  for (const dir of [join(dropRoot, RESERVED_VM), videoDir(RESERVED_VM, dropRoot)]) rmSync(dir, {recursive: true, force: true})
+}
+
 export async function bringDown(target: Target): Promise<void> {
   const result = await runVm(vmArgs('down', target, []))
   upCount -= 1
-  rmSync(join(PULL_DIR, `${RESERVED_VM}-image.txt`), {force: true})
+  removeRunArtifacts()
   if (result.code !== 0) throw new Error(`vm down exited ${result.code}: ${result.stderr}`)
 }
 
@@ -199,7 +206,7 @@ export async function interruptUpAfterClone(target: Target): Promise<Interrupted
       if (tartHasVm(RESERVED_VM) || leaseFileExists()) await runVm(vmArgs('down', target, []))
     } finally {
       upCount -= 1
-      rmSync(join(PULL_DIR, `${RESERVED_VM}-image.txt`), {force: true})
+      removeRunArtifacts()
       rmSync(worktree, {recursive: true, force: true})
     }
   }

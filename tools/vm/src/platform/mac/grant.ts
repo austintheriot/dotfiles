@@ -8,7 +8,7 @@ import {
   chromePolicy,
   chromePolicyDigest,
   grantTable,
-  GRANT_MIC_INPUT,
+  GRANT_MEDIA_INPUT,
   REVOKE_MIC_AND_CAMERA_SQL,
   micGrantTable,
   plistXml,
@@ -64,7 +64,7 @@ export const grantInputs = (agent: string, mediaOrigins: readonly string[]): Rec
   agent,
   localNetwork: String(LOCAL_NETWORK_SCRIPTED),
   policy: chromePolicyDigest(mediaOrigins),
-  [GRANT_MIC_INPUT.key]: GRANT_MIC_INPUT.value
+  [GRANT_MEDIA_INPUT.key]: GRANT_MEDIA_INPUT.value
 })
 
 export function grantMicAccess(vm: string): void {

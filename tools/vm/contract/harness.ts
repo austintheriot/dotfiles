@@ -3,7 +3,7 @@ import {homedir, tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {z} from 'zod'
 import {LEASE_DIR, PULL_DIR} from '../src/config'
-import {grantsMicPerClone} from '../src/image/grants'
+import {grantsMediaPerClone} from '../src/image/grants'
 import {readBaseImageState} from '../src/image/host-state'
 import {MAC_BASE, vmName} from '../src/naming'
 
@@ -100,7 +100,7 @@ export function skipUnlessAudio(target: Target, suiteReason: string | undefined)
   if (suiteReason !== undefined) return suiteReason
   const {steps} = readBaseImageState(BASE_VM)
   if (steps['audio'] === undefined) return reportSkip(target, 'contract audio cases', 'base missing audio step')
-  return reportSkip(target, 'contract audio cases', grantsMicPerClone(steps) ? undefined : 'base missing per-clone microphone grant')
+  return reportSkip(target, 'contract audio cases', grantsMediaPerClone(steps) ? undefined : 'base missing per-clone microphone and camera grant')
 }
 
 export function makeWorktree(): string {

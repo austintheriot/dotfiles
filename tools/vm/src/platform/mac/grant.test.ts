@@ -10,7 +10,13 @@ const marker = (inputs: Record<string, string>) => ({at: '2026-10-21T10:00:00.00
 describe('grantInputs', () => {
   test('makes grant due on a base granted while the base still granted the microphone', () => {
     const current = grantInputs(AGENT, [])
-    const before = Object.fromEntries(Object.entries(current).filter(([key]) => key !== 'microphone'))
+    const before = Object.fromEntries(Object.entries(current).filter(([key]) => key !== 'mediaAccess'))
+    expect(planImageBuild(MAC_STEPS, {provision: marker({}), grant: marker(before)}, {grant: current}, {checkout: false, now: NOW}).run).toContain('grant')
+  })
+
+  test('makes grant due on a base whose grant revoked the microphone but kept the camera', () => {
+    const current = grantInputs(AGENT, [])
+    const before = {...Object.fromEntries(Object.entries(current).filter(([key]) => key !== 'mediaAccess')), microphone: 'per-clone'}
     expect(planImageBuild(MAC_STEPS, {provision: marker({}), grant: marker(before)}, {grant: current}, {checkout: false, now: NOW}).run).toContain('grant')
   })
 

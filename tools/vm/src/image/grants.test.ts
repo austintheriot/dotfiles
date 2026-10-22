@@ -1,6 +1,6 @@
 import {describe, expect, test} from 'bun:test'
 import {Database} from 'bun:sqlite'
-import {chromePolicy, chromePolicyDigest, grantsMicPerClone, grantTable, micGrantWarning, micGrantTable, REVOKE_MIC_AND_CAMERA_SQL, lastAlertedScript, policyDigest, PROMPTS_OFF_SCRIPT, plistXml, plutilKeyPath, REPLAYD_FIELDS, replaydScript, shellQuote, sqlString, tccCheckSql, tccSql, WRITE_CHROME_POLICY_COMMAND, CHROME_POLICY_PATH} from './grants'
+import {chromePolicy, chromePolicyDigest, grantsMediaPerClone, grantTable, mediaGrantWarning, micGrantTable, REVOKE_MIC_AND_CAMERA_SQL, lastAlertedScript, policyDigest, PROMPTS_OFF_SCRIPT, plistXml, plutilKeyPath, REPLAYD_FIELDS, replaydScript, shellQuote, sqlString, tccCheckSql, tccSql, WRITE_CHROME_POLICY_COMMAND, CHROME_POLICY_PATH} from './grants'
 import type {TccGrant} from './grants'
 
 const AGENT = '/opt/homebrew/Cellar/tart-guest-agent/0.15.0/bin/tart-guest-agent'
@@ -90,20 +90,24 @@ describe('the microphone SQL against a TCC access table', () => {
   })
 })
 
-describe('grantsMicPerClone', () => {
+describe('grantsMediaPerClone', () => {
   const marker = (inputs: Record<string, string>) => ({at: '2026-10-22T10:00:00.000Z', inputs})
 
-  test('is true only for a grant marker that records per-clone microphone access', () => {
-    expect(grantsMicPerClone({grant: marker({agent: '/a', microphone: 'per-clone'})})).toBe(true)
-    expect(grantsMicPerClone({grant: marker({agent: '/a'})})).toBe(false)
-    expect(grantsMicPerClone({})).toBe(false)
+  test('is true only for a grant marker that records per-clone microphone and camera access', () => {
+    expect(grantsMediaPerClone({grant: marker({agent: '/a', mediaAccess: 'per-clone'})})).toBe(true)
+    expect(grantsMediaPerClone({grant: marker({agent: '/a'})})).toBe(false)
+    expect(grantsMediaPerClone({})).toBe(false)
+  })
+
+  test('is false for a grant marker that records only per-clone microphone access, because that grant kept the camera', () => {
+    expect(grantsMediaPerClone({grant: marker({agent: '/a', microphone: 'per-clone'})})).toBe(false)
   })
 
   test('the warning for a base that still grants the microphone names the step that fixes it', () => {
-    expect(micGrantWarning({grant: marker({agent: '/a'})}, 'pr-qa-base-mac')).toBe(
+    expect(mediaGrantWarning({grant: marker({agent: '/a'})}, 'pr-qa-base-mac')).toBe(
       'pr-qa-base-mac was granted before microphone and camera access moved to the clone, so this VM can have both. Run vm image grant mac'
     )
-    expect(micGrantWarning({grant: marker({microphone: 'per-clone'})}, 'pr-qa-base-mac')).toBeUndefined()
+    expect(mediaGrantWarning({grant: marker({mediaAccess: 'per-clone'})}, 'pr-qa-base-mac')).toBeUndefined()
   })
 })
 

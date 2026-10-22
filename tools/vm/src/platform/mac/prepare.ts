@@ -7,7 +7,7 @@ import {startChrome} from './chrome'
 import {readBaseImageState} from '../../image/host-state'
 import {stepWarnings} from '../../image/plan'
 import {MAC_STEPS} from '../../image/steps'
-import {micGrantWarning} from '../../image/grants'
+import {mediaGrantWarning} from '../../image/grants'
 import {rewriteReplaydApproval} from './grant'
 import {reportGoogleSession} from './signin'
 import {errorText} from '../../errors'
@@ -72,7 +72,7 @@ function reportStepWarnings(): void {
   try {
     const {steps} = readBaseImageState(MAC_BASE)
     stepWarnings(MAC_STEPS, steps, new Date()).forEach(warning => console.error(warning))
-    const micWarning = micGrantWarning(steps, MAC_BASE)
+    const micWarning = mediaGrantWarning(steps, MAC_BASE)
     if (micWarning !== undefined) warn(micWarning)
   } catch (error) {
     warn(`could not check the image step markers of ${MAC_BASE}: ${errorText(error)}`)

@@ -68,13 +68,14 @@ const grantMatch = (grant: TccGrant) => {
 export const REVOKE_MIC_AND_CAMERA_SQL = `DELETE FROM access WHERE service IN (${sqlString(MICROPHONE)}, ${sqlString('kTCCServiceCamera')});`
 
 // The grant marker records this input once the grant step revokes the microphone and camera rows, so a marker
-// without it comes from a base that still grants both to every clone.
-export const GRANT_MIC_INPUT = {key: 'microphone', value: 'per-clone'} as const
+// without it comes from a base that still grants both to every clone. An earlier grant recorded
+// microphone: per-clone and kept the camera, so that key does not count.
+export const GRANT_MEDIA_INPUT = {key: 'mediaAccess', value: 'per-clone'} as const
 
-export const grantsMicPerClone = (markers: Markers): boolean => markers['grant']?.inputs[GRANT_MIC_INPUT.key] === GRANT_MIC_INPUT.value
+export const grantsMediaPerClone = (markers: Markers): boolean => markers['grant']?.inputs[GRANT_MEDIA_INPUT.key] === GRANT_MEDIA_INPUT.value
 
-export const micGrantWarning = (markers: Markers, base: string): string | undefined =>
-  grantsMicPerClone(markers) ? undefined : `${base} was granted before microphone and camera access moved to the clone, so this VM can have both. Run vm image grant mac`
+export const mediaGrantWarning = (markers: Markers, base: string): string | undefined =>
+  grantsMediaPerClone(markers) ? undefined : `${base} was granted before microphone and camera access moved to the clone, so this VM can have both. Run vm image grant mac`
 
 export function tccCheckSql(grants: readonly TccGrant[]): Record<TccDb, string> {
   const forDb = (db: TccDb) => {

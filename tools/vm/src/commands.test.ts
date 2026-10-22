@@ -222,6 +222,22 @@ describe('down', () => {
         expect(readdirSync(pullDir)).toEqual([])
       }))
 
+    test('releases the v1 lease the caller holds even when the process table cannot be read after the delete', () => {
+      const tart = createFakeTart({'pr-qa-1': 'running'})
+      const world = downShell([v1Lease(1, SELF)])
+      const afterDelete = (): never => {
+        throw new Error('ps failed')
+      }
+      const shell = {
+        ...world.shell,
+        readTable: () => (tart.table.size === 0 ? afterDelete() : world.shell.readTable()),
+        readCaller: (env: Record<string, string | undefined>) => (tart.table.size === 0 ? afterDelete() : world.shell.readCaller(env))
+      }
+      down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, shell)
+      expect([...tart.table.keys()]).toEqual([])
+      expect([...world.files.keys()]).toEqual([])
+    })
+
     test('refuses with exit 73 and deletes nothing while another live session holds the v1 lease', () => {
       const tart = createFakeTart({'pr-qa-1': 'running'})
       const world = downShell([v1Lease(1, OTHER)])

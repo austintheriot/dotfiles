@@ -243,14 +243,14 @@ const DOWN_SHELL: DownShell = {...FILE_SHELL, slots: FILE_SLOTS, pullDir: PULL_D
 export function down(hypervisor: IHypervisor, id: VmId, env: Env, shell: DownShell = DOWN_SHELL): void {
   requireMac(id, 'down')
   shell.lock.hold(id, () => {
-    const checked = guardOwner(id, env, shell)
+    const {leases: checked, caller} = guardOwner(id, env, shell)
     const vms = hypervisor.listVms()
     const vm = resolveVm(id, vms)
     const exists = vms.some(entry => entry.name === vm)
     const held = holdingsOf({vm, clone: exists, leases: checked, slots: shell.slots.read().filter(slot => slot.vm === vm), pullDir: shell.pullDir})
     const [failure] = applyTeardown(teardownPlan(held.acquired), {vm, hypervisor, held}, shell)
     if (failure !== undefined) throw new VmError(failure.reason, failure.code)
-    if (exists && vm === legacyVmName(id)) legacyLeasesToRelease(id, checked, shell.readCaller(env).owner, shell.readTable()).forEach(stored => shell.store.releaseLegacy(stored))
+    if (exists && vm === legacyVmName(id)) legacyLeasesToRelease(id, checked, caller.owner, caller.table).forEach(stored => shell.store.releaseLegacy(stored))
     const bare = exists ? undefined : bareVmLeftBehind(id, vms)
     console.log(exists ? `${vm} deleted` : `${vm} does not exist${bare === undefined ? '' : `. ${bareVmHint(bare)}`}`)
   })

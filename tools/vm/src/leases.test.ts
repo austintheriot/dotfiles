@@ -1141,7 +1141,7 @@ describe('guardOwner', () => {
   })
 
   test('allows the caller its own lease, and returns the leases it checked', () => {
-    expect(guardOwner(mac1, asSelf, testShell([stored(macLease(1, SELF))]))).toEqual([stored(macLease(1, SELF))])
+    expect(guardOwner(mac1, asSelf, testShell([stored(macLease(1, SELF))])).leases).toEqual([stored(macLease(1, SELF))])
   })
 
   test('allows the caller when the holder exited', () => {

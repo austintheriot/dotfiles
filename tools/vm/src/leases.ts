@@ -596,15 +596,18 @@ function checkOrRefuse(id: VmId, env: Env, shell: LeaseShell) {
   try {
     const caller = shell.readCaller(env)
     const leases = shell.store.read()
-    return {leases: leases.filter(stored => sameVmId(stored.id, id)), check: checkVmOwner(id, leases, caller.owner, caller.table)}
+    return {caller, leases: leases.filter(stored => sameVmId(stored.id, id)), check: checkVmOwner(id, leases, caller.owner, caller.table)}
   } catch (error) {
     throw new VmError(`could not check who owns ${vmName(id)}, so it was left alone: ${errorText(error)}`, EXIT.unavailable, {cause: error})
   }
 }
 
-// Returns the leases of the VM id it checked, so a caller that holds the lock can release exactly those.
-export function guardOwner(id: VmId, env: Env, shell: LeaseShell = FILE_SHELL): StoredLease[] {
-  const {leases, check} = checkOrRefuse(id, env, shell)
+export type OwnerCheck = {leases: StoredLease[]; caller: Caller}
+
+// Returns the leases of the VM id it checked, so a caller that holds the lock can release exactly those,
+// and the caller it checked them against, so a later step does not read the process table again.
+export function guardOwner(id: VmId, env: Env, shell: LeaseShell = FILE_SHELL): OwnerCheck {
+  const {caller, leases, check} = checkOrRefuse(id, env, shell)
   if (!check.ok) throw new VmError(`refusing ${vmName(id)}: ${check.reason}`, EXIT.inUse)
-  return leases
+  return {leases, caller}
 }

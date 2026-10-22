@@ -17,4 +17,4 @@ export const ELECTRON_PORT = 9224
 export const EXIT = {usage: 64, dataErr: 65, noInput: 66, unavailable: 69, software: 70, inUse: 73, ioErr: 74, tempFail: 75, config: 78} as const
 
 export const fontsDir = (vm: string, root: string = PULL_DIR) => join(root, vm, 'fonts')
-export const videoDir = (vm: string, root: string = PULL_DIR) => join(root, `${vm}-video`)
+export const videoDir = (vm: string, dropRoot: string) => join(dropRoot, `${vm}-video`)

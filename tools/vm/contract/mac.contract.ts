@@ -186,7 +186,7 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
       const beforeStop = Date.now()
       const stopped = await runVm(vmArgs('record stop', target, []))
       expect(stopped.code).toBe(0)
-      expect(new TextDecoder().decode(stopped.stdout)).toBe(`${join(videoDir(RESERVED_VM), `step-${step}`)}\n`)
+      expect(new TextDecoder().decode(stopped.stdout)).toBe(`${join(videoDir(RESERVED_VM, DROP_ROOT), `step-${step}`)}\n`)
       const rendered = await runVm(vmArgs('render', target, [step]))
       expect(rendered.code).toBe(0)
       expect(new TextDecoder().decode(rendered.stdout)).toBe(`${output}\n`)
@@ -201,7 +201,7 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
       expect(duration).toBeLessThanOrEqual(longestWall + 1)
     } finally {
       rmSync(output, {force: true})
-      rmSync(videoDir(RESERVED_VM), {recursive: true, force: true})
+      rmSync(videoDir(RESERVED_VM, DROP_ROOT), {recursive: true, force: true})
     }
   })
 })

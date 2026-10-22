@@ -1,7 +1,7 @@
 import {existsSync, readdirSync} from 'node:fs'
 import {basename, join, resolve} from 'node:path'
 import type {Command} from './args'
-import {dropRootFor, EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
+import {dropRootFor, EXIT, fontsDir, PULL_DIR, VIDEO_DIR} from './config'
 import {hardFloorDecision, parseCapacity, type WinCapacity} from './admission'
 import {baseName, LEGACY_BASE, legacyVmName, PLATFORM_NAMES, recordOutput, unavailableReason, vmName, type PlatformName, type StepName, type VmId} from './naming'
 import {baseMigration} from './base-migration'
@@ -41,7 +41,7 @@ import {keptStepDecision} from './recording-core'
 import type {GuestSetup, HypervisorVm} from './vm-types'
 import {pullTarget, type CanonicalDir} from './host-paths'
 import {fontCopies} from './fonts'
-import {createFontsDir, createInbox, createRenderDir, dropDir, existingVideoDir, installFontFiles, keptStepDir, placeRenderedOutput, pruneDrop, removeRenderDir, freshSourcesDir, keepSources, pinnedVideoDir, readSource, requireFileName, withInboxFile, writeNoFollow} from './host-files'
+import {createFontsDir, createInbox, createRenderDir, dropDir, existingVideoDir, installFontFiles, keptStepDir, pinnedPullRoot, placeRenderedOutput, pruneDrop, removeRenderDir, freshSourcesDir, keepSources, readSource, requireFileName, videoDirName, withInboxFile, writeNoFollow} from './host-files'
 
 type Env = Record<string, string | undefined>
 
@@ -301,7 +301,8 @@ function renderStep(platform: IPlatform, target: RenderTarget, runner: Runner): 
   const output = recordOutput(id, step, pullDir)
   const fonts = fontsDir(vm, pullDir)
   if (!existsSync(fonts)) warn(`the fonts of ${vm} are gone (${fonts}), so the render uses system fonts`)
-  const work = createRenderDir(video)
+  const pullRoot = pinnedPullRoot(pullDir)
+  const work = createRenderDir(pullRoot, vm)
   try {
     const rendered = join(work, basename(output))
     const result = runner([process.execPath, join(VIDEO_DIR, 'render.ts'), recording, join(dir, 'timeline.jsonl'), fonts, rendered, ...movies], {stdout: 'pipe', stderr: 'inherit'})
@@ -311,19 +312,20 @@ function renderStep(platform: IPlatform, target: RenderTarget, runner: Runner): 
     }
     placeRenderedOutput(rendered, output, pullDir)
   } finally {
-    removeRenderDir(video, work)
+    removeRenderDir(pullRoot, work)
   }
   console.log(output)
   return 0
 }
 
-function recordStart(platform: IPlatform, vm: string, step: StepName, caption: string, pullDir: string): number {
-  pinnedVideoDir(vm, pullDir)
+function recordStart(platform: IPlatform, vm: string, step: StepName, caption: string, home: string, now: Date): number {
+  pruneDrop(home, now)
+  dropDir(home, videoDirName(vm))
   return platform.recorder.start(vm, step, caption)
 }
 
-function recordStop(platform: IPlatform, id: VmId, vm: string, pullDir: string): number {
-  const video = pinnedVideoDir(vm, pullDir)
+function recordStop(platform: IPlatform, id: VmId, vm: string, home: string): number {
+  const video = dropDir(home, videoDirName(vm))
   const sources = freshSourcesDir(video)
   const stopped = platform.recorder.stop(vm, (name, fill) => void writeNoFollow(sources, requireFileName(name), fill))
   const decision = keptStepDecision(readSource(sources, requireFileName('recording.json')))
@@ -331,8 +333,7 @@ function recordStop(platform: IPlatform, id: VmId, vm: string, pullDir: string):
   const kept = keepSources(video, decision.step)
   if (stopped.logCount > 0) console.error(`capture stop logs (cause still unknown): ${kept}/stop-*.log`)
   platform.recorder.discard(vm, stopped.guestFiles)
-  // stdout keeps the path under the pull directory the caller knows (/tmp, not /private/tmp), as vm pull does.
-  console.log(join(videoDir(vm, pullDir), basename(kept)))
+  console.log(kept)
   console.error(`next: vm render ${id.pr} ${id.platform} ${decision.step}`)
   return 0
 }
@@ -542,12 +543,12 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       return 0
     case 'record-start':
       requireHardFloor(freeBytes, 'vm record start')
-      return recordStart(platform, vmOf(platform, command.id), command.step, command.caption, pullDir)
+      return recordStart(platform, vmOf(platform, command.id), command.step, command.caption, home, now())
     case 'record-stop':
-      return recordStop(platform, command.id, vmOf(platform, command.id), pullDir)
+      return recordStop(platform, command.id, vmOf(platform, command.id), home)
     case 'render': {
       const vm = vmOf(platform, command.id)
-      return renderStep(platform, {id: command.id, video: existingVideoDir(vm, pullDir), step: command.step, vm, pullDir}, runner)
+      return renderStep(platform, {id: command.id, video: existingVideoDir(vm, dropRootFor(home)), step: command.step, vm, pullDir}, runner)
     }
     case 'record-mark':
       return platform.recorder.mark(vmOf(platform, command.id), command.mark, command.text)

@@ -213,7 +213,7 @@ function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, o
     .action((pr, platform, step, caption) => emit({kind: 'record-start', id: vmId(pr, platform), step, caption}))
   record
     .command('stop')
-    .description('stop the recording and copy its sources into /tmp/pr-review-qa/pr-qa-<pr>-<platform>-video/step-<step>/')
+    .description(`stop the recording and copy its sources into ${host.dropRoot}/pr-qa-<pr>-<platform>-video/step-<step>/`)
     .addHelpText('after', '\nIt renders nothing. stdout is the step directory and nothing else. stderr ends with the next command: next: vm render <pr> <platform> <step>. Run that command inside the agent sandbox.')
     .addArgument(prArgument())
     .addArgument(platformArgument())
@@ -251,7 +251,7 @@ function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, o
 
   program
     .command('render')
-    .description('edit a stopped step from its kept sources into /tmp/pr-review-qa/pr-qa-<pr>-<platform>-step-<step>.mp4')
+    .description(`edit a stopped step from its kept sources in ${host.dropRoot}/ into /tmp/pr-review-qa/pr-qa-<pr>-<platform>-step-<step>.mp4`)
     .addArgument(prArgument())
     .addArgument(platformArgument())
     .argument('<step>', 'the step name: 1 to 32 letters, digits, or dashes', parseStep)

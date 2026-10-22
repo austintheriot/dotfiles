@@ -347,22 +347,12 @@ const VIDEO_SOURCES = 'incoming'
 
 export const videoDirName = (vm: string): string => `${vm}-video`
 
-// The agent can write under the pull directory, so the video directory is pinned like a pull target: a real directory, never a symlink.
-export function pinnedVideoDir(vm: string, root: string = PULL_DIR): CanonicalDir {
-  mkdirSync(root, {recursive: true})
-  requireRealDirectory(root)
-  makeDirectory(join(root, videoDirName(vm)), 0o755)
-  return pinVideoDir(vm, root, EXIT.usage)
-}
-
-// vm render only reads, so a missing video directory is missing input, and vm creates nothing.
-export const existingVideoDir = (vm: string, root: string = PULL_DIR): CanonicalDir => pinVideoDir(vm, root, EXIT.noInput)
-
-function pinVideoDir(vm: string, root: string, missingCode: number): CanonicalDir {
+// vm render only reads the video directory in the drop root, so a missing one is missing input, and vm creates nothing.
+export function existingVideoDir(vm: string, dropRoot: string): CanonicalDir {
   const name = requireFileName(videoDirName(vm))
-  requireRealDirectory(root, missingCode)
-  requireRealDirectory(join(root, name), missingCode)
-  const canonicalRoot = realpathSync(root)
+  requireRealDirectory(dropRoot, EXIT.noInput)
+  requireRealDirectory(join(dropRoot, name), EXIT.noInput)
+  const canonicalRoot = realpathSync(dropRoot)
   const decision = pullTargetDecision({canonicalDir: join(canonicalRoot, name), isDirectory: true, allowedRoots: [canonicalRoot]})
   if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
   return decision.dir
@@ -539,14 +529,15 @@ export function keptStepDir(video: CanonicalDir, step: StepName): CanonicalDir {
   return decision.dir
 }
 
-export function createRenderDir(video: CanonicalDir): CanonicalDir {
-  const name = inDirectory(video, () => mkdtempSync('render-'))
-  const decision = pullTargetDecision({canonicalDir: join(video, name), isDirectory: true, allowedRoots: [video]})
+// vm render runs inside the sandbox, which cannot write the drop root, so its work directory sits in the pull directory.
+export function createRenderDir(pullRoot: CanonicalDir, vm: string): CanonicalDir {
+  const name = inDirectory(pullRoot, () => mkdtempSync(`${requireFileName(vm)}-render-`))
+  const decision = pullTargetDecision({canonicalDir: join(pullRoot, name), isDirectory: true, allowedRoots: [pullRoot]})
   if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
   return decision.dir
 }
 
-export const removeRenderDir = (video: CanonicalDir, work: CanonicalDir): void => removeTree(video, requireFileName(basename(work)))
+export const removeRenderDir = (pullRoot: CanonicalDir, work: CanonicalDir): void => removeTree(pullRoot, requireFileName(basename(work)))
 
 export const placeRenderedOutput = (rendered: string, output: string, root: string = PULL_DIR): string =>
   replaceNoFollow(pinnedPullRoot(root), requireFileName(basename(output)), copyFrom(rendered))

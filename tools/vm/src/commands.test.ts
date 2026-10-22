@@ -1734,7 +1734,7 @@ describe('execute on a VM that the installed vm started under the bare name', ()
     const guest = {browser: async (vm: string) => (log.push(vm), 0)}
     const platform = platformSeeing(BARE_ONLY, guest, recorder)
     try {
-      await execute({kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'c'}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir})
+      await execute({kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'c'}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home})
       await execute({kind: 'record-mark', id: MAC_7, mark: 'note', text: 't'}, {}, noProfile, platform, {...HOST, guard: () => {}})
       await execute({kind: 'browser', id: MAC_7}, {}, noProfile, platform, {...HOST, guard: () => {}})
       expect(log.names).toEqual(['pr-qa-7', 'pr-qa-7', 'pr-qa-7'])
@@ -1797,11 +1797,11 @@ describe('record and session commands on a bare-name VM', () => {
     try {
       const stopped: string[] = []
       const platform = world.platformFor({stop: vm => (stopped.push(vm), {guestFiles: [], logCount: 0})})
-      const error = await rejectionOf(() => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: files.pullDir}))
+      const error = await rejectionOf(() => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: files.pullDir, home: files.home}))
       expect(stopped).toEqual(['pr-qa-7'])
       expect(world.lists()).toBe(1)
       expect(error.exitCode).toBe(EXIT.dataErr)
-      expect(existsSync(join(files.pullDir, 'pr-qa-7-video'))).toBe(true)
+      expect(existsSync(join(files.drop, 'pr-qa-7-video'))).toBe(true)
     } finally {
       files.cleanup()
     }
@@ -1811,8 +1811,9 @@ describe('record and session commands on a bare-name VM', () => {
     const world = bareThenStopped()
     const files = pullWorld()
     try {
-      const error = await rejectionOf(() => execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, world.platformFor({}), {...HOST, guard: () => {}, pullDir: files.pullDir}))
-      expect(error.message).toContain('pr-qa-7-video')
+      mkdirSync(files.drop, {recursive: true})
+      const error = await rejectionOf(() => execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, world.platformFor({}), {...HOST, guard: () => {}, pullDir: files.pullDir, home: files.home}))
+      expect(error.message).toContain(join(files.drop, 'pr-qa-7-video'))
       expect(world.lists()).toBe(1)
     } finally {
       files.cleanup()
@@ -1849,7 +1850,7 @@ describe('record and session commands on a bare-name VM', () => {
 
 describe('record stop keeps the step that the guest recording names, only when it is a step name', () => {
   const recordingOf = (step: unknown) => JSON.stringify({step, caption: 'open', startedAt: 0})
-  type StopWorld = {pullDir: string; base: string; video: string; victim: string; discarded: string[][]; platform: (guestStep: unknown) => IPlatform; cleanup: () => void}
+  type StopWorld = {pullDir: string; base: string; home: string; drop: string; video: string; victim: string; discarded: string[][]; platform: (guestStep: unknown) => IPlatform; cleanup: () => void}
 
   function stopWorld(): StopWorld {
     const files = pullWorld()
@@ -1869,11 +1870,12 @@ describe('record stop keeps the step that the guest recording names, only when i
         discard: (_vm, guestFiles) => void discarded.push([...guestFiles])
       }
     })
-    return {pullDir: files.pullDir, base: files.base, video: join(files.pullDir, 'pr-qa-7-mac-video'), victim, discarded, platform, cleanup: files.cleanup}
+    return {...files, video: join(files.drop, 'pr-qa-7-mac-video'), victim, discarded, platform}
   }
 
-  const start = (world: StopWorld, platform: IPlatform) => execute({kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'open'}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir})
-  const stop = (world: StopWorld, platform: IPlatform) => rejectionOf(() => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir}))
+  const optionsOf = (world: StopWorld, now?: Date) => ({...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, ...(now === undefined ? {} : {now: () => now})})
+  const start = (world: StopWorld, platform: IPlatform, now?: Date) => execute({kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'open'}, {}, noProfile, platform, optionsOf(world, now))
+  const stop = (world: StopWorld, platform: IPlatform) => rejectionOf(() => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, optionsOf(world)))
 
   const GUEST_STEPS: [string, (world: StopWorld) => unknown][] = [
     ['a ../ step', () => '../../victim'],
@@ -1909,7 +1911,7 @@ describe('record stop keeps the step that the guest recording names, only when i
     try {
       const platform = world.platform('2')
       await start(world, platform)
-      await quietly(() => captured('log', () => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir})))
+      await quietly(() => captured('log', () => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, optionsOf(world))))
       expect(readdirSync(world.video)).toEqual(['step-2'])
       expect(world.discarded).toEqual([['/Users/admin/Movies/step.mov']])
     } finally {
@@ -1917,27 +1919,47 @@ describe('record stop keeps the step that the guest recording names, only when i
     }
   })
 
-  test('record start and record stop write nothing outside the pull directory', async () => {
+  test('record start and record stop write only under <drop root>/<vm>-video, and record stop prints the kept drop path', async () => {
     const world = stopWorld()
     try {
       const platform = world.platform('1')
       await start(world, platform)
-      await quietly(() => captured('log', () => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir})))
+      const printed = await quietly(() => captured('log', () => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, optionsOf(world))))
       expect(readdirSync(world.base).sort()).toEqual(['home', 'pr-review-qa', 'victim'])
+      expect(readdirSync(world.pullDir)).toEqual([])
+      expect(readdirSync(world.drop)).toEqual(['pr-qa-7-mac-video'])
       expect(readdirSync(world.video)).toEqual(['step-1'])
+      expect(printed).toEqual([join(world.video, 'step-1')])
     } finally {
       world.cleanup()
     }
   })
 
-  test('record start refuses a symlinked video directory before the guest starts', async () => {
+  test('record start first removes drop root entries older than 7 days by the given clock', async () => {
     const world = stopWorld()
     try {
+      const now = new Date(Date.now() + 30 * DAY_MS)
+      for (const [name, days] of [['pr-qa-1-mac', 8], ['pr-qa-2-mac', 6]] as const) {
+        mkdirSync(join(world.drop, name), {recursive: true})
+        const time = new Date(now.getTime() - days * DAY_MS)
+        utimesSync(join(world.drop, name), time, time)
+      }
+      await start(world, world.platform('1'), now)
+      expect(readdirSync(world.drop).sort()).toEqual(['pr-qa-2-mac', 'pr-qa-7-mac-video'])
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('record start refuses with 74 a symlinked video directory before the guest starts', async () => {
+    const world = stopWorld()
+    try {
+      mkdirSync(world.drop, {recursive: true})
       symlinkSync(world.victim, world.video)
       const starts: string[] = []
       const platform: IPlatform = {...world.platform('1'), recorder: {...world.platform('1').recorder, start: vm => (starts.push(vm), 0)}}
       const error = await rejectionOf(() => start(world, platform))
-      expect(error.exitCode).toBe(EXIT.usage)
+      expect(error.exitCode).toBe(EXIT.ioErr)
       expect(starts).toEqual([])
       expect(readdirSync(world.victim)).toEqual(['keep.txt'])
     } finally {
@@ -1981,11 +2003,12 @@ describe('the hard floor', () => {
           guest: {...untouchedPlatform.guest, exec: async vm => (acted.push(vm), {code: 0, stdoutClosed: false}), push: vm => (acted.push(vm), '/guest/shot.png')},
           recorder: {...untouchedPlatform.recorder, start: vm => (acted.push(vm), 0)}
         }
-        const error = await rejectionOf(() => execute(command, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir, freeBytes: () => 2 ** 30}))
+        const error = await rejectionOf(() => execute(command, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, freeBytes: () => 2 ** 30}))
         expect(error.exitCode).toBe(EXIT.ioErr)
         expect(error.message).toContain('the host has 1.0 GB free')
         expect(acted).toEqual([])
         expect(readdirSync(world.pullDir)).toEqual([])
+        expect(existsSync(world.drop)).toBe(false)
       } finally {
         world.cleanup()
       }
@@ -2004,8 +2027,8 @@ describe('vm render and record stop render with a runner', () => {
   const RENDERED: RunResult = {code: 0, stdout: '', stderr: ''}
   const rendering: IPlatform = {...noVmsPlatform, recorder: {...untouchedPlatform.recorder, segmentIndex: createMacRecorder().segmentIndex}}
 
-  function keptStep(pullDir: string): string {
-    const step = join(pullDir, 'pr-qa-7-mac-video', 'step-1')
+  function keptStep(drop: string): string {
+    const step = join(drop, 'pr-qa-7-mac-video', 'step-1')
     mkdirSync(step, {recursive: true})
     writeFileSync(join(step, 'recording.json'), JSON.stringify({step: '1'}))
     return step
@@ -2014,10 +2037,10 @@ describe('vm render and record stop render with a runner', () => {
   test('render warns on its own WARNING: line when the fonts of the VM are gone, then renders with system fonts', async () => {
     const world = pullWorld()
     try {
-      keptStep(world.pullDir)
+      keptStep(world.drop)
       const renders: string[][] = []
       const errors = await captured('error', () =>
-        execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, runner: command => (renders.push(command), writesOutput('mp4')(command))})
+        execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, runner: command => (renders.push(command), writesOutput('mp4')(command))})
       )
       expect(errors).toContain(`WARNING: the fonts of pr-qa-7-mac are gone (${fontsDir('pr-qa-7-mac', world.pullDir)}), so the render uses system fonts`)
       expect(renders).toHaveLength(1)
@@ -2044,11 +2067,11 @@ describe('vm render and record stop render with a runner', () => {
         }
       }
       const renders: string[][] = []
-      const options = {...HOST, guard: () => {}, pullDir: world.pullDir, runner: (command: string[]) => (renders.push(command), writesOutput('mp4')(command))}
+      const options = {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, runner: (command: string[]) => (renders.push(command), writesOutput('mp4')(command))}
       await execute({kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'open'}, {}, noProfile, platform, options)
       const errors: string[] = []
       const printed = await captured('log', async () => errors.push(...(await captured('error', () => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, options)))))
-      const video = join(world.pullDir, 'pr-qa-7-mac-video')
+      const video = join(world.drop, 'pr-qa-7-mac-video')
       expect(readdirSync(video)).toEqual(['step-1'])
       expect(readdirSync(join(video, 'step-1')).sort()).toEqual(['recording.json', 'segment-1.mov'])
       expect(discarded).toEqual([['/guest/step-1.mov']])
@@ -2069,13 +2092,13 @@ describe('vm render and record stop render with a runner', () => {
   test('render replaces a symlink at the MP4 name and leaves the file it pointed to unchanged', async () => {
     const world = pullWorld()
     try {
-      keptStep(world.pullDir)
+      keptStep(world.drop)
       const victim = join(world.base, 'victim.txt')
       writeFileSync(victim, 'keep')
       const output = join(world.pullDir, 'pr-qa-7-mac-step-1.mp4')
       symlinkSync(victim, output)
       const printed = await captured('log', () =>
-        quietly(() => execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, runner: writesOutput('mp4')}))
+        quietly(() => execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, runner: writesOutput('mp4')}))
       )
       expect(readFileSync(victim, 'utf8')).toBe('keep')
       expect(lstatSync(output).isFile()).toBe(true)
@@ -2086,23 +2109,26 @@ describe('vm render and record stop render with a runner', () => {
     }
   })
 
-  test('render works in a directory inside the video directory, deletes it after the render, and writes nothing outside the pull directory', async () => {
+  test('render works in a directory under the pull directory, deletes it after the render, and writes nothing in the video directory', async () => {
     const world = pullWorld()
     try {
-      keptStep(world.pullDir)
+      keptStep(world.drop)
       const outputs: string[] = []
       await quietly(() =>
         execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {
           ...HOST,
           guard: () => {},
           pullDir: world.pullDir,
+          home: world.home,
           runner: command => (outputs.push(command[5] ?? ''), writesOutput('mp4')(command))
         })
       )
-      const video = join(world.pullDir, 'pr-qa-7-mac-video')
+      const video = join(world.drop, 'pr-qa-7-mac-video')
       expect(outputs).toHaveLength(1)
-      expect(outputs.every(path => path.startsWith(`${video}/render-`))).toBe(true)
+      expect(outputs.every(path => path.startsWith(`${world.pullDir}/pr-qa-7-mac-render-`))).toBe(true)
       expect(readdirSync(video)).toEqual(['step-1'])
+      expect(readdirSync(join(video, 'step-1'))).toEqual(['recording.json'])
+      expect(readdirSync(world.pullDir)).toEqual(['pr-qa-7-mac-step-1.mp4'])
       expect(readdirSync(world.base).sort()).toEqual(['home', 'pr-review-qa'])
     } finally {
       world.cleanup()
@@ -2112,9 +2138,10 @@ describe('vm render and record stop render with a runner', () => {
   test('a failed render deletes its work directory', async () => {
     const world = pullWorld()
     try {
-      keptStep(world.pullDir)
-      await quietly(() => rejectionOf(() => execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, runner: () => ({code: 1, stdout: '', stderr: ''})})))
-      expect(readdirSync(join(world.pullDir, 'pr-qa-7-mac-video'))).toEqual(['step-1'])
+      keptStep(world.drop)
+      await quietly(() => rejectionOf(() => execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, runner: () => ({code: 1, stdout: '', stderr: ''})})))
+      expect(readdirSync(join(world.drop, 'pr-qa-7-mac-video'))).toEqual(['step-1'])
+      expect(readdirSync(world.pullDir)).toEqual([])
     } finally {
       world.cleanup()
     }
@@ -2123,11 +2150,11 @@ describe('vm render and record stop render with a runner', () => {
   test('a failed render exits 70, prints no MP4 path, and leaves the kept sources', async () => {
     const world = pullWorld()
     try {
-      const step = keptStep(world.pullDir)
+      const step = keptStep(world.drop)
       const failing = (): RunResult => ({code: 1, stdout: '', stderr: ''})
       const stdout = spyOn(console, 'log').mockImplementation(() => {})
       try {
-        const error = await quietly(() => rejectionOf(() => execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, runner: failing})))
+        const error = await quietly(() => rejectionOf(() => execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, runner: failing})))
         expect(error.exitCode).toBe(EXIT.software)
         expect(error.message).toContain('vm render 7 mac 1')
         expect(stdout).not.toHaveBeenCalled()
@@ -2147,10 +2174,11 @@ describe('vm render and record stop render with a runner', () => {
       const outside = join(world.base, 'outside-video')
       mkdirSync(join(outside, 'step-1'), {recursive: true})
       writeFileSync(join(outside, 'step-1', 'recording.json'), JSON.stringify({step: '1'}))
-      symlinkSync(outside, join(world.pullDir, 'pr-qa-7-mac-video'))
+      mkdirSync(world.drop, {recursive: true})
+      symlinkSync(outside, join(world.drop, 'pr-qa-7-mac-video'))
       const renders: string[][] = []
       const error = await rejectionOf(() =>
-        execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, runner: command => (renders.push(command), RENDERED)})
+        execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, runner: command => (renders.push(command), RENDERED)})
       )
       expect(error.exitCode).toBe(EXIT.usage)
       expect(renders).toEqual([])
@@ -2162,10 +2190,10 @@ describe('vm render and record stop render with a runner', () => {
   test('render prints no font warning while the fonts exist', async () => {
     const world = pullWorld()
     try {
-      keptStep(world.pullDir)
+      keptStep(world.drop)
       mkdirSync(fontsDir('pr-qa-7-mac', world.pullDir), {recursive: true})
       const errors = await captured('error', () =>
-        execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, runner: writesOutput('mp4')})
+        execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, runner: writesOutput('mp4')})
       )
       expect(errors.filter(line => line.includes('fonts'))).toEqual([])
     } finally {

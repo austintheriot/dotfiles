@@ -2,8 +2,8 @@ import {describe, expect, test} from 'bun:test'
 import {chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {EXIT, fontsDir} from './config'
-import {createFontsDir, createInbox, installFontFiles, writeImageSummary, freshSourcesDir, keepSources, pinnedVideoDir, readSource, removeFonts, removeInbox, removeVmDirectory, requireFileName, writeNoFollow} from './host-files'
+import {dropRootFor, EXIT, fontsDir} from './config'
+import {createFontsDir, createInbox, installFontFiles, writeImageSummary, freshSourcesDir, keepSources, dropDir, readSource, removeFonts, removeInbox, removeVmDirectory, requireFileName, writeNoFollow} from './host-files'
 import {requireStepName} from './naming'
 import {inboxDir} from './host-paths'
 import {vmErrorFrom} from './test-support/vm-error'
@@ -11,14 +11,16 @@ import {withFifo} from './test-support/fifo'
 
 const VM = 'pr-qa-7-mac'
 
-type Tree = {pullRoot: string; outside: string; base: string}
+type Tree = {pullRoot: string; outside: string; base: string; home: string}
 
 function withTree(body: (tree: Tree) => void): void {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'vm-host-files-')))
   const outside = join(base, 'outside')
+  const home = join(base, 'home')
   mkdirSync(outside)
+  mkdirSync(join(home, 'Library', 'Caches'), {recursive: true})
   try {
-    body({pullRoot: join(base, 'pull'), outside, base})
+    body({pullRoot: join(base, 'pull'), outside, base, home})
   } finally {
     rmSync(base, {recursive: true, force: true})
   }
@@ -289,21 +291,21 @@ describe('removeVmDirectory', () => {
 
 describe('the pinned video directory', () => {
   const STEP_1 = requireStepName('1')
-  const videoOf = (tree: Tree) => join(tree.pullRoot, `${VM}-video`)
+  const videoOf = (tree: Tree) => join(dropRootFor(tree.home), `${VM}-video`)
 
-  test('creates <vm>-video under the pull directory and returns its real path', () => {
+  test('creates <vm>-video under the drop root and returns its path', () => {
     withTree(tree => {
-      expect(String(pinnedVideoDir(VM, tree.pullRoot))).toBe(videoOf(tree))
+      expect(String(dropDir(tree.home, `${VM}-video`))).toBe(videoOf(tree))
       expect(lstatSync(videoOf(tree)).isDirectory()).toBe(true)
     })
   })
 
   test('refuses a video directory that is a symlink, and writes nothing where it points', () => {
     withTree(tree => {
-      mkdirSync(tree.pullRoot)
+      mkdirSync(dropRootFor(tree.home), {recursive: true})
       symlinkSync(tree.outside, videoOf(tree))
-      const error = vmErrorFrom(() => pinnedVideoDir(VM, tree.pullRoot))
-      expect(error.exitCode).toBe(EXIT.usage)
+      const error = vmErrorFrom(() => dropDir(tree.home, `${VM}-video`))
+      expect(error.exitCode).toBe(EXIT.ioErr)
       expect(error.message).toContain('symlink')
       expect(readdirSync(tree.outside)).toEqual([])
     })
@@ -311,7 +313,7 @@ describe('the pinned video directory', () => {
 
   test('keeps the sources as step-<step> and replaces an older copy of that step', () => {
     withTree(tree => {
-      const video = pinnedVideoDir(VM, tree.pullRoot)
+      const video = dropDir(tree.home, `${VM}-video`)
       mkdirSync(join(video, 'step-1'))
       writeFileSync(join(video, 'step-1', 'old.txt'), 'old')
       const work = freshSourcesDir(video)
@@ -325,7 +327,7 @@ describe('the pinned video directory', () => {
   test('replaces a symlink at step-<step> without following it', () => {
     withTree(tree => {
       writeFileSync(join(tree.outside, 'keep.txt'), 'keep')
-      const video = pinnedVideoDir(VM, tree.pullRoot)
+      const video = dropDir(tree.home, `${VM}-video`)
       symlinkSync(tree.outside, join(video, 'step-1'))
       freshSourcesDir(video)
       keepSources(video, STEP_1)
@@ -336,7 +338,7 @@ describe('the pinned video directory', () => {
 
   test('reads a source file, and refuses a source that is a hard link to a file outside', () => {
     withTree(tree => {
-      const sources = freshSourcesDir(pinnedVideoDir(VM, tree.pullRoot))
+      const sources = freshSourcesDir(dropDir(tree.home, `${VM}-video`))
       writeFileSync(join(sources, 'recording.json'), '{"step":"1"}')
       expect(readSource(sources, requireFileName('recording.json'))).toBe('{"step":"1"}')
       writeFileSync(join(tree.outside, 'secret'), 'secret')
@@ -349,7 +351,7 @@ describe('the pinned video directory', () => {
 
   test('refuses a source file that is a FIFO without blocking on it', () => {
     withTree(tree => {
-      const sources = freshSourcesDir(pinnedVideoDir(VM, tree.pullRoot))
+      const sources = freshSourcesDir(dropDir(tree.home, `${VM}-video`))
       withFifo(join(sources, 'recording.json'), () => {
         expect(vmErrorFrom(() => readSource(sources, requireFileName('recording.json'))).exitCode).toBe(EXIT.usage)
       })
@@ -359,7 +361,7 @@ describe('the pinned video directory', () => {
   test('starts each stop with an empty sources directory, and deletes a symlink there without following it', () => {
     withTree(tree => {
       writeFileSync(join(tree.outside, 'keep.txt'), 'keep')
-      const video = pinnedVideoDir(VM, tree.pullRoot)
+      const video = dropDir(tree.home, `${VM}-video`)
       symlinkSync(tree.outside, join(video, 'incoming'))
       const work = freshSourcesDir(video)
       expect(String(work)).toBe(join(video, 'incoming'))
@@ -457,7 +459,7 @@ describe('installFontFiles', () => {
 describe('the delete of a directory tree', () => {
   test('exits 74 and names the path when an entry cannot be deleted', () => {
     withTree(tree => {
-      const video = pinnedVideoDir(VM, tree.pullRoot)
+      const video = dropDir(tree.home, `${VM}-video`)
       const sources = freshSourcesDir(video)
       mkdirSync(join(sources, 'locked'))
       writeFileSync(join(sources, 'locked', 'frame.png'), 'frame')
@@ -476,7 +478,7 @@ describe('the delete of a directory tree', () => {
 describe('a failed write', () => {
   test('keeps the error of the write when its temp file cannot be deleted', () => {
     withTree(tree => {
-      const video = pinnedVideoDir(VM, tree.pullRoot)
+      const video = dropDir(tree.home, `${VM}-video`)
       try {
         expect(() =>
           writeNoFollow(video, requireFileName('shot.png'), () => {

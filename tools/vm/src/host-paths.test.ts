@@ -1,7 +1,7 @@
 import {describe, expect, test} from 'bun:test'
 import {join} from 'node:path'
 import {PULL_DIR} from './config'
-import {fileNameDecision, fileTargetDecision, inboxDir, inboxFileDecision, pullTargetDecision, realDirectoryDecision} from './host-paths'
+import {fileNameDecision, fileTargetDecision, inboxDir, inboxFileDecision, pullTargetDecision, realDirectoryDecision, replaceTargetDecision, singleLinkFileDecision} from './host-paths'
 
 const ROOTS = ['/tmp/pr-review-qa', '/Users/qa/projects']
 
@@ -71,6 +71,36 @@ describe('fileTargetDecision', () => {
   test('refuses a symlink and any other kind of file', () => {
     expect(fileTargetDecision({existing: 'symlink'}).ok).toBe(false)
     expect(fileTargetDecision({existing: 'other'}).ok).toBe(false)
+  })
+
+  test('refuses a hard link, because its other name can sit outside the directory', () => {
+    const decision = fileTargetDecision({existing: 'hardlink'})
+    expect(decision.ok ? 'allowed' : decision.reason).toContain('hard link')
+  })
+})
+
+describe('replaceTargetDecision', () => {
+  test('replaces every name that a rename replaces without writing its file', () => {
+    for (const existing of ['none', 'regular', 'hardlink', 'symlink'] as const) expect(replaceTargetDecision({existing})).toEqual({ok: true})
+  })
+
+  test('refuses a directory, a FIFO, or any other kind of file', () => {
+    expect(replaceTargetDecision({existing: 'other'}).ok).toBe(false)
+  })
+})
+
+describe('singleLinkFileDecision', () => {
+  test('allows a regular file with one link', () => {
+    expect(singleLinkFileDecision({kind: 'regular', links: 1})).toEqual({ok: true})
+  })
+
+  test('refuses a FIFO, a directory, or any other file that is not regular', () => {
+    expect(singleLinkFileDecision({kind: 'other', links: 1}).ok).toBe(false)
+  })
+
+  test('refuses a hard link', () => {
+    const decision = singleLinkFileDecision({kind: 'regular', links: 2})
+    expect(decision.ok ? 'allowed' : decision.reason).toContain('hard link')
   })
 })
 

@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto'
-import {mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync} from 'node:fs'
+import {closeSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync} from 'node:fs'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {admit, holdsGuest, planSlotRelease, runningClones, type Admit, type Slot, type WinCapacity} from './admission'
@@ -36,6 +36,7 @@ import type {Hypervisors, IHypervisor} from './platform/types'
 import {errorText, VmError} from './errors'
 import {output, warn} from './proc'
 import {inboxDir} from './host-paths'
+import {openSingleLinkFile} from './host-files'
 import {PROCESS_SIGNALS, type ISignalHost} from './signals'
 import {FILE_SLOTS, type ISlotStore} from './slots'
 import {describeRelease, NOTHING_ACQUIRED, teardownPlan, type Acquired} from './teardown'
@@ -60,10 +61,19 @@ function leaseFiles(dir: string): string[] {
 
 // The installed vm can delete a file between the listing and the read, so only a missing file counts as no lease.
 // Any other read error throws, because a lease that cannot be read must never count as no lease.
+// vm exec, pull, and record read the leases outside the agent sandbox, and the agent can write the lease directory.
 function readLeaseText(path: string): string | undefined {
   try {
-    return readFileSync(path, 'utf8')
+    const opened = openSingleLinkFile(path)
+    if (opened.kind === 'missing') return undefined
+    if (opened.kind === 'refused') throw new VmError(`could not read the lease ${path}: ${opened.reason}`, EXIT.unavailable)
+    try {
+      return readFileSync(opened.fd, 'utf8')
+    } finally {
+      closeSync(opened.fd)
+    }
   } catch (error) {
+    if (error instanceof VmError) throw error
     if (isMissing(error)) return undefined
     throw new VmError(`could not read the lease ${path}: ${errorText(error)}`, EXIT.unavailable, {cause: error})
   }

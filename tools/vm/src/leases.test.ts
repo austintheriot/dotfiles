@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import type {Slot, WinCapacity} from './admission'
@@ -29,6 +29,7 @@ import {createFakeTart, type TartFailures} from './test-support/fake-tart'
 import {createMemoryHypervisor} from './test-support/memory-hypervisor'
 import {createMemoryAdmission, createMemoryLeases, createMemoryLock, createMemorySlots} from './test-support/memory-leases'
 import {vmErrorFrom} from './test-support/vm-error'
+import {withFifo} from './test-support/fifo'
 import type {VmState} from './vm-types'
 
 const GB = 2 ** 30
@@ -870,6 +871,42 @@ describe('the lease files', () => {
       const error = vmErrorFrom(() => readLeases(dir))
       expect(error.exitCode).toBe(EXIT.unavailable)
       expect(error.message).toStartWith(`could not read the lease ${join(dir, 'pr-qa-1-mac.json')}: `)
+    })
+  })
+
+  const plantedLeaseError = (dir: string, plant: (lease: string, outside: string) => void) => {
+    mkdirSync(dir, {recursive: true})
+    const outside = join(dir, '..', 'outside.json')
+    writeFileSync(outside, JSON.stringify(macLease(1, SELF)))
+    const lease = join(dir, 'pr-qa-1-mac.json')
+    plant(lease, outside)
+    return {error: vmErrorFrom(() => readLeases(dir)), lease}
+  }
+
+  test('readLeases exits 69 on a symlink at a lease name and never reads where it points', () => {
+    withLeaseDir(dir => {
+      const {error, lease} = plantedLeaseError(dir, (lease, outside) => symlinkSync(outside, lease))
+      expect(error.exitCode).toBe(EXIT.unavailable)
+      expect(error.message).toBe(`could not read the lease ${lease}: it is a symlink, and vm never follows one`)
+    })
+  })
+
+  test('readLeases exits 69 on a hard link at a lease name', () => {
+    withLeaseDir(dir => {
+      const {error} = plantedLeaseError(dir, (lease, outside) => linkSync(outside, lease))
+      expect(error.exitCode).toBe(EXIT.unavailable)
+      expect(error.message).toContain('hard link')
+    })
+  })
+
+  test('readLeases exits 69 on a FIFO at a lease name without blocking on it', () => {
+    withLeaseDir(dir => {
+      mkdirSync(dir, {recursive: true})
+      withFifo(join(dir, 'pr-qa-1-mac.json'), () => {
+        const error = vmErrorFrom(() => readLeases(dir))
+        expect(error.exitCode).toBe(EXIT.unavailable)
+        expect(error.message).toContain('not a regular file')
+      })
     })
   })
 

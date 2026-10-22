@@ -240,6 +240,11 @@ A later change deletes the bare-name and v1 code. It goes only when `vm doctor` 
 
 `vm pull`, `vm push`, and `vm record` can run outside the agent sandbox, so `vm` enforces these rules itself. Every refusal exits 64, except a missing file, which exits 66, and a record step that differs, which exits 65.
 
+### Reads in a directory that the agent can write
+
+- `vm` opens each file that it reads or copies in such a directory once, with `O_NOFOLLOW` and `O_NONBLOCK`. It uses the file only when the open file is a regular file with one link. So a symlink, a hard link, or a FIFO at the name is refused, and a FIFO never makes `vm` wait.
+- This rule covers the lease files in `~/.cache/pr-review/vm-leases/`, the sources that `vm record stop` reads, and the font files that `vm up` copies. A lease that `vm` refuses exits 69, so the VM is left alone. A refused font prints the reason, and the videos use the system fonts.
+
 ### vm push
 
 - `vm push` reads only the inbox of the VM, `/tmp/pr-review-qa/<vm>/inbox/<name>`. Fill the inbox with a sandboxed `cp`, so the sandbox's read rules apply.
@@ -251,7 +256,7 @@ A later change deletes the bare-name and v1 code. It goes only when `vm doctor` 
 
 - Without `--to`, the file goes to `/tmp/pr-review-qa/<vm>-<name>`. `<name>` is the last segment of the VM path. It follows the same name rule as `vm push`.
 - With `--to <dir>`, `<dir>` must already exist. Its real path (after `realpath`) must be under `/tmp/pr-review-qa/` or under a root that the profile lists in [`hostRoots`](#project-profile). A root that does not exist is ignored. When the profile is invalid, `vm pull` warns and accepts only `/tmp/pr-review-qa/`.
-- `vm pull` refuses four targets. The first is a directory under any `.git` or `.claude` directory. The second is a file named `.git` or `.claude` (in any letter case). The third is an existing symlink or non-regular file at the target name. The fourth is a `/tmp/pr-review-qa` that is a symlink.
+- `vm pull` refuses five targets. The first is a directory under any `.git` or `.claude` directory. The second is a file named `.git` or `.claude` (in any letter case). The third is an existing symlink or non-regular file at the target name. The fourth is an existing hard link at the target name (a file with more than one link). The fifth is a `/tmp/pr-review-qa` that is a symlink.
 - `vm pull` changes into the target directory once and checks that directory with `realpath`. It writes the bytes through a temp file that it creates itself in that directory (mode 0600, never through a symlink), and it renames the file into place.
 
 ### vm record

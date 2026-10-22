@@ -1,12 +1,13 @@
 import {describe, expect, test} from 'bun:test'
-import {existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
+import {existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT, fontsDir} from './config'
-import {createFontsDir, createInbox, installFontFiles, writeImageSummary, freshSourcesDir, keepSources, pinnedVideoDir, forgetStartedStep, readStartedStep, removeFonts, removeInbox, removeVmDirectory, writeStartedStep} from './host-files'
+import {createFontsDir, createInbox, installFontFiles, writeImageSummary, freshSourcesDir, keepSources, pinnedVideoDir, forgetStartedStep, readSource, readStartedStep, removeFonts, removeInbox, removeVmDirectory, requireFileName, writeStartedStep} from './host-files'
 import {requireStepName} from './naming'
 import {inboxDir} from './host-paths'
 import {vmErrorFrom} from './test-support/vm-error'
+import {withFifo} from './test-support/fifo'
 
 const VM = 'pr-qa-7-mac'
 
@@ -353,6 +354,28 @@ describe('the pinned video directory', () => {
     })
   })
 
+  test('reads a source file, and refuses a source that is a hard link to a file outside', () => {
+    withTree(tree => {
+      const sources = freshSourcesDir(pinnedVideoDir(VM, tree.pullRoot))
+      writeFileSync(join(sources, 'recording.json'), '{"step":"1"}')
+      expect(readSource(sources, requireFileName('recording.json'))).toBe('{"step":"1"}')
+      writeFileSync(join(tree.outside, 'secret'), 'secret')
+      linkSync(join(tree.outside, 'secret'), join(sources, 'timeline.jsonl'))
+      const error = vmErrorFrom(() => readSource(sources, requireFileName('timeline.jsonl')))
+      expect(error.exitCode).toBe(EXIT.usage)
+      expect(error.message).toContain('hard link')
+    })
+  })
+
+  test('refuses a source file that is a FIFO without blocking on it', () => {
+    withTree(tree => {
+      const sources = freshSourcesDir(pinnedVideoDir(VM, tree.pullRoot))
+      withFifo(join(sources, 'recording.json'), () => {
+        expect(vmErrorFrom(() => readSource(sources, requireFileName('recording.json'))).exitCode).toBe(EXIT.usage)
+      })
+    })
+  })
+
   test('starts each stop with an empty sources directory, and deletes a symlink there without following it', () => {
     withTree(tree => {
       writeFileSync(join(tree.outside, 'keep.txt'), 'keep')
@@ -395,6 +418,46 @@ describe('installFontFiles', () => {
       createFontsDir(VM, tree.pullRoot)
       installFontFiles(VM, tree.pullRoot, [{from: join(tree.base, 'ui.woff2'), name: 'ui.woff2'}])
       expect(readFileSync(join(fontsDir(VM, tree.pullRoot), 'ui.woff2'), 'utf8')).toBe('font')
+    })
+  })
+
+  const copyRefusal = (tree: Tree, plant: (from: string) => void) => {
+    const from = join(tree.base, 'ui.woff2')
+    plant(from)
+    createFontsDir(VM, tree.pullRoot)
+    const error = vmErrorFrom(() => installFontFiles(VM, tree.pullRoot, [{from, name: 'ui.woff2'}]))
+    return {error, installed: readdirSync(fontsDir(VM, tree.pullRoot))}
+  }
+
+  test('refuses a font source that is a symlink, and copies nothing from where it points', () => {
+    withTree(tree => {
+      writeFileSync(join(tree.outside, 'id_ed25519'), 'secret')
+      const {error, installed} = copyRefusal(tree, from => symlinkSync(join(tree.outside, 'id_ed25519'), from))
+      expect(error.exitCode).toBe(EXIT.usage)
+      expect(error.message).toContain('symlink')
+      expect(installed).toEqual([])
+    })
+  })
+
+  test('refuses a font source that is a hard link to a file outside, and copies nothing', () => {
+    withTree(tree => {
+      writeFileSync(join(tree.outside, 'id_ed25519'), 'secret')
+      const {error, installed} = copyRefusal(tree, from => linkSync(join(tree.outside, 'id_ed25519'), from))
+      expect(error.exitCode).toBe(EXIT.usage)
+      expect(error.message).toContain('hard link')
+      expect(installed).toEqual([])
+    })
+  })
+
+  test('refuses a font source that is a FIFO without blocking on it', () => {
+    withTree(tree => {
+      const from = join(tree.base, 'ui.woff2')
+      createFontsDir(VM, tree.pullRoot)
+      withFifo(from, () => {
+        const error = vmErrorFrom(() => installFontFiles(VM, tree.pullRoot, [{from, name: 'ui.woff2'}]))
+        expect(error.exitCode).toBe(EXIT.usage)
+        expect(readdirSync(fontsDir(VM, tree.pullRoot))).toEqual([])
+      })
     })
   })
 

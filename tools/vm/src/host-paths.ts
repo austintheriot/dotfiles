@@ -1,7 +1,7 @@
 import {join} from 'node:path'
 import {PULL_DIR} from './config'
 
-export type FileKind = 'none' | 'regular' | 'symlink' | 'other'
+export type FileKind = 'none' | 'regular' | 'hardlink' | 'symlink' | 'other'
 export type DirectoryKind = 'none' | 'directory' | 'symlink' | 'other'
 declare const canonicalDirBrand: unique symbol
 declare const fileNameBrand: unique symbol
@@ -47,8 +47,8 @@ export function pullTargetDecision(input: {canonicalDir: string; isDirectory: bo
   return {ok: true, dir: canonicalDir as CanonicalDir}
 }
 
-// vm writes a file it owns, such as the image summary, through a rename. A rename replaces a symlink at the name and
-// never follows it, so a link there loses only its name.
+// vm writes a file it owns, such as the image summary, through a rename. A rename replaces a symlink or a hard link at
+// the name and never writes the file behind it, so a link there loses only its name.
 export function replaceTargetDecision(input: {existing: FileKind}): FileTarget {
   return input.existing === 'other' ? {ok: false, reason: 'it is not a regular file'} : {ok: true}
 }
@@ -58,6 +58,8 @@ export function fileTargetDecision(input: {existing: FileKind}): FileTarget {
     case 'none':
     case 'regular':
       return {ok: true}
+    case 'hardlink':
+      return {ok: false, reason: 'it is a hard link, and vm replaces only a file with one link'}
     case 'symlink':
       return {ok: false, reason: 'it is a symlink, and vm never follows one'}
     case 'other':
@@ -91,8 +93,14 @@ export function placedFileDecision(input: {sameFile: boolean; resolvedDir: strin
   return {ok: true}
 }
 
-export function inboxFileDecision(input: {kind: 'regular' | 'other'; links: number; sameFile: boolean; resolvedDir: string; expectedDir: string}): Decision {
+// A hard link can give a file that the sandbox hides a second name in a directory that the agent can write.
+export function singleLinkFileDecision(input: {kind: 'regular' | 'other'; links: number}): Decision {
   if (input.kind !== 'regular') return {ok: false, reason: 'it is not a regular file'}
   if (input.links !== 1) return {ok: false, reason: `it is a hard link (${input.links} links), and a copy made with cp has one`}
-  return placedFileDecision(input)
+  return {ok: true}
+}
+
+export function inboxFileDecision(input: {kind: 'regular' | 'other'; links: number; sameFile: boolean; resolvedDir: string; expectedDir: string}): Decision {
+  const single = singleLinkFileDecision(input)
+  return single.ok ? placedFileDecision(input) : single
 }

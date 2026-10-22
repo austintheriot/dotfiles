@@ -13,6 +13,7 @@ import {
   pullTargetDecision,
   realDirectoryDecision,
   replaceTargetDecision,
+  singleLinkFileDecision,
   type CanonicalDir,
   type Decision,
   type FileName,
@@ -35,8 +36,6 @@ const lstatOrUndefined = (path: string): Stats | undefined => {
     throw error
   }
 }
-
-const fileKind = (stats: Stats | undefined): FileKind => (stats === undefined ? 'none' : stats.isSymbolicLink() ? 'symlink' : stats.isFile() ? 'regular' : 'other')
 
 const directoryKind = (stats: Stats | undefined): DirectoryKind =>
   stats === undefined ? 'none' : stats.isSymbolicLink() ? 'symlink' : stats.isDirectory() ? 'directory' : 'other'
@@ -90,8 +89,27 @@ export function confinedPullDir(to: string | undefined, hostRoots: readonly stri
 
 type TargetRule = typeof fileTargetDecision
 
+const READ_NO_FOLLOW = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+
+// O_NONBLOCK keeps the open of a FIFO from waiting for a writer, and O_NOFOLLOW fails on a symlink at the name.
+function targetKind(name: string): FileKind {
+  let fd: number
+  try {
+    fd = openSync(name, READ_NO_FOLLOW)
+  } catch (error) {
+    if (isMissing(error)) return 'none'
+    return errorCode(error) === 'ELOOP' ? 'symlink' : 'other'
+  }
+  try {
+    const stats = fstatSync(fd)
+    return !stats.isFile() ? 'other' : stats.nlink === 1 ? 'regular' : 'hardlink'
+  } finally {
+    closeSync(fd)
+  }
+}
+
 function refuseUnsafeTarget(name: string, dir: CanonicalDir, rule: TargetRule = fileTargetDecision): void {
-  const decision = rule({existing: fileKind(lstatOrUndefined(name))})
+  const decision = rule({existing: targetKind(name)})
   if (!decision.ok) throw new VmError(`refusing to write ${join(dir, name)}: ${decision.reason}`, EXIT.usage)
 }
 
@@ -171,7 +189,33 @@ function placeFile(dir: CanonicalDir, name: FileName, fill: (fd: number) => Copy
 const INBOX = 'inbox'
 const FONTS = 'fonts'
 
-const READ_NO_FOLLOW = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+export type OpenedFile = {kind: 'opened'; fd: number} | {kind: 'missing'} | {kind: 'refused'; reason: string}
+
+// The agent can plant a symlink, a hard link, or a FIFO at a name that vm reads. The open follows no symlink and never
+// waits on a FIFO, and the caller gets a descriptor only for a regular file with one link.
+export function openSingleLinkFile(path: string): OpenedFile {
+  let fd: number
+  try {
+    fd = openSync(path, READ_NO_FOLLOW)
+  } catch (error) {
+    if (isMissing(error)) return {kind: 'missing'}
+    if (errorCode(error) === 'ELOOP') return {kind: 'refused', reason: 'it is a symlink, and vm never follows one'}
+    throw error
+  }
+  const stats = fstatSync(fd)
+  const decision = singleLinkFileDecision({kind: stats.isFile() ? 'regular' : 'other', links: stats.nlink})
+  if (decision.ok) return {kind: 'opened', fd}
+  closeSync(fd)
+  return {kind: 'refused', reason: decision.reason}
+}
+
+function readOpened<Result>(opened: {kind: 'opened'; fd: number}, read: (fd: number) => Result): Result {
+  try {
+    return read(opened.fd)
+  } finally {
+    closeSync(opened.fd)
+  }
+}
 
 function openInboxFile(path: string, inbox: string, name: string): number {
   try {
@@ -356,20 +400,10 @@ function removeTree(dir: CanonicalDir, entry: string): void {
 }
 
 function readNoFollow(name: string, path: string): string | undefined {
-  let fd: number
-  try {
-    fd = openSync(name, READ_NO_FOLLOW)
-  } catch (error) {
-    if (isMissing(error)) return undefined
-    if (errorCode(error) === 'ELOOP') throw new VmError(`refusing to read ${path}: it is a symlink, and vm never follows one`, EXIT.usage)
-    throw error
-  }
-  try {
-    if (!fstatSync(fd).isFile()) throw new VmError(`refusing to read ${path}: it is not a regular file`, EXIT.usage)
-    return readFileSync(fd, 'utf8')
-  } finally {
-    closeSync(fd)
-  }
+  const opened = openSingleLinkFile(name)
+  if (opened.kind === 'missing') return undefined
+  if (opened.kind === 'refused') throw new VmError(`refusing to read ${path}: ${opened.reason}`, EXIT.usage)
+  return readOpened(opened, fd => readFileSync(fd, 'utf8'))
 }
 
 // The started steps live in host-only state, never under the pull directory, so neither the agent nor vm pull can write them.
@@ -423,19 +457,18 @@ export function keepSources(video: CanonicalDir, step: StepName): string {
 
 const COPY_CHUNK_BYTES = 1 << 20
 
-// The source is a host file that vm chose, so following a link there is fine. Only the target sits where the agent can write.
 export function copyFrom(source: string): (fd: number) => CopyComplete {
   return fd => {
-    const input = openSync(source, 'r')
-    try {
+    const opened = openSingleLinkFile(source)
+    if (opened.kind === 'missing') throw new VmError(`no file ${source} to copy`, EXIT.noInput)
+    if (opened.kind === 'refused') throw new VmError(`refusing to copy ${source}: ${opened.reason}`, EXIT.usage)
+    return readOpened(opened, input => {
       const buffer = Buffer.alloc(COPY_CHUNK_BYTES)
       for (let count = readSync(input, buffer, 0, buffer.length, null); count > 0; count = readSync(input, buffer, 0, buffer.length, null)) {
         for (let offset = 0; offset < count; ) offset += writeSync(fd, buffer, offset, count - offset)
       }
-    } finally {
-      closeSync(input)
-    }
-    return COPY_COMPLETE
+      return COPY_COMPLETE
+    })
   }
 }
 

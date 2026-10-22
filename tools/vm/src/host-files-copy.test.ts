@@ -7,6 +7,7 @@ import {confinedPullDir, requireFileName, withInboxFile, writeNoFollow} from './
 import type {IGuest} from './platform/types'
 import {COPY_COMPLETE, type CopyComplete} from './vm-types'
 import {vmErrorFrom} from './test-support/vm-error'
+import {withFifo} from './test-support/fifo'
 
 type Tree = {base: string; pullRoot: string; home: string; outside: string; cleanup: () => void}
 
@@ -177,6 +178,35 @@ describe('writeNoFollow', () => {
     try {
       mkdirSync(join(tree.pullRoot, 'shot.png'))
       expect(vmErrorFrom(() => writeNoFollow(confinedPullDir(undefined, [], tree.pullRoot), requireFileName('shot.png'), writing('x'))).exitCode).toBe(EXIT.usage)
+    } finally {
+      tree.cleanup()
+    }
+  })
+
+  test('refuses a hard link at the target name and leaves the file outside unchanged', () => {
+    const tree = makeTree()
+    try {
+      const victim = join(tree.outside, 'victim')
+      writeFileSync(victim, 'keep')
+      linkSync(victim, join(tree.pullRoot, 'shot.png'))
+      const error = vmErrorFrom(() => writeNoFollow(confinedPullDir(undefined, [], tree.pullRoot), requireFileName('shot.png'), writing('guest bytes')))
+      expect(error.exitCode).toBe(EXIT.usage)
+      expect(error.message).toContain('hard link')
+      expect(readFileSync(victim, 'utf8')).toBe('keep')
+      expect(tempFilesIn(tree.pullRoot)).toEqual([])
+    } finally {
+      tree.cleanup()
+    }
+  })
+
+  test('refuses a FIFO at the target name without blocking on it', () => {
+    const tree = makeTree()
+    try {
+      withFifo(join(tree.pullRoot, 'shot.png'), () => {
+        const error = vmErrorFrom(() => writeNoFollow(confinedPullDir(undefined, [], tree.pullRoot), requireFileName('shot.png'), writing('guest bytes')))
+        expect(error.exitCode).toBe(EXIT.usage)
+        expect(lstatSync(join(tree.pullRoot, 'shot.png')).isFIFO()).toBe(true)
+      })
     } finally {
       tree.cleanup()
     }

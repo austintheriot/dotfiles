@@ -117,7 +117,7 @@ If no row fails, the exit code is 0. If a row fails, the exit code is the code o
 |---|---|
 | `vm doctor <platform>` names a platform that the profile does not enable, or the profile is invalid | 78 |
 | An enabled platform is not available in this build (`win`) | 69 |
-| A host tool is missing or too old: Apple silicon, `bun`, `tart`, `softnet`, `ffmpeg`, Google Chrome, or `vm` on `PATH` | 69 |
+| A host tool is missing or too old: Apple silicon, `bun`, `tart`, `softnet`, `ffmpeg`, Google Chrome, or `vm` on `PATH`. The `ffmpeg 7.0 or later` row reads `ffmpeg -version` and `ffprobe -version`. It fails for a version before 7.0, because the video editor passes the filter graph with `-/filter_complex`, which ffmpeg 7.0 added. It also fails when it cannot read the version, and it then prints the first line of the output. The fix is `brew upgrade ffmpeg` | 69 |
 | The base image, an image step, the loopback driver in the base, or the Google session is missing or lapsed | 66 |
 | Free disk is 10 GB or less | 74 |
 | The free disk space could not be read | 69 |

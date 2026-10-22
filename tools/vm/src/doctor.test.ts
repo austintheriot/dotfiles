@@ -20,6 +20,8 @@ const macFacts: MacHostFacts = {
   softnet: {owner: 'root', setuid: true},
   ffmpeg: true,
   ffprobe: true,
+  ffmpegVersionOutput: 'ffmpeg version 9.0.2 Copyright',
+  ffprobeVersionOutput: 'ffprobe version 9.0.2 Copyright',
   chrome: true,
   baseImage: true,
   onPath: true,

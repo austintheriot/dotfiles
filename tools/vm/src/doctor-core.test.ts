@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {bunTooOld, diagnose as diagnoseAt, parseLocalSnapshots, type DoctorFacts, type MacHostFacts} from './doctor-core'
+import {bunTooOld, diagnose as diagnoseAt, ffmpegVersionDecision, parseLocalSnapshots, type DoctorFacts, type MacHostFacts} from './doctor-core'
 import {DISK} from './admission'
 import {EXIT} from './config'
 import type {ProfileStatus} from './profile-core'
@@ -17,6 +17,8 @@ const macHealthy: MacHostFacts = {
   softnet: {owner: 'root', setuid: true},
   ffmpeg: true,
   ffprobe: true,
+  ffmpegVersionOutput: 'ffmpeg version 9.0.2 Copyright (c) 2000-2026 the FFmpeg developers\nbuilt with Apple clang',
+  ffprobeVersionOutput: 'ffprobe version 9.0.2 Copyright (c) 2007-2026 the FFmpeg developers\n',
   chrome: true,
   baseImage: true,
   onPath: true,
@@ -63,6 +65,8 @@ describe('diagnose', () => {
       softnet: undefined,
       ffmpeg: false,
       ffprobe: false,
+      ffmpegVersionOutput: undefined,
+      ffprobeVersionOutput: undefined,
       chrome: false,
       baseImage: false,
       onPath: false,
@@ -78,6 +82,7 @@ describe('diagnose', () => {
       ['tart', EXIT.unavailable],
       ['softnet', EXIT.unavailable],
       ['ffmpeg', EXIT.unavailable],
+      ['ffmpeg 7.0 or later', EXIT.unavailable],
       ['Google Chrome', EXIT.unavailable],
       ['base image', EXIT.noInput],
       ['image provision', EXIT.noInput],
@@ -279,5 +284,50 @@ describe('parseLocalSnapshots', () => {
 
   test('is empty for a listing with no snapshot', () => {
     expect(parseLocalSnapshots('Snapshots for disk /:\n')).toEqual([])
+  })
+})
+
+describe('ffmpegVersionDecision', () => {
+  const rows: [string, ReturnType<typeof ffmpegVersionDecision>][] = [
+    ['ffmpeg version 7.1.1 Copyright (c) 2000-2025 the FFmpeg developers', {ok: true, version: '7.1.1', major: 7}],
+    ['ffmpeg version 9.0.2 Copyright (c) 2000-2026 the FFmpeg developers', {ok: true, version: '9.0.2', major: 9}],
+    ['ffmpeg version 6.1 Copyright (c) 2000-2023 the FFmpeg developers', {ok: true, version: '6.1', major: 6}],
+    ['ffprobe version n7.0-2-gabc Copyright (c) 2007-2024 the FFmpeg developers', {ok: true, version: 'n7.0-2-gabc', major: 7}],
+    ['zsh: command not found: ffmpeg', {ok: false, firstLine: 'zsh: command not found: ffmpeg'}],
+    ['ffmpeg version N-112345-gabcdef Copyright', {ok: false, firstLine: 'ffmpeg version N-112345-gabcdef Copyright'}],
+    ['', {ok: false, firstLine: ''}]
+  ]
+  for (const [output, expected] of rows) {
+    test(`reads ${JSON.stringify(output)}`, () => {
+      expect(ffmpegVersionDecision(`${output}\nconfiguration: --prefix=/opt/homebrew`)).toEqual(expected)
+    })
+  }
+})
+
+describe('the ffmpeg 7.0 or later row', () => {
+  const versionRow = (facts: Partial<MacHostFacts>) => diagnose({...healthy, ...facts}).find(check => check.name === 'ffmpeg 7.0 or later')
+
+  test('passes for ffmpeg and ffprobe 7.0 or later, and shows both versions', () => {
+    expect(versionRow({})).toEqual({name: 'ffmpeg 7.0 or later', ok: true, detail: 'ffmpeg 9.0.2, ffprobe 9.0.2', fix: 'brew upgrade ffmpeg'})
+    expect(versionRow({ffmpegVersionOutput: 'ffmpeg version 7.0 Copyright', ffprobeVersionOutput: 'ffprobe version n7.0-2-gabc Copyright'})?.ok).toBe(true)
+  })
+
+  test('fails for an older ffmpeg or ffprobe, and names the version it found', () => {
+    expect(versionRow({ffmpegVersionOutput: 'ffmpeg version 6.1 Copyright'})).toEqual({
+      name: 'ffmpeg 7.0 or later',
+      ok: false,
+      exit: EXIT.unavailable,
+      detail: 'found ffmpeg 6.1, and the video editor needs 7.0 or later for -/filter_complex',
+      fix: 'brew upgrade ffmpeg'
+    })
+    expect(versionRow({ffprobeVersionOutput: 'ffprobe version 6.0.1 Copyright'})?.detail).toBe('found ffprobe 6.0.1, and the video editor needs 7.0 or later for -/filter_complex')
+  })
+
+  test('fails with the raw first line when the version output cannot be read, and does not crash', () => {
+    expect(versionRow({ffmpegVersionOutput: 'garbage line\nmore'})).toMatchObject({ok: false, exit: EXIT.unavailable, detail: 'could not read the ffmpeg version from: garbage line'})
+  })
+
+  test('fails when ffmpeg or ffprobe gave no version output', () => {
+    expect(versionRow({ffprobeVersionOutput: undefined})).toMatchObject({ok: false, detail: 'ffprobe -version printed nothing, or ffprobe is not installed'})
   })
 })

@@ -20,6 +20,9 @@ function softnetFacts(): {owner: string; setuid: boolean} | undefined {
 
 const found = (command: string) => Bun.which(command) !== null
 
+// The doctor core parses the text, so a missing tool or an odd build becomes a failed row and never a crash.
+const versionOutput = (command: string): string | undefined => (found(command) ? run([command, '-version']).stdout || undefined : undefined)
+
 export function macDoctorFacts(): PlatformFacts {
   const tart = found('tart') ? run(['tart', '--version']).stdout.trim() : undefined
   return {
@@ -31,6 +34,8 @@ export function macDoctorFacts(): PlatformFacts {
       softnet: softnetFacts(),
       ffmpeg: found('ffmpeg'),
       ffprobe: found('ffprobe'),
+      ffmpegVersionOutput: versionOutput('ffmpeg'),
+      ffprobeVersionOutput: versionOutput('ffprobe'),
       chrome: Bun.file(CHROME).size > 0,
       baseImage: tart !== undefined && succeeds(['tart', 'get', MAC_BASE]),
       onPath: found('vm'),

@@ -14,6 +14,8 @@ export type MacHostFacts = {
   softnet: {owner: string; setuid: boolean} | undefined
   ffmpeg: boolean
   ffprobe: boolean
+  ffmpegVersionOutput: string | undefined
+  ffprobeVersionOutput: string | undefined
   chrome: boolean
   baseImage: boolean
   onPath: boolean
@@ -35,6 +37,37 @@ export type DoctorFacts = {
 
 // A failed row carries the exit code vm doctor returns for it, so a failed row without a code does not type-check.
 export type Check = {name: string; detail: string; fix: string} & ({ok: true} | {ok: false; exit: number})
+
+export type FfmpegVersion = {ok: true; version: string; major: number} | {ok: false; firstLine: string}
+const FFMPEG_VERSION = /^\S+ version (n?(\d+)\.\d+\S*)/
+// video/render.ts passes the filter graph with -/filter_complex, which ffmpeg added in 7.0.
+const MIN_FFMPEG_MAJOR = 7
+
+// A release prints "ffmpeg version 7.1.1", a git describe build "n7.0-2-gabc". A master build "N-112345-g..." has no release number.
+export function ffmpegVersionDecision(output: string): FfmpegVersion {
+  const firstLine = output.split('\n')[0] ?? ''
+  const match = FFMPEG_VERSION.exec(firstLine)
+  const version = match?.[1]
+  const major = Number.parseInt(match?.[2] ?? '', 10)
+  return version === undefined || !Number.isFinite(major) ? {ok: false, firstLine} : {ok: true, version, major}
+}
+
+type ToolVersion = {ok: true; text: string} | {ok: false; detail: string}
+
+function toolVersion(tool: 'ffmpeg' | 'ffprobe', output: string | undefined): ToolVersion {
+  if (output === undefined) return {ok: false, detail: `${tool} -version printed nothing, or ${tool} is not installed`}
+  const decision = ffmpegVersionDecision(output)
+  if (!decision.ok) return {ok: false, detail: `could not read the ${tool} version from: ${decision.firstLine}`}
+  if (decision.major < MIN_FFMPEG_MAJOR) return {ok: false, detail: `found ${tool} ${decision.version}, and the video editor needs ${MIN_FFMPEG_MAJOR}.0 or later for -/filter_complex`}
+  return {ok: true, text: `${tool} ${decision.version}`}
+}
+
+function ffmpegVersionCheck(facts: MacHostFacts): Check {
+  const versions = [toolVersion('ffmpeg', facts.ffmpegVersionOutput), toolVersion('ffprobe', facts.ffprobeVersionOutput)]
+  const failed = versions.find(version => !version.ok)
+  const detail = failed !== undefined && !failed.ok ? failed.detail : versions.map(version => (version.ok ? version.text : '')).join(', ')
+  return check(`ffmpeg ${MIN_FFMPEG_MAJOR}.0 or later`, failed === undefined, detail, 'brew upgrade ffmpeg', EXIT.unavailable)
+}
 
 export function bunTooOld(version: string, minimum: string): boolean {
   const parts = (text: string) => text.split('.').map(part => Number.parseInt(part, 10) || 0)
@@ -88,6 +121,7 @@ function macChecks(facts: MacHostFacts, now: Date): Check[] {
       EXIT.unavailable
     ),
     check('ffmpeg', facts.ffmpeg && facts.ffprobe, facts.ffmpeg && facts.ffprobe ? 'found' : 'ffmpeg or ffprobe not found', 'brew install ffmpeg', EXIT.unavailable),
+    ffmpegVersionCheck(facts),
     check('Google Chrome', facts.chrome, facts.chrome ? 'found' : 'not found', 'install Google Chrome: the video editor draws its overlays with it', EXIT.unavailable),
     check('base image', facts.baseImage, facts.baseImage ? MAC_BASE : `${MAC_BASE} not found`, 'vm image build mac (see setup/README.md)', EXIT.noInput),
     ...MAC_STEPS.filter(policy => DOCTOR_STEPS.includes(policy.step)).map(policy => stepCheck(policy, facts.image, now)),

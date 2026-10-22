@@ -34,8 +34,8 @@ const contractEnv = (args: readonly string[]): Record<string, string> => {
 
 export type RunningVm = {signal: (signal: NodeJS.Signals) => void; result: Promise<VmResult>}
 
-function start(command: string[], stdin: Uint8Array | 'ignore'): RunningVm {
-  const child = Bun.spawn(command, {stdin, stdout: 'pipe', stderr: 'pipe', env: contractEnv(command[0] === VM_BIN ? command.slice(1) : [])})
+function start(command: string[], args: readonly string[], stdin: Uint8Array | 'ignore'): RunningVm {
+  const child = Bun.spawn(command, {stdin, stdout: 'pipe', stderr: 'pipe', env: contractEnv(args)})
   const result = Promise.all([
     new Response(child.stdout).arrayBuffer().then(buffer => new Uint8Array(buffer)),
     new Response(child.stderr).text(),
@@ -44,13 +44,13 @@ function start(command: string[], stdin: Uint8Array | 'ignore'): RunningVm {
   return {signal: signal => child.kill(signal), result}
 }
 
-const collect = (command: string[], stdin: Uint8Array | 'ignore'): Promise<VmResult> => start(command, stdin).result
+const collect = (command: string[], args: readonly string[], stdin: Uint8Array | 'ignore'): Promise<VmResult> => start(command, args, stdin).result
 
-export const startVm = (args: string[]): RunningVm => start([VM_BIN, ...args], 'ignore')
+export const startVm = (args: string[]): RunningVm => start([VM_BIN, ...args], args, 'ignore')
 
-export const runVm = (args: string[], options: {stdin?: Uint8Array} = {}): Promise<VmResult> => collect([VM_BIN, ...args], options.stdin ?? 'ignore')
+export const runVm = (args: string[], options: {stdin?: Uint8Array} = {}): Promise<VmResult> => collect([VM_BIN, ...args], args, options.stdin ?? 'ignore')
 
-export const runVmThroughHead = (args: string[]): Promise<VmResult> => collect(['/bin/zsh', '-c', 'set -o pipefail; "$@" | head -1', 'zsh', VM_BIN, ...args], 'ignore')
+export const runVmThroughHead = (args: string[]): Promise<VmResult> => collect(['/bin/zsh', '-c', 'set -o pipefail; "$@" | head -1', 'zsh', VM_BIN, ...args], args, 'ignore')
 
 const TartList = z.array(z.object({Name: z.string(), State: z.string()}))
 

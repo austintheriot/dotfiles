@@ -8,7 +8,6 @@ import {loadSession} from './image/session-store'
 import {BOOTED_MAC_AUDIO, baseState, confirmStopped, describeVms, formatVmList, planRestart, restartLease, type LeaseRequest, type Owner, type StoredLease} from './lease'
 import {
   admitRelaunch,
-  applyTeardown,
   createLedger,
   FILE_LEASES,
   FILE_SHELL,
@@ -18,18 +17,17 @@ import {
   holdingsOf,
   prepareLease,
   processTable,
-  releaseHeld,
   type Ledger,
   type LeaseShell,
   type Placement,
-  type TeardownFailure,
   type UpRequest,
   type UpShell
 } from './leases'
 import type {Hypervisors, IHypervisor, IPlatform} from './platform/types'
-import {onTeardownSignal} from './signals'
+import {onTeardownSignal, type TeardownSignal} from './signals'
 import {FILE_SLOTS, type ISlotStore} from './slots'
 import {describeRelease, teardownPlan} from './teardown'
+import {applyTeardown, releaseHeld, type TeardownFailure} from './teardown-shell'
 import {hypervisorOf} from './platform/registry'
 import {DEFAULT_PROFILE, profileFor, type PlatformProfile, type Profile} from './profile-core'
 import {errorText, VmError} from './errors'
@@ -37,7 +35,7 @@ import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn} from './proc'
 import {readRecordingStep} from './recording-step'
 import type {GuestSetup} from './vm-types'
 import {fontCopies} from './fonts'
-import {confinedPullDir, createInbox, requireFileName, withInboxFile, writeNoFollow} from './host-files'
+import {confinedPullDir, createInbox, removeFonts, removeVmDirectory, requireFileName, withInboxFile, writeNoFollow} from './host-files'
 
 type Env = Record<string, string | undefined>
 
@@ -55,9 +53,6 @@ function installFonts(vm: string, worktree: string, fonts: PlatformProfile['font
     console.error(`the fonts the vm profile names are not in ${worktree}; QA videos fall back to system fonts`)
   }
 }
-
-// The root exists only so a test can point at a temp dir. Production always deletes under PULL_DIR.
-export const removeFonts =(vm: string, root: string = PULL_DIR): void => rmSync(fontsDir(vm, root), {recursive: true, force: true})
 
 const macRequest = (pr: number): LeaseRequest => ({platform: 'mac', pr, audio: BOOTED_MAC_AUDIO})
 
@@ -97,14 +92,18 @@ export async function up(
   if (!existsSync(worktree)) throw new VmError(`no worktree at ${worktree}`, EXIT.usage)
   if (baseState(hypervisor.listVms(), LEGACY_BASE) === 'running') throw new VmError(`${LEGACY_BASE} is running (a vm image step is using it); retry when it stops`, EXIT.inUse)
   const ledger = createLedger()
-  const release = (): void => warnUnreleased(id, () => releaseHeld(id, hypervisor, ledger, shell))
-  const stopListening = onTeardownSignal(shell.signals, release)
+  const release = (): void => warnUnreleased(id, () => releaseUp(id, hypervisor, ledger, shell))
+  const stopListening = onTeardownSignal(shell.signals, signal => {
+    console.error(interruptedLine(id, signal))
+    release()
+  })
   const {checkpoint} = shell.signals
   try {
     await takeLease(vm, {platform: id.platform, pr: id.pr, audio: BOOTED_MAC_AUDIO, window}, env, hypervisors, placementFor(platform, winCapacity), shell, ledger)
     await checkpoint()
-    ledger.record(held => holdingInbox(held, createInbox(vm, shell.pullDir)))
-    hypervisor.waitForAgent(vm)
+    const inbox = createInbox(vm, shell.pullDir)
+    ledger.record(held => holdingInbox(held, inbox))
+    await hypervisor.waitForAgent(vm)
     await checkpoint()
     platform.guest.copyCheckout(vm, worktree, profile.worktree.paths)
     installFonts(vm, worktree, profile.fonts, shell.pullDir)
@@ -113,11 +112,27 @@ export async function up(
     platform.guest.prepare(vm, guestSetup(profile, true))
     await checkpoint()
   } catch (error) {
+    // A terminal Ctrl-C reaches the step's child too, so the step fails before the event loop delivers the signal.
+    // This turn delivers it while the listeners are still installed, so vm up ends by the signal and not by the step error.
+    await checkpoint()
     release()
     throw error
   } finally {
     stopListening()
   }
+}
+
+const interruptedLine = (id: VmId, signal: TeardownSignal): string =>
+  `vm up stopped by ${signal}: deleting ${vmName(id)} and its lease. If vm is killed before this ends, run vm down ${id.pr} ${id.platform}`
+
+// The VM directory under the pull directory exists only once vm up made the inbox, so a refused up never touches the directory of a VM that another session owns.
+function releaseUp(id: VmId, hypervisor: IHypervisor, ledger: Ledger, shell: UpShell): TeardownFailure[] {
+  const held = ledger.settle()
+  const failures = releaseHeld(id, hypervisor, held, shell)
+  if (failures.length > 0 || held.acquired.inbox === undefined) return failures
+  removeFonts(vmName(id), shell.pullDir)
+  removeVmDirectory(vmName(id), shell.pullDir)
+  return failures
 }
 
 // A release that fails leaves the VM to vm down, so the warning names that command. The wait for the per-VM lock can fail too, and that warns as well.
@@ -169,7 +184,7 @@ export async function restart(
     admitRelaunch(id, owner, {capacity: platform.capacity}, hypervisors, shell)
     relaunch(hypervisor, id, window)
   })
-  hypervisor.waitForAgent(vm)
+  await hypervisor.waitForAgent(vm)
   console.log(`${vm} restarted, ~/wt kept`)
   platform.guest.prepare(vm, guestSetup(profile, false))
 }
@@ -198,6 +213,7 @@ export function down(hypervisor: IHypervisor, id: VmId, env: Env, shell: DownShe
     const [failure] = applyTeardown(teardownPlan(held.acquired), {vm, hypervisor, held}, shell)
     if (failure !== undefined) throw new VmError(failure.reason, failure.code)
     shell.removeFonts(vm)
+    removeVmDirectory(vm, shell.pullDir)
     console.log(exists ? `${vm} deleted` : `${vm} does not exist`)
   })
 }

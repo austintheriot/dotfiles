@@ -34,11 +34,11 @@ import {PLATFORM_NAMES, vmName, type PlatformName, type VmId} from './naming'
 import type {Hypervisors, IHypervisor} from './platform/types'
 import {errorText, VmError} from './errors'
 import {output, warn} from './proc'
-import {removeInbox} from './host-files'
 import {inboxDir} from './host-paths'
 import {PROCESS_SIGNALS, type ISignalHost} from './signals'
 import {FILE_SLOTS, type ISlotStore} from './slots'
-import {describeRelease, heldByClone, NOTHING_ACQUIRED, teardownPlan, type Acquired, type Release} from './teardown'
+import {describeRelease, NOTHING_ACQUIRED, teardownPlan, type Acquired} from './teardown'
+import {applyTeardown, cloneFailureIn} from './teardown-shell'
 import type {Capacity, HypervisorVm} from './vm-types'
 
 type Env = Record<string, string | undefined>
@@ -327,70 +327,6 @@ export function createLedger(): Ledger {
   }
 }
 
-export type TeardownShell = {store: ILeaseStore; slots: ISlotStore}
-export type TeardownTarget = {vm: string; hypervisor: IHypervisor; held: Holdings}
-export type TeardownFailure = {release: Release; code: number; reason: string}
-
-// A stop that runs past its bound throws, and the delete does not run, because tart cannot delete a running VM.
-// A stop that fails fast, such as for a VM that is already stopped or gone, leaves the VM to the delete.
-function perform(release: Release, target: TeardownTarget, shell: TeardownShell): void {
-  const {vm, hypervisor, held} = target
-  switch (release.kind) {
-    case 'stop-guest-tasks':
-      throw new VmError(`${vm}: this build has no way to stop guest tasks`, EXIT.unavailable)
-    case 'destroy-clone':
-      hypervisor.stop(vm)
-      hypervisor.destroy(vm)
-      return
-    case 'delete-partial':
-    case 'delete-share':
-      rmSync(release.path, {recursive: true, force: true})
-      return
-    case 'delete-inbox':
-      removeInbox(release.path)
-      return
-    case 'release-slot':
-      held.slots.filter(slot => slot.slot === release.slot).forEach(slot => shell.slots.release(slot))
-      return
-    case 'delete-lease':
-      held.leases.forEach(stored => shell.store.release(stored))
-      return
-    default:
-      return release satisfies never
-  }
-}
-
-function failureOf(release: Release, action: () => void): TeardownFailure[] {
-  try {
-    action()
-    return []
-  } catch (error) {
-    return [{release, code: error instanceof VmError ? error.exitCode : EXIT.unavailable, reason: errorText(error)}]
-  }
-}
-
-// Runs every release in plan order and goes on past a failed one, except that the slot and the lease stay while the clone does.
-// The caller holds whatever lock its command needs. This function takes none.
-export function applyTeardown(plan: readonly Release[], target: TeardownTarget, shell: TeardownShell): TeardownFailure[] {
-  return plan.reduce<TeardownFailure[]>((failures, release) => {
-    const cloneStays = failures.some(failure => failure.release.kind === 'destroy-clone')
-    if (cloneStays && heldByClone(release)) return failures
-    return [...failures, ...failureOf(release, () => perform(release, target, shell))]
-  }, [])
-}
-
-const cloneFailureIn = (failures: readonly TeardownFailure[]): TeardownFailure | undefined => failures.find(failure => failure.release.kind === 'destroy-clone')
-
-// The per-VM lock keeps a down or a restart of the same VM id out while the release runs. A process that already
-// holds a per-VM lock does not take a second one, so the lock order stays: the admission lock first, then at most one per-VM lock.
-export function releaseHeld(id: VmId, hypervisor: IHypervisor, ledger: Ledger, shell: Pick<LeaseShell, 'lock'> & TeardownShell): TeardownFailure[] {
-  const held = ledger.settle()
-  const plan = teardownPlan(held.acquired)
-  if (plan.length === 0) return []
-  const apply = () => applyTeardown(plan, {vm: vmName(id), hypervisor, held}, shell)
-  return shell.lock.holdsAny() ? apply() : shell.lock.hold(id, apply)
-}
-
 export type UpRequest = {platform: PlatformName; pr: number; audio: Audio; window: boolean}
 export type Placement = {capacity: Capacity; winCapacity?: WinCapacity; base: (slot: number | undefined) => string}
 export type AdmissionShell = Pick<LeaseShell, 'store' | 'lock' | 'readTable'> & {admission: AdmissionLock; slots: ISlotStore; freeBytes: () => number; selfPid: number; pullDir: string}
@@ -479,10 +415,13 @@ function reclaimAbandoned(candidates: Reclaim[], replan: Replan, hypervisors: Hy
   }
 }
 
+// A slot whose clone is gone holds nothing else, so its plan is the slot release alone.
 function reclaimSlots(hypervisor: IHypervisor, shell: ReclaimShell, report: Report): void {
   planSlotRelease(shell.slots.read(), hypervisor.listVms(), shell.readTable()).forEach(({slot, reason}) => {
-    shell.slots.release(slot)
-    report.note(`released Windows slot ${slot.slot}: ${reason}`)
+    const held: Holdings = {acquired: {...NOTHING_ACQUIRED, slot: slot.slot}, leases: [], slots: [slot]}
+    const failures = applyTeardown(teardownPlan(held.acquired), {vm: slot.vm, hypervisor, held}, shell)
+    failures.forEach(failure => report.warn(`could not ${describeRelease(slot.vm, failure.release)}: ${failure.reason}`))
+    if (failures.length === 0) report.note(`released Windows slot ${slot.slot}: ${reason}`)
   })
 }
 

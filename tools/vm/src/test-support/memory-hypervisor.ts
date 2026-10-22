@@ -18,7 +18,7 @@ export function createMemoryHypervisor(vms: Record<string, VmState>): MemoryHype
       if (!table.has(vm)) throw new VmError(`${vm} does not exist`, EXIT.unavailable)
       table.set(vm, 'running')
     },
-    waitForAgent: () => {},
+    waitForAgent: async () => {},
     stop: vm => {
       if (!table.has(vm)) return {ok: false, detail: `${vm} does not exist`}
       table.set(vm, 'stopped')

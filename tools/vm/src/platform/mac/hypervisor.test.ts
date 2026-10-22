@@ -92,30 +92,49 @@ describe('launch', () => {
   })
 })
 
+const agentWaitError = async (waiting: Promise<void>): Promise<VmError> => {
+  const outcome = await waiting.then(
+    () => undefined,
+    (error: unknown) => error
+  )
+  if (outcome instanceof VmError) return outcome
+  throw new Error(`expected a VmError, got ${String(outcome)}`)
+}
+
 describe('waitForAgent', () => {
-  test('returns once the guest agent answers', () => {
+  test('returns once the guest agent answers', async () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'stopped'})
     const hypervisor = createMacHypervisor(tart.runner, tart)
     hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated'})
-    hypervisor.waitForAgent('pr-qa-1-mac')
+    await hypervisor.waitForAgent('pr-qa-1-mac')
     expect(tart.clock.now()).toBe(0)
   })
 
-  test('exits 69 when the agent never answers', () => {
+  test('gives the event loop a turn between probes, so a signal listener runs during the wait', async () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {agent: 'silent'})
     const hypervisor = createMacHypervisor(tart.runner, tart)
     hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated'})
-    const error = vmErrorFrom(() => hypervisor.waitForAgent('pr-qa-1-mac'))
+    const waiting = hypervisor.waitForAgent('pr-qa-1-mac')
+    setImmediate(() => void (tart.failures.agent = 'answers'))
+    await waiting
+    expect(tart.clock.now()).toBeLessThan(180_000)
+  })
+
+  test('exits 69 when the agent never answers', async () => {
+    const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {agent: 'silent'})
+    const hypervisor = createMacHypervisor(tart.runner, tart)
+    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated'})
+    const error = await agentWaitError(hypervisor.waitForAgent('pr-qa-1-mac'))
     expect(error.exitCode).toBe(EXIT.unavailable)
     expect(error.message).toContain('never answered')
   })
 
-  test('exits 69 with the log line when the runner dies before the agent answers', () => {
+  test('exits 69 with the log line when the runner dies before the agent answers', async () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {agent: 'silent'})
     const hypervisor = createMacHypervisor(tart.runner, tart)
     hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated'})
     tart.runs.get('pr-qa-1-mac')?.kill()
-    const error = vmErrorFrom(() => hypervisor.waitForAgent('pr-qa-1-mac'))
+    const error = await agentWaitError(hypervisor.waitForAgent('pr-qa-1-mac'))
     expect(error.exitCode).toBe(EXIT.unavailable)
     expect(error.message).toContain('pr-qa-1-mac did not start')
   })

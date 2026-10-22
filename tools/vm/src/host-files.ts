@@ -1,8 +1,8 @@
-import {closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, type Stats} from 'node:fs'
+import {closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, type Stats} from 'node:fs'
 import {randomBytes} from 'node:crypto'
 import {homedir} from 'node:os'
 import {basename, dirname, join} from 'node:path'
-import {EXIT, PULL_DIR} from './config'
+import {EXIT, fontsDir, PULL_DIR} from './config'
 import {VmError} from './errors'
 import {
   fileNameDecision,
@@ -253,5 +253,28 @@ export function removeInbox(path: string): void {
     if (stats === undefined) return
     if (stats.isDirectory()) rmSync(INBOX, {recursive: true, force: true})
     else unlinkSync(INBOX)
+  })
+}
+
+// The root exists only so a test can point at a temp dir. Production always deletes under PULL_DIR.
+export const removeFonts = (vm: string, root: string = PULL_DIR): void => rmSync(fontsDir(vm, root), {recursive: true, force: true})
+
+const LEFT_IN_PLACE = ['ENOENT', 'ENOTEMPTY', 'EEXIST', 'ENOTDIR']
+
+// rmdir deletes only an empty directory and never follows a symlink, so it cannot delete a file the agent left in the VM directory.
+// The image summary and the videos sit beside the VM directory, not in it, so they outlive the VM.
+export function removeVmDirectory(vm: string, root: string = PULL_DIR): void {
+  const name = requireFileName(vm)
+  if (lstatOrUndefined(root) === undefined) return
+  requireRealDirectory(root)
+  const canonicalRoot = realpathSync(root)
+  const decision = pullTargetDecision({canonicalDir: canonicalRoot, isDirectory: true, allowedRoots: [canonicalRoot]})
+  if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
+  inDirectory(decision.dir, () => {
+    try {
+      rmdirSync(name)
+    } catch (error) {
+      if (!LEFT_IN_PLACE.includes(errorCode(error) ?? '')) throw error
+    }
   })
 }

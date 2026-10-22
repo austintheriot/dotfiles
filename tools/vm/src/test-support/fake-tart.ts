@@ -48,7 +48,14 @@ export function createFakeTart(vms: Record<string, string>, failures: Partial<Ta
   const launched: {vm: string; flags: string[]}[] = []
   const bounds: TartBound[] = []
   const time = {elapsedMs: 0}
-  const clock: Clock = {now: () => time.elapsedMs, sleep: ms => void (time.elapsedMs += ms)}
+  const clock: Clock = {
+    now: () => time.elapsedMs,
+    sleep: ms => void (time.elapsedMs += ms),
+    wait: ms => {
+      time.elapsedMs += ms
+      return new Promise(resolve => setImmediate(resolve))
+    }
+  }
 
   // A working launch shows the VM running at once. tart stop ends the run, like the real runner, and a run
   // past the macOS guest limit exits with the limit text.

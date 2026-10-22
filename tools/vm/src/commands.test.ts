@@ -1,9 +1,10 @@
 import {describe, expect, spyOn, test} from 'bun:test'
 import {existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync} from 'node:fs'
+import {spawn} from 'node:child_process'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import type {Command} from './args'
-import {commandPlatform, down, execute, orderedSegments, ownedVm, removeFonts, restart, unbuiltOptionRefusal, up} from './commands'
+import {commandPlatform, down, execute, orderedSegments, ownedVm, restart, unbuiltOptionRefusal, up} from './commands'
 import {EXIT, fontsDir} from './config'
 import {inboxDir} from './host-paths'
 import {VmError} from './errors'
@@ -92,6 +93,18 @@ async function withPullDirAsync(body: (pullDir: string) => Promise<void>): Promi
 }
 
 describe('down', () => {
+  test('deletes the empty pull directory of the VM and keeps its image summary and its videos', () => {
+    withPullDir(pullDir => {
+      mkdirSync(inboxDir('pr-qa-1-mac', pullDir), {recursive: true})
+      writeFileSync(join(pullDir, 'pr-qa-1-mac-image.txt'), 'image\n')
+      mkdirSync(join(pullDir, 'pr-qa-1-mac-video'))
+      const tart = createFakeTart({'pr-qa-1-mac': 'running'})
+      const world = downShell([stored(macLease(1, SELF))], [], pullDir)
+      down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)
+      expect(readdirSync(pullDir).sort()).toEqual(['pr-qa-1-mac-image.txt', 'pr-qa-1-mac-video'])
+    })
+  })
+
   test('deletes the VM, its lease, and its fonts, and leaves other VMs alone', () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'running', 'pr-qa-2-mac': 'running'})
     const world = downShell([stored(macLease(1, SELF)), stored(macLease(2, OTHER))], ['pr-qa-1-mac', 'pr-qa-2-mac'])
@@ -195,7 +208,7 @@ const fakeHypervisor = (vms: FakeVms, failures: {launch?: boolean; agent?: boole
     if (failures.launch) throw new VmError(`tart run ${vm} failed: no network`, EXIT.unavailable)
     vms.set(vm, 'running')
   },
-  waitForAgent: vm => {
+  waitForAgent: async vm => {
     if (failures.agent) throw new VmError(`guest agent in ${vm} never answered`, EXIT.unavailable)
   },
   stop: vm => {
@@ -324,7 +337,7 @@ describe('up', () => {
           const platform = quietPlatform(fakeHypervisor(vms))
           const interrupted: IPlatform = {
             ...platform,
-            hypervisor: {...platform.hypervisor, waitForAgent: () => void world.signals.pending.push(signal)},
+            hypervisor: {...platform.hypervisor, waitForAgent: async () => void world.signals.pending.push(signal)},
             guest: {...platform.guest, copyCheckout: vm => void copied.push(vm)}
           }
           const outcome = await up(interrupted, MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell).then(
@@ -342,6 +355,122 @@ describe('up', () => {
       )
     })
   }
+
+  type Step = 'launch' | 'waitForAgent' | 'copyCheckout' | 'prepare'
+
+  // Each step records that it ran, and the step named by signalAt also queues a signal, the way a signal lands during a synchronous section.
+  const steppingPlatform = (vms: FakeVms, ran: Step[], interrupt: {at: Step; signals: ReturnType<typeof createFakeSignals>; fails?: boolean}): IPlatform => {
+    const platform = quietPlatform(fakeHypervisor(vms))
+    const step = (name: Step): void => {
+      ran.push(name)
+      if (name !== interrupt.at) return
+      interrupt.signals.pending.push('SIGINT')
+      if (interrupt.fails === true) throw new VmError(`${name} failed (child signal SIGINT)`, EXIT.unavailable)
+    }
+    return {
+      ...platform,
+      hypervisor: {
+        ...platform.hypervisor,
+        launch: (vm, options) => {
+          platform.hypervisor.launch(vm, options)
+          step('launch')
+        },
+        waitForAgent: async () => step('waitForAgent')
+      },
+      guest: {...platform.guest, copyCheckout: () => step('copyCheckout'), prepare: () => step('prepare')}
+    }
+  }
+
+  const outcomeOf = (action: () => Promise<void>): Promise<unknown> =>
+    action().then(
+      () => undefined,
+      (error: unknown) => error
+    )
+
+  for (const [at, next] of [
+    ['launch', 'waitForAgent'],
+    ['waitForAgent', 'copyCheckout'],
+    ['copyCheckout', 'prepare'],
+    ['prepare', undefined]
+  ] as const) {
+    test(`a SIGINT during ${at} tears down at the checkpoint after it and raises SIGINT${next === undefined ? ', so vm up never reports success' : `, before ${next} runs`}`, async () => {
+      await withWorktree(worktree =>
+        withPullDirAsync(async pullDir => {
+          const vms: FakeVms = new Map()
+          const world = upShell([], pullDir)
+          const ran: Step[] = []
+          const outcome = await outcomeOf(() => up(steppingPlatform(vms, ran, {at, signals: world.signals}), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell))
+          expect(outcome).toBeInstanceOf(SignalExit)
+          expect(world.signals.raised).toEqual(['SIGINT'])
+          expect(ran.at(-1)).toBe(at)
+          expect([...vms.keys()]).toEqual([])
+          expect([...world.files.keys()]).toEqual([])
+          expect(existsSync(join(pullDir, 'pr-qa-12-mac'))).toBe(false)
+        })
+      )
+    })
+  }
+
+  test('a SIGINT that also makes the step fail, as a terminal Ctrl-C kills the step child, ends by SIGINT and not by the step error', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        const vms: FakeVms = new Map()
+        const world = upShell([], pullDir)
+        const outcome = await outcomeOf(() => up(steppingPlatform(vms, [], {at: 'copyCheckout', signals: world.signals, fails: true}), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell))
+        expect(outcome).toBeInstanceOf(SignalExit)
+        expect(world.signals.raised).toEqual(['SIGINT'])
+        expect(world.signals.exits).toEqual([130])
+        expect([...vms.keys()]).toEqual([])
+        expect([...world.files.keys()]).toEqual([])
+      })
+    )
+  })
+
+  test('prints one line naming vm down when a signal starts the teardown', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        const world = upShell([], pullDir)
+        const lines = await captured('error', () => up(steppingPlatform(new Map(), [], {at: 'waitForAgent', signals: world.signals}), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell))
+        expect(lines).toEqual(['vm up stopped by SIGINT: deleting pr-qa-12-mac and its lease. If vm is killed before this ends, run vm down 12 mac'])
+      })
+    )
+  })
+
+  test('deletes the VM, its lease, its fonts, and its pull directory when prepare fails', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        const vms: FakeVms = new Map()
+        const world = upShell([], pullDir)
+        const platform = quietPlatform(fakeHypervisor(vms))
+        const failing: IPlatform = {
+          ...platform,
+          guest: {
+            ...platform.guest,
+            prepare: () => {
+              throw new VmError('tart exec pr-qa-12-mac prepare failed', EXIT.unavailable)
+            }
+          }
+        }
+        await expect(up(failing, MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).rejects.toThrow('tart exec pr-qa-12-mac prepare failed')
+        expect([...vms.keys()]).toEqual([])
+        expect([...world.files.keys()]).toEqual([])
+        expect(readdirSync(pullDir)).toEqual([])
+      })
+    )
+  })
+
+  test('a refused up leaves the pull directory and the fonts of the VM that another session owns', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        mkdirSync(fontsDir('pr-qa-12-mac', pullDir), {recursive: true})
+        writeFileSync(join(fontsDir('pr-qa-12-mac', pullDir), 'ui.woff2'), 'font')
+        const vms: FakeVms = new Map([['pr-qa-12-mac', 'running']])
+        const world = upShell([stored(macLease(12, OTHER))], pullDir)
+        expect((await rejectionOf(() => up(quietPlatform(fakeHypervisor(vms)), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell))).exitCode).toBe(EXIT.inUse)
+        expect(existsSync(join(fontsDir('pr-qa-12-mac', pullDir), 'ui.woff2'))).toBe(true)
+      })
+    )
+  })
 
   test('a signal before the admission ends releases nothing and still raises the signal', async () => {
     await withWorktree(async worktree => {
@@ -390,7 +519,7 @@ describe('up', () => {
         ...hypervisor,
         waitForAgent: vm => {
           world.shell.store.write(macLease(12, OTHER))
-          hypervisor.waitForAgent(vm)
+          return hypervisor.waitForAgent(vm)
         }
       }
       await expect(up(quietPlatform(racing), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).rejects.toThrow('guest agent in pr-qa-12-mac never answered')
@@ -469,7 +598,7 @@ describe('restart', () => {
       },
       waitForAgent: vm => {
         heldDuring.agentWait = world.admissionQueue.holding
-        hypervisor.waitForAgent(vm)
+        return hypervisor.waitForAgent(vm)
       }
     }
     await restart(quietPlatform(watched), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell)
@@ -536,35 +665,6 @@ describe('restart of a stopped VM on a nearly full disk', () => {
     expect(refusal.exitCode).toBe(EXIT.ioErr)
     expect(tart.launched).toEqual([])
     expect(tart.table.get('pr-qa-12-mac')).toBe('stopped')
-  })
-})
-
-describe('removeFonts', () => {
-  test('deletes the fonts directory of one VM and leaves the other VM and the pulled files alone', () => {
-    const root = mkdtempSync(join(tmpdir(), 'vm-fonts-'))
-    try {
-      for (const vm of ['pr-qa-1', 'pr-qa-2']) {
-        mkdirSync(fontsDir(vm, root), {recursive: true})
-        writeFileSync(join(fontsDir(vm, root), 'ui.woff2'), 'font')
-      }
-      writeFileSync(join(root, 'pr-qa-1-shot.png'), 'png')
-      removeFonts('pr-qa-1', root)
-      expect(existsSync(fontsDir('pr-qa-1', root))).toBe(false)
-      expect(existsSync(join(fontsDir('pr-qa-2', root), 'ui.woff2'))).toBe(true)
-      expect(existsSync(join(root, 'pr-qa-1-shot.png'))).toBe(true)
-    } finally {
-      rmSync(root, {recursive: true, force: true})
-    }
-  })
-
-  test('succeeds when the VM has no fonts directory', () => {
-    const root = mkdtempSync(join(tmpdir(), 'vm-fonts-'))
-    try {
-      removeFonts('pr-qa-1', root)
-      expect(readdirSync(root)).toEqual([])
-    } finally {
-      rmSync(root, {recursive: true, force: true})
-    }
   })
 })
 
@@ -934,35 +1034,68 @@ describe('execute push', () => {
 describe('vm up interrupted by a real signal', () => {
   const HARNESS = join(import.meta.dir, 'test-support', 'interrupted-up.ts')
 
-  const waitForFile = async (path: string, child: {exitCode: number | null}, timeoutMs: number): Promise<void> => {
-    const deadline = Date.now() + timeoutMs
-    while (!existsSync(path)) {
-      if (child.exitCode !== null) throw new Error(`the harness exited ${child.exitCode} before it wrote ${path}`)
-      if (Date.now() > deadline) throw new Error(`the harness never wrote ${path}`)
-      await Bun.sleep(20)
-    }
+  type Run = {pid: number; ready: Promise<void>; ended: Promise<{signal: NodeJS.Signals | null; code: number | null; stderr: string}>; running: () => boolean}
+
+  // The harness runs in its own process group, so a test can signal the group the way a terminal Ctrl-C does.
+  function startHarness(dir: string, worktree: string, mode: 'agent-wait' | 'copy-child'): Run {
+    const child = spawn(process.execPath, [HARNESS, dir, worktree, mode], {detached: true, stdio: ['ignore', 'pipe', 'pipe']})
+    const output = {stdout: '', stderr: ''}
+    const ended = new Promise<{signal: NodeJS.Signals | null; code: number | null; stderr: string}>(resolve => child.on('exit', (code, signal) => resolve({signal, code, stderr: output.stderr})))
+    child.stderr.on('data', (chunk: Buffer) => void (output.stderr += chunk.toString()))
+    const ready = new Promise<void>((resolve, reject) => {
+      child.stdout.on('data', (chunk: Buffer) => {
+        output.stdout += chunk.toString()
+        if (output.stdout.split('\n').includes('ready')) resolve()
+      })
+      child.on('exit', code => reject(new Error(`the harness exited ${code} before it was ready: ${output.stderr}`)))
+    })
+    const {pid} = child
+    if (pid === undefined) throw new Error('the harness did not start')
+    return {pid, ready, ended, running: () => child.exitCode === null && child.signalCode === null}
   }
 
-  test('a SIGTERM during the synchronous agent wait deletes the VM, the lease, and the inbox, and the process ends by SIGTERM before the checkout is copied', async () => {
+  // A failed test can leave the harness waiting, so the group is killed before the directory goes.
+  async function withHarness(mode: 'agent-wait' | 'copy-child', body: (run: Run, dir: string) => Promise<void>): Promise<void> {
     const dir = mkdtempSync(join(tmpdir(), 'vm-interrupted-up-'))
     const worktree = join(dir, 'worktree')
     mkdirSync(worktree)
+    const run = startHarness(dir, worktree, mode)
     try {
-      const child = Bun.spawn([process.execPath, HARNESS, dir, worktree, '1500'], {stdout: 'pipe', stderr: 'pipe'})
-      await waitForFile(join(dir, 'agent-waiting'), child, 10_000)
-      expect(readdirSync(join(dir, 'vms'))).toEqual(['pr-qa-12-mac'])
-      expect(readdirSync(join(dir, 'leases'))).toEqual(['pr-qa-12-mac.json'])
-      expect(existsSync(inboxDir('pr-qa-12-mac', join(dir, 'pull')))).toBe(true)
-      child.kill('SIGTERM')
-      await child.exited
-      const stderr = await new Response(child.stderr).text()
-      expect({signal: child.signalCode, stderr}).toEqual({signal: 'SIGTERM', stderr: ''})
-      expect(readdirSync(join(dir, 'vms'))).toEqual([])
-      expect(readdirSync(join(dir, 'leases'))).toEqual([])
-      expect(existsSync(inboxDir('pr-qa-12-mac', join(dir, 'pull')))).toBe(false)
-      expect(['checkout-copied', 'prepared', 'up-returned'].filter(file => existsSync(join(dir, file)))).toEqual([])
+      await body(run, dir)
     } finally {
+      if (run.running()) process.kill(-run.pid, 'SIGKILL')
       rmSync(dir, {recursive: true, force: true})
     }
+  }
+
+  const teardownLine = (signal: string) => `vm up stopped by ${signal}: deleting pr-qa-12-mac and its lease. If vm is killed before this ends, run vm down 12 mac\n`
+
+  const leftovers = (dir: string) => ({
+    vms: readdirSync(join(dir, 'vms')),
+    leases: readdirSync(join(dir, 'leases')),
+    pull: readdirSync(join(dir, 'pull')),
+    steps: ['checkout-copied', 'prepared', 'up-returned'].filter(file => existsSync(join(dir, file)))
+  })
+
+  test('a SIGTERM to the vm pid during the agent wait tears down at once, and the process ends by SIGTERM', async () => {
+    await withHarness('agent-wait', async (run, dir) => {
+      await run.ready
+      expect(readdirSync(join(dir, 'vms'))).toEqual(['pr-qa-12-mac'])
+      expect(existsSync(inboxDir('pr-qa-12-mac', join(dir, 'pull')))).toBe(true)
+      process.kill(run.pid, 'SIGTERM')
+      const ended = await run.ended
+      expect({signal: ended.signal, stderr: ended.stderr}).toEqual({signal: 'SIGTERM', stderr: teardownLine('SIGTERM')})
+      expect(leftovers(dir)).toEqual({vms: [], leases: [], pull: [], steps: []})
+    })
+  })
+
+  test('a SIGINT to the process group during the checkout copy kills the copy child too, and the process still ends by SIGINT', async () => {
+    await withHarness('copy-child', async (run, dir) => {
+      await run.ready
+      process.kill(-run.pid, 'SIGINT')
+      const ended = await run.ended
+      expect({signal: ended.signal, stderr: ended.stderr}).toEqual({signal: 'SIGINT', stderr: teardownLine('SIGINT')})
+      expect(leftovers(dir)).toEqual({vms: [], leases: [], pull: [], steps: []})
+    })
   })
 })

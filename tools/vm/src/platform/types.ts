@@ -14,7 +14,8 @@ export interface IHypervisor {
   clone(base: string, vm: string): void
   // Returns once the hypervisor lists the VM as running, within a bound, so vm up can run it under the admission lock.
   launch(vm: string, options: {window: boolean; network: 'isolated' | 'shared'}): void
-  waitForAgent(vm: string): void
+  // Gives the event loop a turn between probes, so a signal listener can run during the wait.
+  waitForAgent(vm: string): Promise<void>
   stop(vm: string): StopOutcome
   destroy(vm: string): void
 }

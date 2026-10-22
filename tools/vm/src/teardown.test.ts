@@ -93,3 +93,9 @@ describe('describeRelease', () => {
     ])
   })
 })
+
+describe('teardownPlan with slot 0', () => {
+  test('releases slot 0, because slot 0 is a slot and not the absence of one', () => {
+    expect(teardownPlan({...NOTHING_ACQUIRED, slot: 0})).toEqual([{kind: 'release-slot', slot: 0}])
+  })
+})

@@ -22,15 +22,19 @@ export const PROCESS_SIGNALS: ISignalHost = {
   checkpoint: () => new Promise(resolve => setImmediate(resolve))
 }
 
-// The listeners go before the teardown runs, so the raise ends the process with the default action and a second signal cannot start a second teardown.
+// The listeners stay while the teardown runs, so a second Ctrl-C cannot kill vm halfway through it. They go before the raise,
+// so the raise ends the process with the default action.
 export function onTeardownSignal(host: ISignalHost, teardown: (signal: TeardownSignal) => void): () => void {
+  const state = {tearingDown: false}
   const listeners = TEARDOWN_SIGNALS.map(signal => ({signal, listener: () => stopFor(signal)}))
   const stopListening = (): void => listeners.forEach(({signal, listener}) => host.unlisten(signal, listener))
   function stopFor(signal: TeardownSignal): void {
-    stopListening()
+    if (state.tearingDown) return
+    state.tearingDown = true
     try {
       teardown(signal)
     } finally {
+      stopListening()
       host.raise(signal)
       host.exit(SIGNAL_EXIT[signal])
     }

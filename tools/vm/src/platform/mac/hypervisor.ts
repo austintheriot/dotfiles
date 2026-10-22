@@ -61,7 +61,7 @@ export function createMacHypervisor(runner: Runner = run, deps: LaunchDeps = SYS
       watchLaunch(vm, tartRun, () => isRunning(vm), deps.clock)
     },
     waitForAgent(vm) {
-      watchAgent(vm, () => agentAnswers(vm), runs.get(vm), deps.clock)
+      return watchAgent(vm, () => agentAnswers(vm), runs.get(vm), deps.clock)
     },
     stop(vm) {
       const stopped = bounded(runner, ['tart', 'stop', vm], TART_STOP_TIMEOUT_MS, vm)

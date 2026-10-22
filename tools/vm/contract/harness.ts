@@ -1,8 +1,8 @@
-import {existsSync, mkdtempSync, statfsSync, writeFileSync} from 'node:fs'
+import {existsSync, mkdtempSync, rmSync, statfsSync, writeFileSync} from 'node:fs'
 import {homedir, tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {z} from 'zod'
-import {LEASE_DIR} from '../src/config'
+import {LEASE_DIR, PULL_DIR} from '../src/config'
 import {vmName} from '../src/naming'
 
 export const CONTRACT_PR = 990001
@@ -108,9 +108,11 @@ export async function bringUp(target: Target): Promise<void> {
   if (result.code !== 0) throw new Error(`vm up exited ${result.code}: ${result.stderr}`)
 }
 
+// vm up writes the image summary as a run artifact that outlives the VM, so the contract run deletes its own.
 export async function bringDown(target: Target): Promise<void> {
   const result = await runVm(vmArgs('down', target, []))
   upCount -= 1
+  rmSync(join(PULL_DIR, `${RESERVED_VM}-image.txt`), {force: true})
   if (result.code !== 0) throw new Error(`vm down exited ${result.code}: ${result.stderr}`)
 }
 

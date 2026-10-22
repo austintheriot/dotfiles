@@ -66,7 +66,7 @@ export async function withBaseImage<Result>(options: {window: boolean}, step: (v
   process.once('SIGTERM', onInterrupt)
   process.once('SIGHUP', onHangup)
   try {
-    bootVm(vm, {window: options.window, softnet: false})
+    await bootVm(vm, {window: options.window, softnet: false})
     return await step(vm)
   } finally {
     process.off('SIGINT', onInterrupt)

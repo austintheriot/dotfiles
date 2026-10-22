@@ -11,7 +11,8 @@ export const AGENT_POLL_MS = 2000
 
 export type TartRun = {isAlive(): boolean; kill(): void; logText(): string}
 export type StartTartRun = (vm: string, flags: readonly string[]) => TartRun
-export type Clock = {now(): number; sleep(ms: number): void}
+// sleep blocks the event loop, for waits under the admission lock. wait gives the event loop a turn, for waits after it.
+export type Clock = {now(): number; sleep(ms: number): void; wait(ms: number): Promise<void>}
 
 export type LaunchCheck = {running: boolean; runnerAlive: boolean; elapsedMs: number}
 export type LaunchVerdict = {kind: 'running'} | {kind: 'wait'} | {kind: 'exited'} | {kind: 'hung'}
@@ -42,11 +43,11 @@ export function watchLaunch(vm: string, run: TartRun, isRunning: () => boolean, 
   }
 }
 
-export function watchAgent(vm: string, answers: () => boolean, run: TartRun | undefined, clock: Clock): void {
+export async function watchAgent(vm: string, answers: () => boolean, run: TartRun | undefined, clock: Clock): Promise<void> {
   for (let attempt = 0; attempt < AGENT_ATTEMPTS; attempt++) {
     if (answers()) return
     if (run !== undefined && !run.isAlive()) throw runnerExitError(vm, run.logText())
-    clock.sleep(AGENT_POLL_MS)
+    await clock.wait(AGENT_POLL_MS)
   }
   throw new VmError(`guest agent in ${vm} never answered`, EXIT.unavailable)
 }
@@ -80,7 +81,7 @@ export const startTartRun: StartTartRun = (vm, flags) => {
   }
 }
 
-export const SYSTEM_CLOCK: Clock = {now: () => Date.now(), sleep}
+export const SYSTEM_CLOCK: Clock = {now: () => Date.now(), sleep, wait: ms => Bun.sleep(ms)}
 
 const listedRunning = (vm: string): boolean => readTartList(run(['tart', 'list', '--format', 'json'])).some(entry => entry.name === vm && entry.state === 'running')
 
@@ -90,8 +91,8 @@ export const tartRunFlags = (options: {window: boolean; softnet: boolean}): stri
   ...(options.softnet ? ['--net-softnet'] : [])
 ]
 
-export function bootVm(vm: string, options: {window: boolean; softnet: boolean}): void {
+export async function bootVm(vm: string, options: {window: boolean; softnet: boolean}): Promise<void> {
   const tartRun = startTartRun(vm, tartRunFlags(options))
   watchLaunch(vm, tartRun, () => listedRunning(vm), SYSTEM_CLOCK)
-  watchAgent(vm, () => succeeds(['tart', 'exec', vm, 'true']), tartRun, SYSTEM_CLOCK)
+  await watchAgent(vm, () => succeeds(['tart', 'exec', vm, 'true']), tartRun, SYSTEM_CLOCK)
 }

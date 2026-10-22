@@ -532,6 +532,16 @@ describe('a tart command that hangs under the admission lock', () => {
     expect(world.slots.store.read()).toEqual([])
   })
 
+  test('a stop that hangs while an up undoes its admission skips the delete, warns, and keeps the slot and the reservation that name the VM', async () => {
+    const world = setup({}, [], {owner: SELF, freshTable: WITH_ADMITTER, tart: {launch: 'hangs', stop: 'hangs'}, placement: winPlacement({kind: 'unlicensed'})})
+    expect((await rejectionOf(() => world.prepareAs(winRequest(9)))).exitCode).toBe(EXIT.unavailable)
+    expect(world.tart.bounds.map(bound => bound.verb).filter(verb => verb === 'delete')).toEqual([])
+    expect([...world.tart.table.keys()]).toEqual(['pr-qa-9-win'])
+    expect(world.slots.store.read()).toEqual([{slot: 1, vm: 'pr-qa-9-win', owner: SELF, admitter: ADMITTER}])
+    expect(heldLeases(world).map(entry => (entry.kind === 'known' ? entry.lease : undefined))).toEqual([{version: 2, platform: 'win', pr: 9, slot: 1, owner: SELF, admitter: ADMITTER, audio: WIN_AUDIO}])
+    expect(world.sinks.warnings).toEqual(['could not delete pr-qa-9-win after its admission failed (pr-qa-9-win: tart stop pr-qa-9-win ran longer than its 90 s bound, so vm killed it). The next vm up deletes it'])
+  })
+
   test('a delete that hangs while an up undoes its admission leaves a reservation that the next up clears', async () => {
     const world = setup({}, [], {owner: SELF, freshTable: WITH_ADMITTER, tart: {launch: 'hangs', delete: 'hangs'}, placement: winPlacement({kind: 'unlicensed'})})
     expect((await rejectionOf(() => world.prepareAs(winRequest(9)))).exitCode).toBe(EXIT.unavailable)

@@ -1,4 +1,5 @@
-import {existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {spawnSync} from 'node:child_process'
+import {existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync} from 'node:fs'
 import {join} from 'node:path'
 import {flockOn} from '../admission-lock'
 import {up} from '../commands'
@@ -12,10 +13,16 @@ import {PROCESS_SIGNALS} from '../signals'
 import {fileSlotStore} from '../slots'
 import type {VmState} from '../vm-types'
 
-// Runs a real vm up against files under <dir>. The agent wait is a synchronous sleep that writes agent-waiting first,
-// so a test can send a signal while vm up is inside a synchronous section, the way a real tart wait is.
-const [dir, worktree, waitMs] = process.argv.slice(2)
-if (dir === undefined || worktree === undefined || waitMs === undefined) throw new Error('usage: interrupted-up.ts <dir> <worktree> <agent wait ms>')
+// Runs a real vm up against files under <dir>, and prints READY on stdout when it reaches the step the mode names:
+// agent-wait waits for the agent without blocking the event loop, as the mac platform does, and copy-child runs a
+// child for the checkout copy that fails when a signal kills it, as tart exec does. That child prints READY itself,
+// so a signal sent after READY always finds it running.
+const READY = 'ready'
+const [dir, worktree, mode] = process.argv.slice(2)
+if (dir === undefined || worktree === undefined || (mode !== 'agent-wait' && mode !== 'copy-child')) throw new Error('usage: interrupted-up.ts <dir> <worktree> agent-wait|copy-child')
+
+const ready = (): void => void writeSync(1, `${READY}\n`)
+const LONG_WAIT_MS = 30_000
 
 const vmsDir = join(dir, 'vms')
 mkdirSync(vmsDir, {recursive: true})
@@ -34,9 +41,10 @@ const platform: IPlatform = {
     listVms: () => readdirSync(vmsDir).map(name => ({name, state: stateOf(name) ?? 'missing'})),
     clone: (_base, vm) => writeFileSync(join(vmsDir, vm), 'stopped'),
     launch: vm => writeFileSync(join(vmsDir, vm), 'running'),
-    waitForAgent: () => {
-      writeFileSync(join(dir, 'agent-waiting'), '')
-      Bun.sleepSync(Number(waitMs))
+    waitForAgent: async () => {
+      if (mode !== 'agent-wait') return
+      ready()
+      await Bun.sleep(LONG_WAIT_MS)
     },
     stop: vm => {
       if (stateOf(vm) === undefined) return {ok: false, detail: `${vm} does not exist`}
@@ -52,7 +60,13 @@ const platform: IPlatform = {
     exec: unused('exec'),
     push: unused('push'),
     pull: unused('pull'),
-    copyCheckout: () => writeFileSync(join(dir, 'checkout-copied'), ''),
+    copyCheckout: () => {
+      if (mode === 'copy-child') {
+        const copy = spawnSync('/bin/sh', ['-c', `echo ${READY} && exec /bin/sleep ${LONG_WAIT_MS / 1000}`], {stdio: ['ignore', 'inherit', 'inherit']})
+        if (copy.signal !== null) throw new VmError(`tart exec failed (child signal ${copy.signal})`, EXIT.unavailable)
+      }
+      writeFileSync(join(dir, 'checkout-copied'), '')
+    },
     prepare: () => writeFileSync(join(dir, 'prepared'), ''),
     sync: unused('sync'),
     explainExecFailure: unused('explainExecFailure'),

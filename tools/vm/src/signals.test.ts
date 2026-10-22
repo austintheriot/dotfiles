@@ -24,16 +24,30 @@ describe('onTeardownSignal', () => {
     ['SIGTERM', 143],
     ['SIGHUP', 129]
   ] as const) {
-    test(`on ${signal}, stops listening, runs the teardown once, then raises ${signal} again and exits ${code} only if the raise returns`, () => {
+    test(`on ${signal}, runs the teardown once, stops listening, then raises ${signal} again and exits ${code} only if the raise returns`, () => {
       const signals = createFakeSignals()
-      const seen: {signal: TeardownSignal; listening: TeardownSignal[]}[] = []
-      onTeardownSignal(signals.host, received => void seen.push({signal: received, listening: signals.listening()}))
+      const seen: TeardownSignal[] = []
+      onTeardownSignal(signals.host, received => void seen.push(received))
       expect(deliveredExit(() => signals.deliver(signal))).toBe(code)
-      expect(seen).toEqual([{signal, listening: []}])
+      expect(seen).toEqual([signal])
+      expect(signals.listening()).toEqual([])
       expect(signals.raised).toEqual([signal])
       expect(signals.exits).toEqual([code])
     })
   }
+
+  test('keeps listening during the teardown and ignores a second signal until the teardown ends', () => {
+    const signals = createFakeSignals()
+    const seen: {signal: TeardownSignal; listening: TeardownSignal[]}[] = []
+    onTeardownSignal(signals.host, received => {
+      seen.push({signal: received, listening: signals.listening()})
+      signals.deliver('SIGINT')
+    })
+    expect(deliveredExit(() => signals.deliver('SIGTERM'))).toBe(143)
+    expect(seen).toEqual([{signal: 'SIGTERM', listening: [...TEARDOWN_SIGNALS]}])
+    expect(signals.raised).toEqual(['SIGTERM'])
+    expect(signals.exits).toEqual([143])
+  })
 
   test('raises the signal even when the teardown throws', () => {
     const signals = createFakeSignals()

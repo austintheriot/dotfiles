@@ -1,9 +1,9 @@
 import {describe, expect, test} from 'bun:test'
-import {existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
+import {existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {EXIT} from './config'
-import {createInbox, removeInbox} from './host-files'
+import {EXIT, fontsDir} from './config'
+import {createInbox, removeFonts, removeInbox, removeVmDirectory} from './host-files'
 import {inboxDir} from './host-paths'
 import {vmErrorFrom} from './test-support/vm-error'
 
@@ -133,6 +133,79 @@ describe('removeInbox', () => {
       mkdirSync(join(tree.pullRoot, VM, 'fonts'), {recursive: true})
       expect(vmErrorFrom(() => removeInbox(join(tree.pullRoot, VM, 'fonts'))).exitCode).toBe(EXIT.unavailable)
       expect(existsSync(join(tree.pullRoot, VM, 'fonts'))).toBe(true)
+    })
+  })
+})
+
+describe('removeFonts', () => {
+  test('deletes the fonts directory of one VM and leaves the other VM and the pulled files alone', () => {
+    withTree(tree => {
+      for (const vm of ['pr-qa-1', 'pr-qa-2']) {
+        mkdirSync(fontsDir(vm, tree.pullRoot), {recursive: true})
+        writeFileSync(join(fontsDir(vm, tree.pullRoot), 'ui.woff2'), 'font')
+      }
+      writeFileSync(join(tree.pullRoot, 'pr-qa-1-shot.png'), 'png')
+      removeFonts('pr-qa-1', tree.pullRoot)
+      expect(existsSync(fontsDir('pr-qa-1', tree.pullRoot))).toBe(false)
+      expect(existsSync(join(fontsDir('pr-qa-2', tree.pullRoot), 'ui.woff2'))).toBe(true)
+      expect(existsSync(join(tree.pullRoot, 'pr-qa-1-shot.png'))).toBe(true)
+    })
+  })
+
+  test('succeeds when the VM has no fonts directory', () => {
+    withTree(tree => {
+      mkdirSync(tree.pullRoot)
+      removeFonts('pr-qa-1', tree.pullRoot)
+      expect(readdirSync(tree.pullRoot)).toEqual([])
+    })
+  })
+})
+
+describe('removeVmDirectory', () => {
+  test('deletes the empty directory of the VM and keeps the image summary and the videos beside it', () => {
+    withTree(tree => {
+      mkdirSync(join(tree.pullRoot, VM), {recursive: true})
+      writeFileSync(join(tree.pullRoot, `${VM}-image.txt`), 'image\n')
+      mkdirSync(join(tree.pullRoot, `${VM}-video`))
+      removeVmDirectory(VM, tree.pullRoot)
+      expect(readdirSync(tree.pullRoot).sort()).toEqual([`${VM}-image.txt`, `${VM}-video`])
+    })
+  })
+
+  test('keeps the directory of the VM, and what is in it, when it is not empty', () => {
+    withTree(tree => {
+      mkdirSync(join(tree.pullRoot, VM), {recursive: true})
+      writeFileSync(join(tree.pullRoot, VM, 'left.txt'), 'x')
+      removeVmDirectory(VM, tree.pullRoot)
+      expect(readdirSync(join(tree.pullRoot, VM))).toEqual(['left.txt'])
+    })
+  })
+
+  test('keeps a symlink at the path of the VM directory and its target', () => {
+    withTree(tree => {
+      mkdirSync(tree.pullRoot)
+      symlinkSync(tree.outside, join(tree.pullRoot, VM))
+      removeVmDirectory(VM, tree.pullRoot)
+      expect(lstatSync(join(tree.pullRoot, VM)).isSymbolicLink()).toBe(true)
+      expect(existsSync(tree.outside)).toBe(true)
+    })
+  })
+
+  test('does nothing when the pull directory or the VM directory does not exist', () => {
+    withTree(tree => {
+      removeVmDirectory(VM, tree.pullRoot)
+      mkdirSync(tree.pullRoot)
+      removeVmDirectory(VM, tree.pullRoot)
+      expect(readdirSync(tree.pullRoot)).toEqual([])
+    })
+  })
+
+  test('refuses with 64 when the pull directory is a symlink', () => {
+    withTree(tree => {
+      mkdirSync(join(tree.outside, VM))
+      symlinkSync(tree.outside, tree.pullRoot)
+      expect(vmErrorFrom(() => removeVmDirectory(VM, tree.pullRoot)).exitCode).toBe(EXIT.usage)
+      expect(existsSync(join(tree.outside, VM))).toBe(true)
     })
   })
 })

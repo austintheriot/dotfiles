@@ -113,7 +113,9 @@ export function makeWorktree(): string {
 }
 
 let upCount = 0
+let trackedUp: RunningVm | undefined
 const stopOnSignal = (): void => {
+  trackedUp?.signal('SIGKILL')
   if (upCount > 0) Bun.spawnSync([VM_BIN, 'down', String(CONTRACT_PR)], {env: contractEnv()})
 }
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
@@ -152,5 +154,43 @@ export async function withVm<Result>(target: Target, body: () => Promise<Result>
       if (failure !== undefined) throw new AggregateError([failure, downError], 'the contract body failed, and vm down failed too')
       throw downError
     }
+  }
+}
+
+export type InterruptedUp = {cloneSeen: boolean; exitCode: number; stderr: string; vmLeft: boolean; leaseLeft: boolean}
+
+const CLONE_POLLS = 480
+const CLONE_POLL_MS = 250
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
+// The record of what remains is taken the moment vm up ends, before any cleanup, so the cleanup cannot hide a leak.
+export async function interruptUpAfterClone(target: Target): Promise<InterruptedUp> {
+  const worktree = makeWorktree()
+  const up = startVm(vmArgs('up', target, ['--headless', worktree]))
+  let finished: VmResult | undefined
+  const ended = up.result.then(result => {
+    finished = result
+    return result
+  })
+  trackedUp = up
+  upCount += 1
+  try {
+    let cloneSeen = false
+    for (let poll = 0; poll < CLONE_POLLS && !cloneSeen && finished === undefined; poll++) {
+      cloneSeen = tartHasVm(RESERVED_VM)
+      if (!cloneSeen) await sleep(CLONE_POLL_MS)
+    }
+    if (cloneSeen && finished === undefined) up.signal('SIGINT')
+    else up.signal('SIGKILL')
+    const result = await ended
+    return {cloneSeen, exitCode: result.code, stderr: result.stderr, vmLeft: tartHasVm(RESERVED_VM), leaseLeft: leaseFileExists()}
+  } finally {
+    up.signal('SIGKILL')
+    await ended
+    trackedUp = undefined
+    if (tartHasVm(RESERVED_VM) || leaseFileExists()) await runVm(vmArgs('down', target, []))
+    upCount -= 1
+    rmSync(join(PULL_DIR, `${RESERVED_VM}-image.txt`), {force: true})
+    rmSync(worktree, {recursive: true, force: true})
   }
 }

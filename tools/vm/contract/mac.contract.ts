@@ -6,10 +6,23 @@ import {join} from 'node:path'
 import {z} from 'zod'
 import {EXIT, PULL_DIR, videoDir} from '../src/config'
 import {inboxDir} from '../src/host-paths'
+import {SIGNAL_EXIT} from '../src/signals'
 import {micGrantTable, TCC_DB_PATHS, tccCheckSql, type TccDb} from '../src/image/grants'
-import {bringDown, bringUp, CONTRACT_PR, leaseFileExists, makeWorktree, RESERVED_VM, runVm, runVmThroughHead, skipUnless, skipUnlessAudio, startVm, tartHasVm, vmArgs, withVm, type Target} from './harness'
+import {bringDown, bringUp, CONTRACT_PR, interruptUpAfterClone, leaseFileExists, RESERVED_VM, runVm, runVmThroughHead, skipUnless, skipUnlessAudio, tartHasVm, vmArgs, withVm, type Target} from './harness'
 
-const ListOutput = z.object({data: z.array(z.object({name: z.string(), platform: z.enum(['mac', 'win']), pr: z.number(), state: z.string()}))})
+const ListRow = z
+  .object({
+    name: z.string(),
+    platform: z.enum(['mac', 'win']),
+    pr: z.number().int().positive(),
+    state: z.enum(['stopped', 'running', 'suspended', 'paused', 'transitioning', 'missing']),
+    lease: z.enum(['none', 'owned', 'ownerless', 'unknown']),
+    slot: z.number().int().positive().optional(),
+    audio: z.object({mic: z.enum(['none', 'loopback', 'host']), access: z.enum(['prompt', 'granted'])}).strict().optional(),
+    owner: z.object({pid: z.number().int().positive(), alive: z.boolean()}).strict().optional()
+  })
+  .strict()
+const ListOutput = z.object({data: z.array(ListRow)}).strict()
 const target: Target = {platform: 'mac'}
 const skipReason = skipUnless(target)
 const audioSkipReason = skipUnlessAudio(target, skipReason)
@@ -34,36 +47,22 @@ describe.skipIf(skipReason !== undefined)('mac contract: lifecycle', () => {
     expect(leaseFileExists()).toBe(false)
   })
 
-  test('vm list --json shows the running VM as a mac row inside a data object', async () => {
+  test('vm list --json prints the running VM as a mac row of one data object', async () => {
     await withVm(target, async () => {
       const listed = await runVm(['list', '--json'])
       expect(listed.code).toBe(0)
-      const printed: unknown = JSON.parse(decode(listed.stdout))
-      const parsed = ListOutput.safeParse(printed)
+      const parsed = ListOutput.safeParse(JSON.parse(decode(listed.stdout)))
       expect(parsed.success).toBe(true)
       const row = parsed.success ? parsed.data.data.find(entry => entry.name === RESERVED_VM) : undefined
-      expect(row?.platform).toBe('mac')
-      expect(row?.pr).toBe(CONTRACT_PR)
-      expect(row?.state).toBe('running')
+      expect(row).toEqual({name: RESERVED_VM, platform: 'mac', pr: CONTRACT_PR, state: 'running', lease: 'owned', audio: {mic: 'none', access: 'prompt'}, owner: expect.anything()})
     })
   })
 
-  test('SIGINT to vm up after the clone exists leaves no VM and no lease', async () => {
-    const up = startVm(vmArgs('up', target, ['--headless', makeWorktree()]))
-    try {
-      let cloned = false
-      for (let attempt = 0; attempt < 480 && !cloned; attempt++) {
-        cloned = tartHasVm(RESERVED_VM)
-        if (!cloned) await sleep(250)
-      }
-      expect(cloned).toBe(true)
-      up.signal('SIGINT')
-      await up.result
-    } finally {
-      if (tartHasVm(RESERVED_VM) || leaseFileExists()) await runVm(vmArgs('down', target, []))
-    }
-    expect(tartHasVm(RESERVED_VM)).toBe(false)
-    expect(leaseFileExists()).toBe(false)
+  test('SIGINT to vm up after the clone exists exits 130 and leaves no VM and no lease', async () => {
+    const outcome = await interruptUpAfterClone(target)
+    expect(outcome.cloneSeen).toBe(true)
+    expect(outcome.exitCode).toBe(SIGNAL_EXIT.SIGINT)
+    expect({vmLeft: outcome.vmLeft, leaseLeft: outcome.leaseLeft}).toEqual({vmLeft: false, leaseLeft: false})
   })
 })
 

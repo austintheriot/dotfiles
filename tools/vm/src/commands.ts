@@ -3,12 +3,12 @@ import {basename, join} from 'node:path'
 import type {Command} from './args'
 import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
 import {parseCapacity, type WinCapacity} from './admission'
-import {baseName, LEGACY_BASE, legacyVmName, recordOutput, vmName, type PlatformName, type VmId} from './naming'
+import {baseName, LEGACY_BASE, legacyVmName, PLATFORM_NAMES, recordOutput, vmName, type PlatformName, type VmId} from './naming'
 import {baseMigration} from './base-migration'
 import {planImageBuild} from './image/plan'
 import type {StepPolicy} from './image/steps'
 import {loadSession} from './image/session-store'
-import {DEFAULT_AUDIO, bareVmHint, bareVmLeftBehind, baseState, confirmStopped, describeVms, formatVmList, legacyLeasesToRelease, listRows, planRestart, resolveVm, restartLease, withMic, type Audio, type LeaseRequest, type Owner, type StoredLease} from './lease'
+import {DEFAULT_AUDIO, bareVmHint, bareVmLeftBehind, baseState, confirmStopped, legacyLeasesToRelease, renderList, planRestart, resolveVm, restartLease, withMic, type Audio, type LeaseRequest, type Owner, type StoredLease} from './lease'
 import {
   admitRelaunch,
   createLedger,
@@ -291,13 +291,23 @@ function renderStep(platform: IPlatform, id: VmId, dir: string, vm: string): num
   return rendered.code
 }
 
-function list(hypervisor: IHypervisor, json: boolean): void {
-  const vms = hypervisor.listVms()
-  const leases = FILE_LEASES.read()
-  const slots = FILE_SLOTS.read()
-  const table = processTable()
-  if (json) console.log(JSON.stringify({data: listRows(vms, leases, slots, table)}))
-  else formatVmList(describeVms(vms, leases, table, slots)).forEach(line => console.log(line))
+// A platform whose list fails is skipped, so one broken hypervisor does not hide the VMs of the others.
+export function collectVms(hypervisors: Hypervisors, warn: (message: string) => void): HypervisorVm[] {
+  return PLATFORM_NAMES.flatMap(platform => {
+    const hypervisor = hypervisors[platform]
+    if (hypervisor === undefined) return []
+    try {
+      return hypervisor.listVms()
+    } catch (error) {
+      warn(`${platform} VMs are not listed: ${errorText(error)}`)
+      return []
+    }
+  })
+}
+
+function list(hypervisors: Hypervisors, json: boolean): void {
+  const vms = collectVms(hypervisors, message => console.error(`WARNING: ${message}`))
+  renderList(vms, FILE_LEASES.read(), FILE_SLOTS.read(), processTable(), json).forEach(line => console.log(line))
 }
 
 async function exec(platform: IPlatform, id: VmId, commandLine: string): Promise<number> {
@@ -479,7 +489,7 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
     case 'browser':
       return platform.guest.browser(vmOf(platform, command.id))
     case 'list':
-      list(platform.hypervisor, command.json)
+      list(hypervisors, command.json)
       return 0
     case 'image-build':
       await imageBuild(platform, {checkout: command.checkout, profile: imageProfile(readProfile())})

@@ -80,7 +80,7 @@ function diskRefusal(disk: DiskFacts): Admit {
 }
 
 function ownerTexts(input: AdmitInput): Map<string, string> {
-  return new Map(describeVms(input.vms, input.leases, input.processes).map(row => [row.vm, row.owner]))
+  return new Map(describeVms(input.vms, input.leases, [], input.processes).map(row => [row.vm, row.owner]))
 }
 
 function guestLimit(input: AdmitInput, max: number): Admit {

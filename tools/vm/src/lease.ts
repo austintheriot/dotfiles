@@ -328,29 +328,43 @@ const knownLease = (id: VmId, leases: readonly StoredLease[]): Lease | undefined
 const slotOfVm = (vm: string, lease: Lease | undefined, slots: readonly Slot[]): number | undefined =>
   (lease === undefined ? undefined : slotOf(lease)) ?? slots.find(record => record.vm === vm)?.slot
 
-const withFacts = <Row extends object>(row: Row, slot: number | undefined, audio: Audio | undefined) => ({
+type VmFacts = {vm: HypervisorVm; id: VmId; holder: Holder; slot: number | undefined; audio: Audio | undefined}
+
+const factsOf = (entry: IdentifiedVm, leases: readonly StoredLease[], slots: readonly Slot[], table: readonly Proc[]): VmFacts => {
+  const lease = knownLease(entry.id, leases)
+  return {...entry, holder: decisive(holdersOf(entry.id, leases, table)), slot: slotOfVm(entry.vm.name, lease, slots), audio: lease?.audio}
+}
+
+const withOptional = <Row extends object>(row: Row, slot: number | undefined, audio: Audio | undefined) => ({
   ...row,
   ...(slot === undefined ? {} : {slot}),
   ...(audio === undefined ? {} : {audio})
 })
 
-export function describeVms(vms: readonly HypervisorVm[], leases: readonly StoredLease[], table: readonly Proc[], slots: readonly Slot[] = []): VmRow[] {
-  return identified(vms).map(({vm, id}) => {
-    const holder = decisive(holdersOf(id, leases, table))
-    const lease = knownLease(id, leases)
-    const base = {vm: vm.name, platform: id.platform, state: vm.state, owner: ownerText(holder), stale: staleLease(vm, holder)}
-    return withFacts(base, slotOfVm(vm.name, lease, slots), lease?.audio)
+export function describeVms(vms: readonly HypervisorVm[], leases: readonly StoredLease[], slots: readonly Slot[], table: readonly Proc[]): VmRow[] {
+  return identified(vms).map(entry => {
+    const {vm, id, holder, slot, audio} = factsOf(entry, leases, slots, table)
+    return withOptional({vm: vm.name, platform: id.platform, state: vm.state, owner: ownerText(holder), stale: staleLease(vm, holder)}, slot, audio)
   })
 }
+
+export type LeaseKind = 'none' | 'owned' | 'ownerless' | 'unknown'
 
 export type ListRow = {
   name: string
   platform: PlatformName
   pr: number
   state: VmState
+  lease: LeaseKind
   slot?: number
   audio?: Audio
   owner?: {pid: number; alive: boolean}
+}
+
+const leaseKind = (holder: Holder): LeaseKind => {
+  if (holder.kind === 'live' || holder.kind === 'exited') return 'owned'
+  if (holder.kind === 'unknown-version') return 'unknown'
+  return holder.leased ? 'ownerless' : 'none'
 }
 
 const listedOwner = (holder: Holder): ListRow['owner'] => {
@@ -358,14 +372,20 @@ const listedOwner = (holder: Holder): ListRow['owner'] => {
   return holder.kind === 'exited' ? {pid: holder.owner.pid, alive: false} : undefined
 }
 
+const byPrThenPlatform = (left: ListRow, right: ListRow): number => {
+  if (left.pr !== right.pr) return left.pr - right.pr
+  if (left.platform !== right.platform) return left.platform < right.platform ? -1 : 1
+  return left.name < right.name ? -1 : left.name > right.name ? 1 : 0
+}
+
 export function listRows(vms: readonly HypervisorVm[], leases: readonly StoredLease[], slots: readonly Slot[], table: readonly Proc[]): ListRow[] {
-  const rows = identified(vms).map(({vm, id}): ListRow => {
-    const lease = knownLease(id, leases)
-    const owner = listedOwner(decisive(holdersOf(id, leases, table)))
-    const base = {name: vm.name, platform: id.platform, pr: id.pr, state: vm.state, ...(owner === undefined ? {} : {owner})}
-    return withFacts(base, slotOfVm(vm.name, lease, slots), lease?.audio)
+  const rows = identified(vms).map((entry): ListRow => {
+    const {vm, id, holder, slot, audio} = factsOf(entry, leases, slots, table)
+    const owner = listedOwner(holder)
+    const base = {name: vm.name, platform: id.platform, pr: id.pr, state: vm.state, lease: leaseKind(holder), ...(owner === undefined ? {} : {owner})}
+    return withOptional(base, slot, audio)
   })
-  return rows.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
+  return rows.sort(byPrThenPlatform)
 }
 
 const audioText = (audio: Audio | undefined): string => (audio === undefined ? '-' : `${audio.mic}/${audio.access}`)
@@ -383,6 +403,14 @@ export function formatVmList(rows: VmRow[]): string[] {
     row =>
       `${row.vm.padEnd(widths.vm)}  ${row.platform.padEnd(widths.platform)}  ${row.state.padEnd(widths.state)}  slot ${String(row.slot ?? '-').padEnd(widths.slot)}  audio ${audioText(row.audio).padEnd(widths.audio)}  owner ${row.owner}${row.stale ? `  ${staleMark(row.stale)}` : ''}`
   )
+}
+
+// The text order is the order of the JSON rows, so both outputs list the same VM first.
+export function renderList(vms: readonly HypervisorVm[], leases: readonly StoredLease[], slots: readonly Slot[], table: readonly Proc[], json: boolean): string[] {
+  if (json) return [JSON.stringify({data: listRows(vms, leases, slots, table)})]
+  const order = new Map(listRows(vms, leases, slots, table).map((row, index) => [row.name, index]))
+  const rank = (row: VmRow) => order.get(row.vm) ?? 0
+  return formatVmList(describeVms(vms, leases, slots, table).sort((left, right) => rank(left) - rank(right)))
 }
 
 export type RestartPlan = {kind: 'missing'; vm: string} | {kind: 'refused'; vm: string; reason: string} | {kind: 'restart'; vm: string}

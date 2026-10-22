@@ -4,7 +4,7 @@ import {spawn} from 'node:child_process'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import type {Command} from './args'
-import {commandPlatform, down, execute, orderedSegments, ownedVm, restart, up} from './commands'
+import {collectVms, commandPlatform, down, execute, orderedSegments, ownedVm, restart, up} from './commands'
 import {EXIT, fontsDir} from './config'
 import {inboxDir} from './host-paths'
 import {VmError} from './errors'
@@ -1024,6 +1024,30 @@ describe('execute', () => {
       expect(checked).toEqual([{pr: 7, platform: 'mac'}])
     })
   }
+})
+
+describe('collectVms', () => {
+  const failing: IHypervisor = {...fakeHypervisor(new Map()), listVms: () => { throw new VmError('tart list failed: no hypervisor', EXIT.unavailable) }}
+
+  test('joins the VMs of every enabled platform', () => {
+    const warnings: string[] = []
+    const vms = collectVms({mac: fakeHypervisor(new Map([['pr-qa-1-mac', 'running']])), win: fakeHypervisor(new Map([['pr-qa-1-win', 'stopped']]))}, message => warnings.push(message))
+    expect(vms.map(vm => vm.name)).toEqual(['pr-qa-1-mac', 'pr-qa-1-win'])
+    expect(warnings).toEqual([])
+  })
+
+  test('skips a platform whose list fails and warns with its name and the reason', () => {
+    const warnings: string[] = []
+    const vms = collectVms({mac: fakeHypervisor(new Map([['pr-qa-1-mac', 'running']])), win: failing}, message => warnings.push(message))
+    expect(vms.map(vm => vm.name)).toEqual(['pr-qa-1-mac'])
+    expect(warnings).toEqual(['win VMs are not listed: tart list failed: no hypervisor'])
+  })
+
+  test('lists nothing and warns when every platform fails', () => {
+    const warnings: string[] = []
+    expect(collectVms({mac: failing}, message => warnings.push(message))).toEqual([])
+    expect(warnings.length).toBe(1)
+  })
 })
 
 describe('execute for commands this build cannot run yet', () => {

@@ -186,6 +186,21 @@ describe('removeFonts', () => {
     })
   })
 
+  test('deletes a nested tree and keeps the targets of the symlinks inside it', () => {
+    withTree(tree => {
+      const deep = join(fontsDir(VM, tree.pullRoot), 'one', 'two')
+      mkdirSync(deep, {recursive: true})
+      writeFileSync(join(deep, 'ui.woff2'), 'font')
+      writeFileSync(join(tree.outside, 'keep.woff2'), 'font')
+      symlinkSync(tree.outside, join(deep, 'outside-dir'))
+      symlinkSync(join(tree.outside, 'keep.woff2'), join(fontsDir(VM, tree.pullRoot), 'one', 'outside-file'))
+      removeFonts(fontsDir(VM, tree.pullRoot))
+      expect(existsSync(fontsDir(VM, tree.pullRoot))).toBe(false)
+      expect(readdirSync(tree.outside)).toEqual(['keep.woff2'])
+      expect(readFileSync(join(tree.outside, 'keep.woff2'), 'utf8')).toBe('font')
+    })
+  })
+
   test('deletes a symlink at the fonts path and keeps its target', () => {
     withTree(tree => {
       mkdirSync(join(tree.pullRoot, VM), {recursive: true})

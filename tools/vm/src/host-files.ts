@@ -1,4 +1,4 @@
-import {closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeSync, type Stats} from 'node:fs'
+import {closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeSync, type Stats} from 'node:fs'
 import {randomBytes} from 'node:crypto'
 import {homedir} from 'node:os'
 import {basename, dirname, join} from 'node:path'
@@ -253,19 +253,14 @@ export function createInbox(vm: string, root: string = PULL_DIR): string {
   return inbox
 }
 
-// A symlink or a file at the entry path loses only its name. rmSync never follows a symlink inside the tree it deletes.
+// A symlink or a file at the entry path loses only its name.
 function removeVmEntry(path: string, entry: string, pathOf: (vm: string, root: string) => string, what: string): void {
   const vmDir = dirname(path)
   const root = dirname(vmDir)
   const vm = basename(vmDir)
   if (pathOf(vm, root) !== path) throw new VmError(`refusing to delete ${path}: it is not ${what}`, EXIT.unavailable)
   if (lstatOrUndefined(root) === undefined || lstatOrUndefined(vmDir) === undefined) return
-  inDirectory(pinnedVmDir(vm, root), () => {
-    const stats = lstatOrUndefined(entry)
-    if (stats === undefined) return
-    if (stats.isDirectory()) rmSync(entry, {recursive: true, force: true})
-    else unlinkSync(entry)
-  })
+  removeTree(pinnedVmDir(vm, root), entry)
 }
 
 export const removeInbox = (path: string): void => removeVmEntry(path, INBOX, inboxDir, 'a vm inbox')
@@ -277,8 +272,9 @@ export function createFontsDir(vm: string, root: string = PULL_DIR): string {
   mkdirSync(root, {recursive: true})
   requireRealDirectory(root)
   makeDirectory(join(root, vm), 0o755)
-  inDirectory(pinnedVmDir(vm, root), () => {
-    removeEntry(FONTS)
+  const vmDir = pinnedVmDir(vm, root)
+  removeTree(vmDir, FONTS)
+  inDirectory(vmDir, () => {
     mkdirSync(FONTS, {mode: 0o755})
     enforce(realDirectory(FONTS))
   })
@@ -324,12 +320,23 @@ export function pinnedVideoDir(vm: string, root: string = PULL_DIR): CanonicalDi
   return decision.dir
 }
 
-// Runs in the pinned directory. rmSync never follows a symlink inside the tree it deletes, and unlink deletes only the link.
-function removeEntry(entry: string): void {
-  const stats = lstatOrUndefined(entry)
-  if (stats === undefined) return
-  if (stats.isDirectory()) rmSync(entry, {recursive: true, force: true})
-  else unlinkSync(entry)
+// The agent can write in the tree while vm deletes it. Each directory is entered through inDirectory, which refuses
+// a directory that a symlink replaced, and every unlink and rmdir uses a one-component name, so the delete never
+// leaves the pinned tree. A recursive rmSync walks by path, and a swap during that walk could redirect it.
+// Never call this inside inDirectory: the restore after it chdirs by path and would undo the outer pin.
+function removeTree(dir: CanonicalDir, entry: string): void {
+  const isDirectory = inDirectory(dir, () => {
+    const stats = lstatOrUndefined(entry)
+    if (stats === undefined || stats.isDirectory()) return stats !== undefined
+    unlinkSync(entry)
+    return false
+  })
+  if (!isDirectory) return
+  const decision = pullTargetDecision({canonicalDir: join(dir, entry), isDirectory: true, allowedRoots: [dir]})
+  if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
+  const child = decision.dir
+  inDirectory(child, () => readdirSync('.')).forEach(name => removeTree(child, name))
+  inDirectory(dir, () => rmdirSync(entry))
 }
 
 function readNoFollow(name: string, path: string): string | undefined {
@@ -364,8 +371,8 @@ export function readStartedStep(video: CanonicalDir): StepName | undefined {
 }
 
 export function freshSourcesDir(video: CanonicalDir): CanonicalDir {
+  removeTree(video, VIDEO_SOURCES)
   inDirectory(video, () => {
-    removeEntry(VIDEO_SOURCES)
     mkdirSync(VIDEO_SOURCES, {mode: 0o700})
     enforce(realDirectory(VIDEO_SOURCES))
   })
@@ -378,10 +385,8 @@ export const readSource = (sources: CanonicalDir, name: FileName): string | unde
 
 export function keepSources(video: CanonicalDir, step: StepName): string {
   const kept = `step-${step}`
-  inDirectory(video, () => {
-    removeEntry(kept)
-    renameSync(VIDEO_SOURCES, kept)
-    removeEntry(STARTED_STEP)
-  })
+  removeTree(video, kept)
+  inDirectory(video, () => renameSync(VIDEO_SOURCES, kept))
+  removeTree(video, STARTED_STEP)
   return join(video, kept)
 }

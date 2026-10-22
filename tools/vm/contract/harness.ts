@@ -3,6 +3,7 @@ import {homedir, tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {z} from 'zod'
 import {LEASE_DIR, PULL_DIR} from '../src/config'
+import {withinBound} from './bound'
 import {grantsMediaPerClone} from '../src/image/grants'
 import {readBaseImageState} from '../src/image/host-state'
 import {MAC_BASE, vmName} from '../src/naming'
@@ -183,7 +184,7 @@ export async function interruptUpAfterClone(target: Target): Promise<Interrupted
     }
     if (cloneSeen && finished === undefined) up.signal('SIGINT')
     else up.signal('SIGKILL')
-    const result = await Promise.race([ended, sleep(INTERRUPT_BOUND_MS).then(() => undefined)])
+    const result = await withinBound(ended, INTERRUPT_BOUND_MS)
     return {cloneSeen, exited: result !== undefined, exitCode: result?.code, stderr: result?.stderr ?? '', vmLeft: tartHasVm(RESERVED_VM), leaseLeft: leaseFileExists()}
   } finally {
     try {

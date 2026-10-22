@@ -155,7 +155,7 @@ When the guest agent is not ready and stderr is a terminal, `vm exec` prints a d
 | 73 | Another live session owns that PR's VM (`up`, `restart`, `exec`, `pull`, `push`, `record`, `browser`, `session inject-electron`, `down`), `up` found a VM of that PR that is not stopped and whose lease owner exited (only `vm down <pr> <platform>` clears it, so a retry does not help), `up` or `restart` found the VM in any state except stopped (running, suspended, paused, or transitioning) with no lease, a lease has a newer version than this `vm` reads, another `vm` command held the lock of that VM for 30 s, `pr-qa-base-mac` is running (every image step and `vm up`), or the old `pr-qa-base` is running (`vm image build`) | Wait for it, or ask its owner (`vm list`). For a VM whose owner exited, run the `vm down` command that the message names |
 | 74 | `vm up`, or `restart` of a stopped or suspended VM, found 10 GB or less of spare disk. `up` reclaims abandoned VMs first, so their space counts as free. Or `vm doctor` found 10 GB or less of free disk. Or `exec`, `push`, or `record start` found less than 3 GB of free disk. Or `record stop` could not copy a source file from the guest. Or `vm` could not delete a file or directory under `/tmp/pr-review-qa` (`record stop`, `render`, `down`, `up`), and the message names the path. Or `record stop` or `render` found a file named like a kept segment (`segment-<n>.mov`) with no segment number, so the render cannot order it | For `up`, `restart`, `exec`, `push`, and `record start`: free disk space, then retry. For a failed copy, read the reason it prints. The guest files stay in the VM, and `<vm>-video/incoming/` holds the files that arrived. For a failed delete: fix the permissions of the path it names, or delete that path, then retry. For a segment name: delete or rename that file in the step directory, then run `vm render` |
 | 75 | The host already runs two macOS VMs, the most macOS allows (`up`, or `restart` of a stopped or suspended VM). The admission check or `tart run` reports the limit. Or `up` or `restart` waited 1201 s for the admission lock (see [Admission](#admission)) | Retry later. Never stop another session's VM. A full host can also follow a spent reclaim credit (see [VM ownership](#vm-ownership)): retry, and the next `up` reclaims the VM that this `up` left |
-| 78 | The profile is invalid (`up`, `restart`, every image step, `vm doctor`). A `hostRoots` entry that overlaps the pull deny list makes the profile invalid. Or the profile has no `warm` section (`vm image warm`), or a command names a platform that the profile does not enable | Read the reason it prints, then fix the profile. `vm doctor` shows the same reason |
+| 78 | `VM_PROFILE` is set for `exec`, `pull`, or `record`, which read only the default profile. Or the profile is invalid (`up`, `restart`, every image step, `vm doctor`). A `hostRoots` entry that overlaps the pull deny list makes the profile invalid. Or the profile has no `warm` section (`vm image warm`), or a command names a platform that the profile does not enable | Read the reason it prints, then fix the profile. `vm doctor` shows the same reason |
 | 125 | Reserved for Windows. This build never returns it | |
 | 141 | `exec`: the host reader of stdout closed (for example `vm exec ... \| head`), and `vm` stopped the guest command | Nothing. This is the shell's closed-pipe code |
 
@@ -247,7 +247,7 @@ The agent sandbox config runs `vm exec`, `vm pull`, and `vm record` outside the 
 
 The agent sandbox must not run `vm render` unsandboxed, and must not grant writes to vm's install directory or put an agent-writable directory on the PATH that vm inherits.
 
-`vm` does not enforce that sentence. The sandbox config enforces it. When the config breaks it, the agent can change the code that an unsandboxed `vm` runs. `vm` reads the profile that `VM_PROFILE` names, and an unsandboxed command inherits that variable from the agent. The pull deny list holds no matter which profile `vm` reads. The render runs headless Chrome. No test ran that render under the macOS Seatbelt sandbox.
+`vm` does not enforce that sentence. The sandbox config enforces it. When the config breaks it, the agent can change the code that an unsandboxed `vm` runs. An unsandboxed command inherits the environment of the agent, and the agent can write a profile in `/tmp`. So `vm exec`, `vm pull`, and `vm record` read only `~/.claude/local/vm/profile.json`, which the sandbox cannot write. When `VM_PROFILE` is set, they exit 78 and name it. The pull deny list holds no matter which profile `vm` reads. The render runs headless Chrome. No test ran that render under the macOS Seatbelt sandbox.
 
 ### Exit codes of a refusal
 
@@ -311,13 +311,13 @@ The default on every platform is no microphone: no device connected, and the OS 
 
 | Variable | Effect |
 |---|---|
-| `VM_PROFILE` | The project profile to read. Default: `~/.claude/local/vm/profile.json` |
+| `VM_PROFILE` | The project profile to read. Default: `~/.claude/local/vm/profile.json`. `vm exec`, `vm pull`, and `vm record` refuse it and exit 78, because they run outside the agent sandbox. Unset it for those commands |
 | `QA_VM_OWNER_PID` | The process the VM serves, for callers that are not a Claude session (a scheduler sets it) |
 | `PR_REVIEW_VM_WINDOW=0` | Same as `--headless` on `vm up` and `vm restart` |
 
 ## Project profile
 
-`vm up`, `vm restart`, and the image steps read a project profile. `vm pull --to` reads only its `hostRoots`. If the profile is invalid, `vm pull --to` warns and accepts only `/tmp/pr-review-qa/`. Other commands never read it, so a bad profile cannot break a running QA session. `vm` reads the file that `VM_PROFILE` names, or `~/.claude/local/vm/profile.json`. Keep the profile outside this repository: it names private paths, hosts, and secret names.
+`vm up`, `vm restart`, and the image steps read a project profile. `vm pull --to` reads only its `hostRoots`. If the profile is invalid, `vm pull --to` warns and accepts only `/tmp/pr-review-qa/`. Other commands never read it, so a bad profile cannot break a running QA session. `vm` reads the file that `VM_PROFILE` names, or `~/.claude/local/vm/profile.json`. `vm exec`, `vm pull`, and `vm record` read only `~/.claude/local/vm/profile.json`. When `VM_PROFILE` is set and not empty, they exit 78. Keep the profile outside this repository: it names private paths, hosts, and secret names.
 
 When no profile exists, `vm` copies the whole checkout into `~/wt` and adds no project setup. When the profile is invalid, those commands exit 78 and name the bad field. An unknown key is an error, so a typo cannot fall back to a default without a message.
 

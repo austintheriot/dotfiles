@@ -22,16 +22,20 @@ const MAC_GUEST_LIMIT = 2
 
 export const vmArgs = (verb: string, target: Target, rest: string[]): string[] => [...verb.split(' '), String(CONTRACT_PR), target.platform, ...rest]
 
-const contractEnv = (): Record<string, string> => {
+// vm exec, vm pull, and vm record refuse VM_PROFILE (exit 78), because they run outside the agent sandbox. They read
+// the default profile instead. Every other verb reads a profile that does not exist, so it uses the defaults.
+const UNSANDBOXED_VERBS = ['exec', 'pull', 'record']
+
+const contractEnv = (args: readonly string[]): Record<string, string> => {
   const env: Record<string, string> = {}
-  for (const [name, value] of Object.entries(process.env)) if (value !== undefined) env[name] = value
-  return {...env, VM_PROFILE: join(tmpdir(), 'vm-contract-no-profile.json')}
+  for (const [name, value] of Object.entries(process.env)) if (value !== undefined && name !== 'VM_PROFILE') env[name] = value
+  return UNSANDBOXED_VERBS.includes(args[0] ?? '') ? env : {...env, VM_PROFILE: join(tmpdir(), 'vm-contract-no-profile.json')}
 }
 
 export type RunningVm = {signal: (signal: NodeJS.Signals) => void; result: Promise<VmResult>}
 
 function start(command: string[], stdin: Uint8Array | 'ignore'): RunningVm {
-  const child = Bun.spawn(command, {stdin, stdout: 'pipe', stderr: 'pipe', env: contractEnv()})
+  const child = Bun.spawn(command, {stdin, stdout: 'pipe', stderr: 'pipe', env: contractEnv(command[0] === VM_BIN ? command.slice(1) : [])})
   const result = Promise.all([
     new Response(child.stdout).arrayBuffer().then(buffer => new Uint8Array(buffer)),
     new Response(child.stderr).text(),
@@ -117,7 +121,7 @@ let upCount = 0
 let trackedUp: RunningVm | undefined
 const stopOnSignal = (): void => {
   trackedUp?.signal('SIGKILL')
-  if (upCount > 0) Bun.spawnSync([VM_BIN, 'down', String(CONTRACT_PR)], {env: contractEnv()})
+  if (upCount > 0) Bun.spawnSync([VM_BIN, 'down', String(CONTRACT_PR)], {env: contractEnv(['down'])})
 }
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {

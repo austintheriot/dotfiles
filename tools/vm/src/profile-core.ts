@@ -1,5 +1,6 @@
 import {isAbsolute, join} from 'node:path'
 import {z} from 'zod'
+import type {Command} from './args'
 import {hostRootOverlapDecision} from './host-paths'
 import type {Parsed} from './image/session'
 import {PLATFORM_NAMES, type PlatformName} from './naming'
@@ -125,5 +126,28 @@ export function profileFor(profile: Profile, platform: PlatformName): PlatformPr
       files: provision.files.filter(file => appliesTo(platform, file.platforms, true)).map(({platforms: _listed, ...file}) => file)
     },
     ...(warm === undefined || installs.length === 0 ? {} : {warm: {installs, secretEnv: warm.secretEnv}})
+  }
+}
+
+type CommandKind = Command['kind']
+export type ProfilePathDecision = {ok: true; path: string} | {ok: false; reason: string}
+
+const UNSANDBOXED_KINDS: readonly CommandKind[] = ['exec', 'pull', 'record-start', 'record-stop', 'record-mark', 'record-pause', 'record-resume']
+
+// The sandbox config runs vm exec, vm pull, and vm record outside the agent sandbox. Keep this list equal to that config.
+export const runsOutsideSandbox = (kind: CommandKind): boolean => UNSANDBOXED_KINDS.includes(kind)
+
+// An unsandboxed command inherits the agent's environment, and the agent can write a profile in /tmp. Such a profile
+// could add hostRoots, so an unsandboxed command reads only the default path, which the sandbox cannot write.
+export function profilePathDecision(input: {kind: CommandKind; env: Record<string, string | undefined>; home: string}): ProfilePathDecision {
+  const {kind, env, home} = input
+  if (!runsOutsideSandbox(kind)) return {ok: true, path: resolveProfilePath(env, home)}
+  const defaultPath = resolveProfilePath({}, home)
+  const named = env['VM_PROFILE']
+  if (named === undefined || named === '') return {ok: true, path: defaultPath}
+  const verb = kind.split('-')[0] ?? kind
+  return {
+    ok: false,
+    reason: `vm ${verb} runs outside the agent sandbox, so it reads only ${defaultPath} and refuses VM_PROFILE (set to ${named}): a profile the agent wrote could widen what vm pull writes. Unset VM_PROFILE`
   }
 }

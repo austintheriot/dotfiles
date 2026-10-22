@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {DEFAULT_PROFILE, enabledPlatforms, expandHome, parseProfile, profileFor, resolveProfilePath, type PlatformProfile, type Profile, type WarmConfig} from './profile-core'
+import {DEFAULT_PROFILE, enabledPlatforms, expandHome, parseProfile, profileFor, profilePathDecision, resolveProfilePath, runsOutsideSandbox, type PlatformProfile, type Profile, type WarmConfig} from './profile-core'
 
 const GUARD = {home: '/Users/qa', denied: ['/Users/qa/.cache/pr-review/vm-leases', '/Users/qa/.claude', '/Users/qa/.config', '/Users/qa/.zshrc']}
 const parsed = (json: unknown) => parseProfile(JSON.stringify(json), GUARD)
@@ -90,6 +90,37 @@ describe('resolveProfilePath', () => {
   test('falls back to the machine-local profile', () => {
     expect(resolveProfilePath({}, '/home/me')).toBe('/home/me/.claude/local/vm/profile.json')
     expect(resolveProfilePath({VM_PROFILE: ''}, '/home/me')).toBe('/home/me/.claude/local/vm/profile.json')
+  })
+})
+
+describe('profilePathDecision', () => {
+  const HOME = '/home/me'
+  const DEFAULT_PATH = '/home/me/.claude/local/vm/profile.json'
+  const UNSANDBOXED = ['exec', 'pull', 'record-start', 'record-stop', 'record-mark', 'record-pause', 'record-resume'] as const
+  const SANDBOXED = ['up', 'down', 'restart', 'push', 'render', 'browser', 'doctor', 'list', 'image-build', 'session-inject-electron'] as const
+
+  for (const kind of UNSANDBOXED) {
+    test(`${kind} reads the default profile when VM_PROFILE is unset or empty`, () => {
+      for (const env of [{}, {VM_PROFILE: ''}]) expect(profilePathDecision({kind, env, home: HOME})).toEqual({ok: true, path: DEFAULT_PATH})
+    })
+
+    test(`${kind} refuses a set VM_PROFILE, names it, and says why`, () => {
+      expect(profilePathDecision({kind, env: {VM_PROFILE: '/tmp/agent.json'}, home: HOME})).toEqual({
+        ok: false,
+        reason: `vm ${kind.split('-')[0]} runs outside the agent sandbox, so it reads only ${DEFAULT_PATH} and refuses VM_PROFILE (set to /tmp/agent.json): a profile the agent wrote could widen what vm pull writes. Unset VM_PROFILE`
+      })
+    })
+  }
+
+  for (const kind of SANDBOXED) {
+    test(`${kind} reads the profile that VM_PROFILE names, or the default`, () => {
+      expect(profilePathDecision({kind, env: {VM_PROFILE: '/x/profile.json'}, home: HOME})).toEqual({ok: true, path: '/x/profile.json'})
+      expect(profilePathDecision({kind, env: {}, home: HOME})).toEqual({ok: true, path: DEFAULT_PATH})
+    })
+  }
+
+  test('names exactly exec, pull, and the record verbs as the verbs that run outside the sandbox', () => {
+    expect([...UNSANDBOXED, ...SANDBOXED].filter(runsOutsideSandbox)).toEqual([...UNSANDBOXED])
   })
 })
 

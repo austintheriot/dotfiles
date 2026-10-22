@@ -1,3 +1,4 @@
+import {homedir} from 'node:os'
 import {readdirSync} from 'node:fs'
 import {output, warn} from './proc'
 import {LEASE_DIR} from './config'
@@ -6,6 +7,7 @@ import {hostFreeBytes} from './leases'
 import {parseVmName, PLATFORM_NAMES, type PlatformName} from './naming'
 import type {Registry} from './platform/registry'
 import {profileStatus} from './profile'
+import {resolveProfilePath} from './profile-core'
 import {errorText} from './errors'
 
 function bareLeases(dir: string): string[] {
@@ -69,7 +71,7 @@ export function gatherFacts(env: Record<string, string | undefined>, registry: R
     enabled: registry.enabled,
     ...(requested === undefined ? {} : {requested}),
     perPlatform,
-    profile: profileStatus(env),
+    profile: profileStatus(resolveProfilePath(env, homedir())),
     disk: diskFacts(shell),
     legacy: {bareVms: bareVms(registry), bareLeases: bareLeases(shell.leaseDir)},
     snapshots: snapshotFacts(shell)

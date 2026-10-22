@@ -35,8 +35,6 @@ export function parseProcessTable(output: string): Proc[] {
   })
 }
 
-export const qaVms = (vms: readonly HypervisorVm[]): HypervisorVm[] => vms.filter(vm => parseVmName(vm.name) !== undefined)
-
 // Cloning a base that is not exactly stopped, including a suspended one, copies a disk another process can still write.
 export function baseState(vms: readonly HypervisorVm[], base: string): 'missing' | 'running' | 'stopped' {
   const vm = vms.find(entry => entry.name === base)
@@ -181,12 +179,6 @@ const firstRefusal = (holders: readonly Holder[], caller: Owner | undefined): st
   holders.map(holder => refusalReason(holder, caller)).find(reason => reason !== undefined)
 
 const asClaim = (reason: string | undefined): Claim => (reason === undefined ? {ok: true} : {ok: false, reason})
-
-export function checkOwner(lease: Lease | undefined, caller: Owner | undefined, table: readonly Proc[]): Claim {
-  if (lease === undefined) return {ok: true}
-  const stored: StoredLease = {file: leaseFile(leaseId(lease)), id: leaseId(lease), kind: 'known', lease}
-  return asClaim(refusalReason(leaseHolder(stored, table), caller))
-}
 
 export function checkVmOwner(id: VmId, leases: readonly StoredLease[], caller: Owner | undefined, table: readonly Proc[]): Claim {
   return asClaim(firstRefusal(holdersOf(id, leases, table), caller))

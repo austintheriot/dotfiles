@@ -4,7 +4,6 @@ import type {Slot} from './admission'
 import {
   bareVmLeftBehind,
   baseState,
-  checkOwner,
   claimVm,
   confirmStopped,
   describeVms,
@@ -22,7 +21,6 @@ import {
   checkVmOwner,
   parseStoredLease,
   planRestart,
-  qaVms,
   resolveVm,
   restartLease,
   shouldRelease,
@@ -132,35 +130,6 @@ describe('leaseId', () => {
       {pr: 12, platform: 'mac'},
       {pr: 12, platform: 'win'}
     ])
-  })
-})
-
-describe('checkOwner', () => {
-  const table = [proc(100, 1, 'claude'), proc(200, 1, 'claude')]
-  const self = {pid: 100, started: STARTED}
-
-  test('allows the owner the lease names', () => {
-    expect(checkOwner(raw(1, 100), self, table)).toEqual({ok: true})
-  })
-
-  test('refuses a caller when a different live session holds the lease, and names the holder pid', () => {
-    expect(checkOwner(raw(1, 200), self, table)).toEqual({ok: false, reason: 'pr-qa-1-mac belongs to pid 200, which is still running'})
-  })
-
-  test('allows a caller when the holder exited, because a resumed session gets a new pid', () => {
-    expect(checkOwner(raw(1, 300), self, table)).toEqual({ok: true})
-  })
-
-  test('allows a caller with no known owner on a lease with no owner', () => {
-    expect(checkOwner(rawOwnerless(1), undefined, table)).toEqual({ok: true})
-  })
-
-  test('refuses a caller with no known owner on a lease a live session holds', () => {
-    expect(checkOwner(raw(1, 200), undefined, table)).toEqual({ok: false, reason: 'pr-qa-1-mac belongs to pid 200, which is still running'})
-  })
-
-  test('allows any caller when there is no lease', () => {
-    expect(checkOwner(undefined, undefined, table)).toEqual({ok: true})
   })
 })
 
@@ -642,28 +611,7 @@ describe('confirmStopped', () => {
   })
 })
 
-describe('qaVms', () => {
-  test('keeps only per-PR QA VMs with the state the hypervisor reports', () => {
-    const vms: HypervisorVm[] = [
-      {name: 'pr-qa-1165', state: 'stopped'},
-      {name: 'pr-qa-64420-mac', state: 'running'},
-      {name: 'pr-qa-7', state: 'suspended'},
-      {name: 'pr-qa-9-linux', state: 'stopped'},
-      {name: 'pr-qa-base', state: 'stopped'},
-      {name: 'pr-qa-base-mac', state: 'stopped'},
-      {name: 'ghcr.io/cirruslabs/macos-tahoe-base:latest', state: 'stopped'}
-    ]
-    expect(qaVms(vms)).toEqual([
-      {name: 'pr-qa-1165', state: 'stopped'},
-      {name: 'pr-qa-64420-mac', state: 'running'},
-      {name: 'pr-qa-7', state: 'suspended'}
-    ])
-  })
-
-  test('returns nothing for an empty list', () => {
-    expect(qaVms([])).toEqual([])
-  })
-
+describe('planReclaim of a VM without a lease', () => {
   test('never offers a suspended, paused, or transitioning VM without a lease for reclaim', () => {
     const vms: HypervisorVm[] = [
       {name: 'pr-qa-1-mac', state: 'suspended'},

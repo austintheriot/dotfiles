@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {admit, DISK, diskOk, parseCapacity, planSlotRelease, runningClones, slotCount, type AdmitInput, type DiskFacts, type Slot, type WinCapacity} from './admission'
+import {admit, DISK, diskOk, hardFloorDecision, parseCapacity, planSlotRelease, runningClones, slotCount, type AdmitInput, type DiskFacts, type Slot, type WinCapacity} from './admission'
 import {EXIT} from './config'
 import {leaseId, type Audio, type Lease, type Owner, type Proc, type StoredLease} from './lease'
 import {vmName, type VmId} from './naming'
@@ -164,6 +164,25 @@ describe('the disk decision', () => {
     const vms = [vm('pr-qa-1-win'), vm('pr-qa-2-win', 'stopped'), vm('pr-qa-3-win', 'paused'), vm('pr-qa-base-win-1'), vm('pr-qa-4-mac')]
     expect(runningClones('win', vms)).toEqual({mac: 0, win: 2})
     expect(runningClones('mac', vms)).toEqual({mac: 1, win: 0})
+  })
+})
+
+describe('the hard floor', () => {
+  test('lets a command act at or above the floor', () => {
+    expect(hardFloorDecision(DISK.hardFloorBytes, 'vm exec')).toEqual({ok: true})
+    expect(hardFloorDecision(50 * GB, 'vm push')).toEqual({ok: true})
+  })
+
+  test('refuses below the floor with exit 74 and names the free space', () => {
+    expect(hardFloorDecision(2.5 * GB, 'vm record start')).toEqual({
+      ok: false,
+      code: EXIT.ioErr,
+      reason: 'the host has 2.5 GB free, and vm record start needs at least 3.0 GB. Free disk space, then retry'
+    })
+  })
+
+  test('sits below the vm up threshold', () => {
+    expect(DISK.hardFloorBytes).toBeLessThan(DISK.thresholdBytes)
   })
 })
 

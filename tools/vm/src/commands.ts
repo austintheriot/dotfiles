@@ -2,7 +2,7 @@ import {copyFileSync, existsSync, mkdirSync, readdirSync, rmSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import type {Command} from './args'
 import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
-import {parseCapacity, type WinCapacity} from './admission'
+import {hardFloorDecision, parseCapacity, type WinCapacity} from './admission'
 import {baseName, LEGACY_BASE, legacyVmName, PLATFORM_NAMES, recordOutput, vmName, type PlatformName, type StepName, type VmId} from './naming'
 import {baseMigration} from './base-migration'
 import {planImageBuild} from './image/plan'
@@ -19,6 +19,7 @@ import {
   holdingFonts,
   holdingInbox,
   holdingsOf,
+  hostFreeBytes,
   type Holdings,
   prepareLease,
   processTable,
@@ -463,12 +464,17 @@ export function ownedVm(command: VmCommand): VmId | undefined {
   }
 }
 
+function requireHardFloor(freeBytes: () => number, command: string): void {
+  const decision = hardFloorDecision(freeBytes(), command)
+  if (!decision.ok) throw new VmError(decision.reason, decision.code)
+}
+
 // Test seams. Production passes only hypervisors and takes the defaults for the rest.
-export type ExecuteOptions = {guard?: (id: VmId) => void; hypervisors?: Hypervisors; pullDir?: string; upShell?: UpShell}
+export type ExecuteOptions = {guard?: (id: VmId) => void; hypervisors?: Hypervisors; pullDir?: string; upShell?: UpShell; freeBytes?: () => number}
 
 // Only the commands that set up a VM or the image read the profile, so a bad profile never breaks exec or record.
 export async function execute(command: VmCommand, env: Env, loadProfile: () => Profile, platform: IPlatform, options: ExecuteOptions = {}): Promise<number> {
-  const {guard = (id: VmId) => guardOwner(id, env), hypervisors = hypervisorOf(platform), pullDir = PULL_DIR} = options
+  const {guard = (id: VmId) => guardOwner(id, env), hypervisors = hypervisorOf(platform), pullDir = PULL_DIR, freeBytes = hostFreeBytes} = options
   const upShell = options.upShell ?? {...FILE_UP_SHELL, pullDir}
   const readProfile = () => profileFor(loadProfile(), platform.name)
   const owned = ownedVm(command)
@@ -480,6 +486,7 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       return 0
     }
     case 'exec':
+      requireHardFloor(freeBytes, 'vm exec')
       switch (command.target.platform) {
         case 'mac':
           return exec(platform, command.id, command.commandLine)
@@ -492,9 +499,11 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       pull(platform, command.id, {path: command.path, to: command.to, loadProfile, pullDir})
       return 0
     case 'push':
+      requireHardFloor(freeBytes, 'vm push')
       push(platform, command.id, command.name, command.to, pullDir)
       return 0
     case 'record-start':
+      requireHardFloor(freeBytes, 'vm record start')
       return recordStart(platform, vmOf(platform, command.id), command.step, command.caption, pullDir)
     case 'record-stop':
       return recordStop(platform, command.id, vmOf(platform, command.id), pullDir)

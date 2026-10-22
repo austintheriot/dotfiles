@@ -1850,3 +1850,39 @@ const quietly = async <Result>(action: () => Promise<Result>): Promise<Result> =
     spy.mockRestore()
   }
 }
+
+describe('the hard floor', () => {
+  const FLOOR_COMMANDS: Exclude<Command, {kind: 'doctor'}>[] = [
+    {kind: 'exec', id: MAC_7, commandLine: 'ls', target: {platform: 'mac'}},
+    {kind: 'push', id: MAC_7, name: 'shot.png'},
+    {kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'open'}
+  ]
+
+  for (const command of FLOOR_COMMANDS) {
+    test(`${command.kind} exits 74 below the hard floor, names the free space, and does not act`, async () => {
+      const world = pullWorld()
+      try {
+        const acted: string[] = []
+        const platform: IPlatform = {
+          ...noVmsPlatform,
+          guest: {...untouchedPlatform.guest, exec: async vm => (acted.push(vm), {code: 0, stdoutClosed: false}), push: vm => (acted.push(vm), '/guest/shot.png')},
+          recorder: {...untouchedPlatform.recorder, start: vm => (acted.push(vm), 0)}
+        }
+        const error = await rejectionOf(() => execute(command, {}, noProfile, platform, {guard: () => {}, pullDir: world.pullDir, freeBytes: () => 2 ** 30}))
+        expect(error.exitCode).toBe(EXIT.ioErr)
+        expect(error.message).toContain('the host has 1.0 GB free')
+        expect(acted).toEqual([])
+        expect(readdirSync(world.pullDir)).toEqual([])
+      } finally {
+        world.cleanup()
+      }
+    })
+  }
+
+  test('exec runs at the floor', async () => {
+    const acted: string[] = []
+    const platform: IPlatform = {...noVmsPlatform, guest: {...untouchedPlatform.guest, exec: async vm => (acted.push(vm), {code: 0, stdoutClosed: false})}}
+    await execute(FLOOR_COMMANDS[0] ?? {kind: 'list', json: false}, {}, noProfile, platform, {guard: () => {}, freeBytes: () => 3 * 2 ** 30})
+    expect(acted).toEqual(['pr-qa-7-mac'])
+  })
+})

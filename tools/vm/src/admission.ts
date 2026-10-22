@@ -31,7 +31,17 @@ const headroomBytes = (clones: Record<PlatformName, number>): number =>
 
 const spareBytes = (facts: DiskFacts): number => facts.freeBytes + facts.reclaimableBytes - headroomBytes(facts.runningClones)
 
+const gigabytes = (bytes: number): string => `${(bytes / GB).toFixed(1)} GB`
+
 export const diskOk = (facts: DiskFacts): boolean => spareBytes(facts) > DISK.thresholdBytes
+
+export type FloorDecision = {ok: true} | {ok: false; reason: string; code: 74}
+
+// exec, push, and record start write to the disk that vm up checked, but they never clone, so a lower floor guards them.
+export function hardFloorDecision(freeBytes: number, command: string): FloorDecision {
+  if (freeBytes >= DISK.hardFloorBytes) return {ok: true}
+  return {ok: false, code: 74, reason: `the host has ${gigabytes(freeBytes)} free, and ${command} needs at least ${gigabytes(DISK.hardFloorBytes)}. Free disk space, then retry`}
+}
 
 // A paused or transitioning VM still holds its guest process, and a suspended one has given it up.
 export const holdsGuest = (state: VmState): boolean => state === 'running' || state === 'paused' || state === 'transitioning'
@@ -70,8 +80,6 @@ export const planSlotRelease = (slots: readonly Slot[], vms: readonly Hypervisor
   })
 
 const refuse = (reason: string, code: 73 | 74 | 75): Admit => ({kind: 'refuse', reason, code})
-
-const gigabytes = (bytes: number): string => `${(bytes / GB).toFixed(1)} GB`
 
 function diskRefusal(disk: DiskFacts): Admit {
   const headroom = headroomBytes(disk.runningClones)

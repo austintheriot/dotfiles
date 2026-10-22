@@ -41,7 +41,7 @@ import {keptStepDecision} from './recording-core'
 import type {GuestSetup, HypervisorVm} from './vm-types'
 import type {CanonicalDir} from './host-paths'
 import {fontCopies} from './fonts'
-import {confinedPullDir, createFontsDir, createInbox, createRenderDir, existingVideoDir, forgetStartedStep, installFontFiles, keptStepDir, placeRenderedOutput, removeRenderDir, freshSourcesDir, keepSources, pinnedVideoDir, readSource, readStartedStep, requireFileName, withInboxFile, writeNoFollow, writeStartedStep} from './host-files'
+import {confinedPullDir, createFontsDir, createInbox, createRenderDir, existingVideoDir, installFontFiles, keptStepDir, placeRenderedOutput, removeRenderDir, freshSourcesDir, keepSources, pinnedVideoDir, readSource, requireFileName, withInboxFile, writeNoFollow} from './host-files'
 
 type Env = Record<string, string | undefined>
 
@@ -328,27 +328,18 @@ function renderStep(platform: IPlatform, target: RenderTarget, runner: Runner): 
   return 0
 }
 
-// The StepName brand keeps every step out of host paths. The started-step record lives in host-only state, so record stop
-// keeps only the step that this host started, and the guest or the agent cannot choose another one.
-function recordStart(platform: IPlatform, vm: string, step: StepName, caption: string, paths: RecordPaths): number {
-  pinnedVideoDir(vm, paths.pullDir)
-  const code = platform.recorder.start(vm, step, caption)
-  if (code === 0) writeStartedStep(paths.stateDir, vm, step)
-  return code
+function recordStart(platform: IPlatform, vm: string, step: StepName, caption: string, pullDir: string): number {
+  pinnedVideoDir(vm, pullDir)
+  return platform.recorder.start(vm, step, caption)
 }
 
-type RecordPaths = {pullDir: string; stateDir: string}
-
-function recordStop(platform: IPlatform, id: VmId, vm: string, paths: RecordPaths): number {
-  const {pullDir, stateDir} = paths
+function recordStop(platform: IPlatform, id: VmId, vm: string, pullDir: string): number {
   const video = pinnedVideoDir(vm, pullDir)
-  const started = readStartedStep(stateDir, vm)
   const sources = freshSourcesDir(video)
   const stopped = platform.recorder.stop(vm, (name, fill) => void writeNoFollow(sources, requireFileName(name), fill))
-  const decision = keptStepDecision(started, readSource(sources, requireFileName('recording.json')))
+  const decision = keptStepDecision(readSource(sources, requireFileName('recording.json')))
   if (!decision.ok) throw new VmError(`${decision.reason}. The sources stay in ${sources}`, EXIT.dataErr)
   const kept = keepSources(video, decision.step)
-  forgetStartedStep(stateDir, vm)
   if (stopped.logCount > 0) console.error(`capture stop logs (cause still unknown): ${kept}/stop-*.log`)
   platform.recorder.discard(vm, stopped.guestFiles)
   // stdout keeps the path under the pull directory the caller knows (/tmp, not /private/tmp), as vm pull does.
@@ -527,13 +518,12 @@ function requireHardFloor(freeBytes: () => number, command: string): void {
   if (!decision.ok) throw new VmError(decision.reason, decision.code)
 }
 
-// Test seams. freeBytes and stateDir have no default, so a test cannot reach the real statfs and fail on a nearly full host,
-// and cannot write the host state of the person who runs the tests.
-export type ExecuteOptions = {freeBytes: () => number; stateDir: string; guard?: (id: VmId) => void; hypervisors?: Hypervisors; pullDir?: string; upShell?: UpShell; runner?: Runner}
+// Test seam. freeBytes has no default, so a test cannot reach the real statfs and fail on a nearly full host.
+export type ExecuteOptions = {freeBytes: () => number; guard?: (id: VmId) => void; hypervisors?: Hypervisors; pullDir?: string; upShell?: UpShell; runner?: Runner}
 
 // Only the commands that set up a VM or the image read the profile, so a bad profile never breaks exec or record.
 export async function execute(command: VmCommand, env: Env, loadProfile: () => Profile, platform: IPlatform, options: ExecuteOptions): Promise<number> {
-  const {guard = (id: VmId) => guardOwner(id, env), hypervisors = hypervisorOf(platform), pullDir = PULL_DIR, freeBytes, stateDir, runner = run} = options
+  const {guard = (id: VmId) => guardOwner(id, env), hypervisors = hypervisorOf(platform), pullDir = PULL_DIR, freeBytes, runner = run} = options
   const upShell = options.upShell ?? {...FILE_UP_SHELL, pullDir, freeBytes}
   const readProfile = () => profileFor(loadProfile(), platform.name)
   const owned = ownedVm(command)
@@ -563,9 +553,9 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       return 0
     case 'record-start':
       requireHardFloor(freeBytes, 'vm record start')
-      return recordStart(platform, vmOf(platform, command.id), command.step, command.caption, {pullDir, stateDir})
+      return recordStart(platform, vmOf(platform, command.id), command.step, command.caption, pullDir)
     case 'record-stop':
-      return recordStop(platform, command.id, vmOf(platform, command.id), {pullDir, stateDir})
+      return recordStop(platform, command.id, vmOf(platform, command.id), pullDir)
     case 'render': {
       const vm = vmOf(platform, command.id)
       return renderStep(platform, {id: command.id, video: existingVideoDir(vm, pullDir), step: command.step, vm, pullDir}, runner)

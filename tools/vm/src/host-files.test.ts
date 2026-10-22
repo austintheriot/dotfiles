@@ -3,7 +3,7 @@ import {existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, re
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT, fontsDir} from './config'
-import {createFontsDir, createInbox, installFontFiles, writeImageSummary, freshSourcesDir, keepSources, pinnedVideoDir, forgetStartedStep, readSource, readStartedStep, removeFonts, removeInbox, removeVmDirectory, requireFileName, writeStartedStep} from './host-files'
+import {createFontsDir, createInbox, installFontFiles, writeImageSummary, freshSourcesDir, keepSources, pinnedVideoDir, readSource, removeFonts, removeInbox, removeVmDirectory, requireFileName} from './host-files'
 import {requireStepName} from './naming'
 import {inboxDir} from './host-paths'
 import {vmErrorFrom} from './test-support/vm-error'
@@ -306,26 +306,6 @@ describe('the pinned video directory', () => {
       expect(error.exitCode).toBe(EXIT.usage)
       expect(error.message).toContain('symlink')
       expect(readdirSync(tree.outside)).toEqual([])
-    })
-  })
-
-  test('reads back the step vm record start wrote, and nothing when none was written or after it was forgotten', () => {
-    withTree(tree => {
-      const state = join(tree.base, 'state')
-      expect(readStartedStep(state, VM)).toBeUndefined()
-      writeStartedStep(state, VM, STEP_1)
-      expect(readStartedStep(state, VM)).toBe(STEP_1)
-      forgetStartedStep(state, VM)
-      expect(readStartedStep(state, VM)).toBeUndefined()
-    })
-  })
-
-  test('reads a started-step record that holds a path as no step, so a damaged record cannot name a host path', () => {
-    withTree(tree => {
-      const state = join(tree.base, 'state')
-      writeStartedStep(state, VM, STEP_1)
-      writeFileSync(join(state, 'started-steps', VM), '../../outside')
-      expect(readStartedStep(state, VM)).toBeUndefined()
     })
   })
 

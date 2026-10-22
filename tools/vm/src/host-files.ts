@@ -20,7 +20,7 @@ import {
   type DirectoryKind,
   type FileKind
 } from './host-paths'
-import {stepNameDecision, type StepName} from './naming'
+import type {StepName} from './naming'
 import {expandHome} from './profile-core'
 import {COPY_COMPLETE, type CopyComplete, type InboxFile} from './vm-types'
 
@@ -355,7 +355,6 @@ export function removeVmDirectory(path: string): void {
 }
 
 const VIDEO_SOURCES = 'incoming'
-const STARTED_STEPS = 'started-steps'
 
 export const videoDirName = (vm: string): string => `${vm}-video`
 
@@ -405,34 +404,6 @@ function readNoFollow(name: string, path: string): string | undefined {
   if (opened.kind === 'refused') throw new VmError(`refusing to read ${path}: ${opened.reason}`, EXIT.usage)
   return readOpened(opened, fd => readFileSync(fd, 'utf8'))
 }
-
-// The started steps live in host-only state, never under the pull directory, so neither the agent nor vm pull can write them.
-function startedStepsDir(stateDir: string): CanonicalDir {
-  const dir = join(stateDir, STARTED_STEPS)
-  mkdirSync(dir, {recursive: true, mode: 0o700})
-  requireRealDirectory(dir)
-  const canonical = realpathSync(dir)
-  const decision = pullTargetDecision({canonicalDir: canonical, isDirectory: true, allowedRoots: [canonical]})
-  if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
-  return decision.dir
-}
-
-export function writeStartedStep(stateDir: string, vm: string, step: StepName): void {
-  writeNoFollow(startedStepsDir(stateDir), requireFileName(vm), fd => {
-    writeSync(fd, step)
-    return COPY_COMPLETE
-  })
-}
-
-// Anything but a valid step name reads as no step, so a damaged record can only make record stop refuse.
-export function readStartedStep(stateDir: string, vm: string): StepName | undefined {
-  const dir = startedStepsDir(stateDir)
-  const name = requireFileName(vm)
-  const decision = stepNameDecision(inDirectory(dir, () => readNoFollow(name, join(dir, name))))
-  return decision.ok ? decision.step : undefined
-}
-
-export const forgetStartedStep = (stateDir: string, vm: string): void => removeTree(startedStepsDir(stateDir), requireFileName(vm))
 
 export function freshSourcesDir(video: CanonicalDir): CanonicalDir {
   removeTree(video, VIDEO_SOURCES)

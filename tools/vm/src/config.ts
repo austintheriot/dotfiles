@@ -3,8 +3,6 @@ import {join} from 'node:path'
 
 export const PULL_DIR = '/tmp/pr-review-qa'
 export const LEASE_DIR = join(homedir(), '.cache/pr-review/vm-leases')
-// Host-only state that the agent cannot write, unlike PULL_DIR.
-export const HOST_STATE_DIR = join(homedir(), '.cache/pr-review/vm-host')
 export const VIDEO_DIR = join(import.meta.dir, '..', 'video')
 
 export const SESSION_FILE = join(homedir(), '.config/vm/google-session.enc')

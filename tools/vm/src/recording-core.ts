@@ -1,5 +1,5 @@
 import {z} from 'zod'
-import type {StepName} from './naming'
+import {stepNameDecision, type StepName} from './naming'
 
 export const JsonText = z.string().transform((text, context) => {
   try {
@@ -20,11 +20,12 @@ function guestStep(recordingJson: string | undefined): string | number | undefin
   return parsed.success ? parsed.data.step : undefined
 }
 
-// The guest writes recording.json, so its step is never trusted as a path: vm keeps the step under the name it started itself.
-export function keptStepDecision(started: StepName | undefined, recordingJson: string | undefined): KeptStep {
-  if (started === undefined) return {ok: false, reason: 'vm record start did not record a step for this VM on this host, so vm kept nothing'}
+// The guest writes recording.json, so its step is untrusted. The StepName brand is the guard for every host path built from
+// a step: only a 1 to 32 character name of letters, digits, and dashes passes, so the step cannot name a directory outside.
+export function keptStepDecision(recordingJson: string | undefined): KeptStep {
   const recorded = guestStep(recordingJson)
   if (recorded === undefined) return {ok: false, reason: 'the guest recording.json names no step, so vm kept nothing'}
-  if (String(recorded) !== started) return {ok: false, reason: `the guest recording names step ${JSON.stringify(recorded)}, but vm record start started step ${started}, so vm kept nothing`}
-  return {ok: true, step: started}
+  const decision = stepNameDecision(String(recorded))
+  if (!decision.ok) return {ok: false, reason: `the guest recording names step ${JSON.stringify(recorded)}, which is not a step name (${decision.reason}), so vm kept nothing`}
+  return {ok: true, step: decision.step}
 }

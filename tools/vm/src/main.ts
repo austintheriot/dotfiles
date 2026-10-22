@@ -1,6 +1,6 @@
 import {hostMicRefusal, parseArgs} from './args'
 import {commandPlatform, execute, listVms} from './commands'
-import {EXIT, HOST_STATE_DIR} from './config'
+import {EXIT} from './config'
 import {checkedPlatforms, doctor, printChecks} from './doctor'
 import {bunTooOld, MIN_BUN} from './doctor-core'
 import {createMacPlatform} from './platform/mac'
@@ -38,7 +38,7 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
       console.error(explainRefusal(platform, invalid))
       return platform.code
     }
-    return await execute(parsed.command, env, () => loadProfile(env).profile, platform, {hypervisors: enabledHypervisors(registry), freeBytes: hostFreeBytes, stateDir: HOST_STATE_DIR})
+    return await execute(parsed.command, env, () => loadProfile(env).profile, platform, {hypervisors: enabledHypervisors(registry), freeBytes: hostFreeBytes})
   } catch (error) {
     if (error instanceof VmError) {
       if (error.message !== '') console.error(error.message)

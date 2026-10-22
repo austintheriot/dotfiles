@@ -1,5 +1,6 @@
 import {closeSync, fstatSync, openSync} from 'node:fs'
 import type {Writable} from 'node:stream'
+import {EXIT} from './config'
 import {VmError} from './errors'
 
 type Io = 'inherit' | 'pipe' | 'ignore'
@@ -134,7 +135,7 @@ export function succeeds(command: string[], options: RunOptions = {}): boolean {
 
 export function output(command: string[], options: RunOptions = {}): string {
   const result = run(command, options)
-  if (result.code !== 0) throw new VmError(`${command.slice(0, 3).join(' ')} failed: ${result.stderr.trim()}`, 1)
+  if (result.code !== 0) throw new VmError(`${command.slice(0, 3).join(' ')} failed: ${result.stderr.trim()}`, EXIT.unavailable)
   return result.stdout
 }
 

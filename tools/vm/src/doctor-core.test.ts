@@ -54,6 +54,43 @@ describe('bunTooOld', () => {
 })
 
 describe('diagnose', () => {
+  test('gives every failed row an exit code, so vm doctor never exits 1', () => {
+    const broken: HostFactsWithProfile = {
+      arch: 'x86_64',
+      bunVersion: '1.0.0',
+      tartVersion: undefined,
+      softnet: undefined,
+      ffmpeg: false,
+      ffprobe: false,
+      chrome: false,
+      baseImage: false,
+      onPath: false,
+      image: {steps: {}},
+      sessionStored: false,
+      profile: {kind: 'invalid', path: '/p.json', reason: 'not JSON'}
+    }
+    const exits = diagnose(broken, {disk: {freeBytes: GB}}).map(check => [check.name, check.ok ? 'ok' : check.exit])
+    expect(exits).toEqual([
+      ['profile', EXIT.config],
+      ['Apple silicon', EXIT.unavailable],
+      ['bun', EXIT.unavailable],
+      ['tart', EXIT.unavailable],
+      ['softnet', EXIT.unavailable],
+      ['ffmpeg', EXIT.unavailable],
+      ['Google Chrome', EXIT.unavailable],
+      ['base image', EXIT.noInput],
+      ['image provision', EXIT.noInput],
+      ['image grant', EXIT.noInput],
+      ['image approve', EXIT.noInput],
+      ['image signin', EXIT.noInput],
+      ['loopback driver in base', EXIT.noInput],
+      ['Google session', EXIT.noInput],
+      ['vm on PATH', EXIT.unavailable],
+      ['free disk', EXIT.ioErr]
+    ])
+    expect(diagnose(healthy, {disk: {error: 'EACCES'}}).find(check => check.name === 'free disk')).toMatchObject({ok: false, exit: EXIT.unavailable})
+  })
+
   test('passes every check on a ready Mac', () => {
     expect(diagnose(healthy).every(check => check.ok)).toBe(true)
   })
@@ -174,7 +211,7 @@ describe('diagnose per platform', () => {
   test('checks only the requested platform when it is enabled', () => {
     const checks = diagnose(healthy, {enabled: ['mac', 'win'], requested: 'win', perPlatform: {...factsFor(healthy).perPlatform, win: {platform: 'win', available: false}}})
     expect(names(checks)).not.toContain('tart')
-    expect(checks.find(check => check.name === 'win')?.exit).toBe(EXIT.unavailable)
+    expect(checks.find(check => check.name === 'win')).toMatchObject({ok: false, exit: EXIT.unavailable})
   })
 
   test('names vm image audio mac as the fix for a missing loopback driver marker', () => {

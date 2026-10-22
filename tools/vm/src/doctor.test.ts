@@ -139,21 +139,15 @@ describe('checkedPlatforms', () => {
 })
 
 describe('exitCodeOf', () => {
-  const row = (ok: boolean, exit?: number): Check => ({name: 'row', ok, detail: '', fix: '', ...(exit === undefined ? {} : {exit})})
+  const passed: Check = {name: 'row', ok: true, detail: '', fix: ''}
+  const failed = (exit: number): Check => ({name: 'row', ok: false, detail: '', fix: '', exit})
 
-  test('is 0 when no row failed, even when a passing row carries an exit', () => {
-    expect(exitCodeOf([row(true), row(true, 69)])).toBe(0)
+  test('is 0 when no row failed', () => {
+    expect(exitCodeOf([passed, passed])).toBe(0)
   })
 
-  test('is the exit of the one failed row that has one', () => {
-    expect(exitCodeOf([row(true), row(false, 78)])).toBe(78)
-  })
-
-  test('is 1 for a failed row without an exit', () => {
-    expect(exitCodeOf([row(false)])).toBe(1)
-  })
-
-  test('is the first exit among several failed rows, skipping rows without one', () => {
-    expect(exitCodeOf([row(false), row(false, 69), row(false, 78)])).toBe(69)
+  test('is the exit of the first failed row', () => {
+    expect(exitCodeOf([passed, failed(69), failed(78)])).toBe(69)
+    expect(exitCodeOf([failed(78), passed])).toBe(78)
   })
 })

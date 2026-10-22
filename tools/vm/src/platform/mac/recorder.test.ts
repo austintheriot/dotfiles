@@ -2,7 +2,7 @@ import {describe, expect, test} from 'bun:test'
 import {RECORDER_REFUSED_EXIT} from '../../../video/recording-state'
 import {EXIT} from '../../config'
 import {vmErrorFrom} from '../../test-support/vm-error'
-import {createMacRecorder, stopFailure} from './recorder'
+import {createMacRecorder, stopFailure, stopPaths} from './recorder'
 
 describe('stopFailure', () => {
   test('adds no message when the recorder refused and printed its reason', () => {
@@ -11,10 +11,23 @@ describe('stopFailure', () => {
     expect(error.exitCode).toBe(RECORDER_REFUSED_EXIT)
   })
 
-  test('says the recorder did not stop cleanly when it crashed', () => {
+  test('says the recorder did not stop cleanly when it crashed, with exit 70 and not its own code', () => {
     const error = stopFailure('pr-qa-1', 1)
-    expect(error.message).toBe('the recorder in pr-qa-1 did not stop cleanly')
-    expect(error.exitCode).toBe(1)
+    expect(error.message).toBe('the recorder in pr-qa-1 did not stop cleanly (exit 1)')
+    expect(error.exitCode).toBe(EXIT.software)
+  })
+})
+
+describe('stopPaths', () => {
+  test('reads the source paths the recorder printed', () => {
+    const printed = JSON.stringify({recording: '/r.json', timeline: '/t.jsonl', movies: ['/a.mov']})
+    expect(stopPaths('pr-qa-1', printed)).toEqual({recording: '/r.json', timeline: '/t.jsonl', movies: ['/a.mov'], logs: []})
+  })
+
+  test('refuses output that does not match the protocol with exit 70', () => {
+    const error = vmErrorFrom(() => stopPaths('pr-qa-1', 'stopped\n'))
+    expect(error.exitCode).toBe(EXIT.software)
+    expect(error.message).toBe('the recorder in pr-qa-1 printed an unexpected result: stopped')
   })
 })
 

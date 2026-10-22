@@ -80,7 +80,7 @@ export function createMacHypervisor(runner: Runner = run, deps: LaunchDeps = SYS
     destroy(vm) {
       const deleted = boundedRetryingOnSignal(runner, ['tart', 'delete', vm], TART_DELETE_TIMEOUT_MS, vm, deps.clock)
       if (deleted.code === 0) return
-      const failure = new VmError(`tart delete ${vm} failed: ${deleted.stderr.trim()}`, 1)
+      const failure = new VmError(`tart delete ${vm} failed: ${deleted.stderr.trim()}`, EXIT.unavailable)
       if (confirmStillListed(vm, failure)) throw failure
     },
     rename(vm, to) {

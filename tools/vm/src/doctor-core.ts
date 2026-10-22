@@ -32,7 +32,8 @@ export type DoctorFacts = {
   legacy: {bareVms: readonly string[]; bareLeases: readonly string[]}
 }
 
-export type Check = {name: string; ok: boolean; detail: string; fix: string; exit?: number}
+// A failed row carries the exit code vm doctor returns for it, so a failed row without a code does not type-check.
+export type Check = {name: string; detail: string; fix: string} & ({ok: true} | {ok: false; exit: number})
 
 export function bunTooOld(version: string, minimum: string): boolean {
   const parts = (text: string) => text.split('.').map(part => Number.parseInt(part, 10) || 0)
@@ -41,7 +42,7 @@ export function bunTooOld(version: string, minimum: string): boolean {
   return index !== -1 && (have[index] ?? 0) < (need[index] ?? 0)
 }
 
-const check = (name: string, ok: boolean, detail: string, fix: string, exit?: number): Check => (exit === undefined ? {name, ok, detail, fix} : {name, ok, detail, fix, exit})
+const check = (name: string, ok: boolean, detail: string, fix: string, exit: number): Check => (ok ? {name, ok, detail, fix} : {name, ok, detail, fix, exit})
 
 const DOCTOR_STEPS: readonly string[] = ['provision', 'grant', 'approve', 'signin']
 
@@ -49,11 +50,11 @@ function stepCheck(policy: StepPolicy, image: BaseImageState, now: Date, name: s
   const {step, maxAgeDays} = policy
   const marker = image.steps[step]
   const fix = `vm image ${step} mac`
-  if (marker === undefined) return check(name, false, 'not done', fix)
+  if (marker === undefined) return check(name, false, 'not done', fix, EXIT.noInput)
   const age = markerAgeDays(marker.at, now)
   if (maxAgeDays !== undefined && !isCurrentAge(age, maxAgeDays))
-    return check(name, false, Number.isFinite(age) ? `done ${Math.floor(age)} days ago, and the step lapses after ${maxAgeDays}` : `done at an unreadable date: ${marker.at}`, fix)
-  return check(name, true, `done ${marker.at}`, fix)
+    return check(name, false, Number.isFinite(age) ? `done ${Math.floor(age)} days ago, and the step lapses after ${maxAgeDays}` : `done at an unreadable date: ${marker.at}`, fix, EXIT.noInput)
+  return check(name, true, `done ${marker.at}`, fix, EXIT.noInput)
 }
 
 const GIGABYTE = 1024 ** 3
@@ -68,29 +69,30 @@ function macStepPolicy(step: string): StepPolicy {
 const AUDIO_POLICY = macStepPolicy('audio')
 
 function diskCheck(disk: DoctorFacts['disk']): Check {
-  if ('error' in disk) return check('free disk', false, `could not read the free disk space: ${disk.error}`, 'make the home volume readable, then run vm doctor again')
-  return check('free disk', disk.freeBytes > DISK.thresholdBytes, `${gigabytes(disk.freeBytes)} free (vm up needs more than ${gigabytes(DISK.thresholdBytes)})`, 'free disk space')
+  if ('error' in disk) return check('free disk', false, `could not read the free disk space: ${disk.error}`, 'make the home volume readable, then run vm doctor again', EXIT.unavailable)
+  return check('free disk', disk.freeBytes > DISK.thresholdBytes, `${gigabytes(disk.freeBytes)} free (vm up needs more than ${gigabytes(DISK.thresholdBytes)})`, 'free disk space', EXIT.ioErr)
 }
 
 function macChecks(facts: MacHostFacts, now: Date): Check[] {
   const softnetReady = facts.softnet?.owner === 'root' && facts.softnet.setuid
   return [
-    check('Apple silicon', facts.arch === 'arm64', facts.arch, 'Tart runs macOS guests only on Apple silicon'),
-    check('bun', !bunTooOld(facts.bunVersion, MIN_BUN), `${facts.bunVersion} (needs ${MIN_BUN} or later)`, 'bun upgrade'),
-    check('tart', facts.tartVersion !== undefined, facts.tartVersion ?? 'not found', 'brew install cirruslabs/cli/tart'),
+    check('Apple silicon', facts.arch === 'arm64', facts.arch, 'Tart runs macOS guests only on Apple silicon', EXIT.unavailable),
+    check('bun', !bunTooOld(facts.bunVersion, MIN_BUN), `${facts.bunVersion} (needs ${MIN_BUN} or later)`, 'bun upgrade', EXIT.unavailable),
+    check('tart', facts.tartVersion !== undefined, facts.tartVersion ?? 'not found', 'brew install cirruslabs/cli/tart', EXIT.unavailable),
     check(
       'softnet',
       softnetReady,
       facts.softnet ? `owner ${facts.softnet.owner}, setuid ${facts.softnet.setuid ? 'on' : 'off'}` : 'not found',
-      'setup/install-softnet.sh (asks for your sudo password once)'
+      'setup/install-softnet.sh (asks for your sudo password once)',
+      EXIT.unavailable
     ),
-    check('ffmpeg', facts.ffmpeg && facts.ffprobe, facts.ffmpeg && facts.ffprobe ? 'found' : 'ffmpeg or ffprobe not found', 'brew install ffmpeg'),
-    check('Google Chrome', facts.chrome, facts.chrome ? 'found' : 'not found', 'install Google Chrome: the video editor draws its overlays with it'),
-    check('base image', facts.baseImage, facts.baseImage ? MAC_BASE : `${MAC_BASE} not found`, 'vm image build mac (see setup/README.md)'),
+    check('ffmpeg', facts.ffmpeg && facts.ffprobe, facts.ffmpeg && facts.ffprobe ? 'found' : 'ffmpeg or ffprobe not found', 'brew install ffmpeg', EXIT.unavailable),
+    check('Google Chrome', facts.chrome, facts.chrome ? 'found' : 'not found', 'install Google Chrome: the video editor draws its overlays with it', EXIT.unavailable),
+    check('base image', facts.baseImage, facts.baseImage ? MAC_BASE : `${MAC_BASE} not found`, 'vm image build mac (see setup/README.md)', EXIT.noInput),
     ...MAC_STEPS.filter(policy => DOCTOR_STEPS.includes(policy.step)).map(policy => stepCheck(policy, facts.image, now)),
     stepCheck(AUDIO_POLICY, facts.image, now, 'loopback driver in base'),
     googleSessionCheck(facts),
-    check('vm on PATH', facts.onPath, facts.onPath ? 'found' : 'not found', './install.sh')
+    check('vm on PATH', facts.onPath, facts.onPath ? 'found' : 'not found', './install.sh', EXIT.unavailable)
   ]
 }
 
@@ -105,7 +107,7 @@ function legacyChecks(legacy: DoctorFacts['legacy']): Check[] {
     ...(legacy.bareVms.length === 0 ? [] : [`VMs: ${legacy.bareVms.join(', ')}`]),
     ...(legacy.bareLeases.length === 0 ? [] : [`leases: ${legacy.bareLeases.join(', ')}`])
   ]
-  return [check('bare names left', true, `${parts.join('; ')}. The bare-name compatibility code can go when none are left`, 'stop or delete the bare VMs, and remove the bare lease files')]
+  return [{name: 'bare names left', ok: true, detail: `${parts.join('; ')}. The bare-name compatibility code can go when none are left`, fix: 'stop or delete the bare VMs, and remove the bare lease files'}]
 }
 
 export function diagnose(facts: DoctorFacts, now: Date): Check[] {
@@ -126,14 +128,14 @@ const refusalDetail = (name: PlatformName, profile: ProfileStatus): string =>
 
 function profileCheck(profile: ProfileStatus): Check {
   const fix = 'fix the profile: see "Project profile" in the README'
-  if (profile.kind === 'invalid') return check('profile', false, `${profile.path} is invalid: ${profile.reason}`, fix)
-  if (profile.kind === 'defaults') return check('profile', true, `no ${profile.path}, so vm copies the whole checkout and adds no project setup`, fix)
-  return check('profile', true, profile.path, fix)
+  if (profile.kind === 'invalid') return check('profile', false, `${profile.path} is invalid: ${profile.reason}`, fix, EXIT.config)
+  if (profile.kind === 'defaults') return check('profile', true, `no ${profile.path}, so vm copies the whole checkout and adds no project setup`, fix, EXIT.config)
+  return check('profile', true, profile.path, fix, EXIT.config)
 }
 
 function googleSessionCheck(facts: MacHostFacts): Check {
   const google = facts.image.google
   const detail = google === undefined ? 'never checked' : `${google.state}, checked ${google.at}`
   const stored = facts.sessionStored ? '' : ', no sealed session on the host'
-  return check('Google session', google?.state === 'signed-in' && facts.sessionStored, `${detail}${stored}`, 'vm image signin mac')
+  return check('Google session', google?.state === 'signed-in' && facts.sessionStored, `${detail}${stored}`, 'vm image signin mac', EXIT.noInput)
 }

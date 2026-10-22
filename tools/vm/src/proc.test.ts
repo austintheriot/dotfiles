@@ -1,5 +1,7 @@
 import {describe, expect, test} from 'bun:test'
-import {run, runStreaming, shouldDiagnoseNetwork, stdinCarriesData, stdinKind} from './proc'
+import {EXIT} from './config'
+import {output, run, runStreaming, shouldDiagnoseNetwork, stdinCarriesData, stdinKind} from './proc'
+import {vmErrorFrom} from './test-support/vm-error'
 import {brokenPipeSink, collectingSink} from './test-support/sinks'
 
 describe('stdinKind', () => {
@@ -95,5 +97,13 @@ describe('run and the signal that ended a command', () => {
     expect(run(['/usr/bin/true']).signal).toBeUndefined()
     const killed = run(['/bin/sleep', '5'], {timeoutMs: 100})
     expect({timedOut: killed.timedOut, signal: killed.signal}).toEqual({timedOut: true, signal: undefined})
+  })
+})
+
+describe('output', () => {
+  test('a failed command exits 69, so a known failure never shares exit 1 with a crash', () => {
+    const error = vmErrorFrom(() => output(['/bin/sh', '-c', 'echo broken >&2; exit 3']))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toBe('/bin/sh -c echo broken >&2; exit 3 failed: broken')
   })
 })

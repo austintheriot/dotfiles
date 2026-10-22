@@ -11,7 +11,7 @@ import {tartCopyToFd, tartRun} from './agent-retry'
 
 export function stopFailure(vm: string, code: number): VmError {
   if (code === RECORDER_REFUSED_EXIT) return new VmError('', code)
-  return new VmError(`the recorder in ${vm} did not stop cleanly`, code)
+  return new VmError(`the recorder in ${vm} did not stop cleanly (exit ${code})`, EXIT.software)
 }
 
 const RecorderPaths = z.object({
@@ -21,6 +21,12 @@ const RecorderPaths = z.object({
   logs: z.array(z.string()).default([])
 })
 
+export function stopPaths(vm: string, stdout: string): z.infer<typeof RecorderPaths> {
+  const paths = JsonText.pipe(RecorderPaths).safeParse(stdout)
+  if (!paths.success) throw new VmError(`the recorder in ${vm} printed an unexpected result: ${stdout.trim()}`, EXIT.software)
+  return paths.data
+}
+
 const CLI = [VM_BUN, `${VM_VIDEO_TOOLS}/cli.ts`]
 const inherit = {stdout: 'inherit', stderr: 'inherit'} as const
 
@@ -29,19 +35,18 @@ const inherit = {stdout: 'inherit', stderr: 'inherit'} as const
 function stop(vm: string, save: SaveSource): StoppedRecording {
   const stopped = tartRun(['tart', 'exec', vm, ...CLI, 'stop'], {stderr: 'inherit'})
   if (stopped.code !== 0) throw stopFailure(vm, stopped.code)
-  const paths = JsonText.pipe(RecorderPaths).safeParse(stopped.stdout)
-  if (!paths.success) throw new VmError(`the recorder in ${vm} printed an unexpected result: ${stopped.stdout.trim()}`, 1)
+  const paths = stopPaths(vm, stopped.stdout)
   const fetch = (from: string, to: string) =>
     save(to, fd => {
       const copied = tartCopyToFd(['tart', 'exec', vm, 'cat', from], fd)
       if (copied.code !== 0) throw new VmError(`could not copy ${from} from ${vm}`, EXIT.noInput)
       return COPY_COMPLETE
     })
-  fetch(paths.data.recording, 'recording.json')
-  fetch(paths.data.timeline, 'timeline.jsonl')
-  paths.data.movies.forEach((movie, index) => fetch(movie, `segment-${index + 1}.mov`))
-  paths.data.logs.forEach((log, index) => fetch(log, `stop-${index + 1}.log`))
-  return {guestFiles: [...paths.data.movies, ...paths.data.logs], logCount: paths.data.logs.length}
+  fetch(paths.recording, 'recording.json')
+  fetch(paths.timeline, 'timeline.jsonl')
+  paths.movies.forEach((movie, index) => fetch(movie, `segment-${index + 1}.mov`))
+  paths.logs.forEach((log, index) => fetch(log, `stop-${index + 1}.log`))
+  return {guestFiles: [...paths.movies, ...paths.logs], logCount: paths.logs.length}
 }
 
 function discard(vm: string, guestFiles: readonly string[]): void {

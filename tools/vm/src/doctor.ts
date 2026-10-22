@@ -71,8 +71,8 @@ export const doctor = (env: Record<string, string | undefined>, registry: Regist
 export const checkedPlatforms = (registry: Registry, requested: PlatformName | undefined): readonly PlatformName[] => requested === undefined ? registry.enabled : [requested]
 
 export function exitCodeOf(checks: readonly Check[]): number {
-  const missing = checks.filter(check => !check.ok)
-  return missing.length === 0 ? 0 : (missing.find(check => check.exit !== undefined)?.exit ?? 1)
+  for (const check of checks) if (!check.ok) return check.exit
+  return 0
 }
 
 export function printChecks(checks: Check[], checked: readonly PlatformName[]): number {

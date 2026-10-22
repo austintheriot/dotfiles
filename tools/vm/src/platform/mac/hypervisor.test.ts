@@ -42,7 +42,7 @@ describe('destroy', () => {
     const tart = createFakeTart({'pr-qa-1': 'stopped'}, {delete: 'fails'})
     const error = vmErrorFrom(() => createMacHypervisor(tart.runner).destroy('pr-qa-1'))
     expect(error.message).toBe('tart delete pr-qa-1 failed: failed to delete "pr-qa-1": resource busy')
-    expect(error.exitCode).toBe(1)
+    expect(error.exitCode).toBe(EXIT.unavailable)
     expect(tart.table.has('pr-qa-1')).toBe(true)
   })
 

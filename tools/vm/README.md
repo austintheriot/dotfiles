@@ -241,7 +241,17 @@ A later change deletes the bare-name and v1 code. It goes only when `vm doctor` 
 
 ## Host file rules
 
-`vm pull`, `vm push`, and `vm record` can run outside the agent sandbox, so `vm` enforces these rules itself. Every refusal exits 64, except a missing file, which exits 66, and a record step that differs, which exits 65.
+### Threat model
+
+The agent sandbox config runs `vm exec`, `vm pull`, and `vm record` outside the sandbox. Every other `vm` command runs inside it, `vm render` too. The agent runs as the same user as `vm`. It can write `~/.cache/pr-review`, `/tmp`, and `~/.bun`. So an unsandboxed `vm` command trusts nothing in a directory that the agent can write. It keeps no state there that decides what it does next. It opens each file there without following a link, and it never writes outside the directories that these rules name. Work that reads files the agent chose, such as the render, runs inside the sandbox, so the sandbox read rules apply to it.
+
+The agent sandbox must not run `vm render` unsandboxed, and must not grant writes to vm's install directory or put an agent-writable directory on the PATH that vm inherits.
+
+`vm` does not enforce that sentence. The sandbox config enforces it. When the config breaks it, the agent can change the code that an unsandboxed `vm` runs. `vm` reads the profile that `VM_PROFILE` names, and an unsandboxed command inherits that variable from the agent. The pull deny list holds no matter which profile `vm` reads. The render runs headless Chrome. No test ran that render under the macOS Seatbelt sandbox.
+
+### Exit codes of a refusal
+
+Every refusal exits 64, except a missing file, which exits 66, and a guest recording step that is not a step name, which exits 65.
 
 ### Reads in a directory that the agent can write
 

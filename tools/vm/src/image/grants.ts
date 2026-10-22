@@ -3,7 +3,7 @@ export type TccClient = {kind: 'path'; path: string} | {kind: 'bundle'; id: stri
 export type TccGrant = {db: TccDb; service: string; client: TccClient; target?: string}
 
 const AGENT_SYSTEM_SERVICES = ['kTCCServiceScreenCapture', 'kTCCServicePostEvent', 'kTCCServiceListenEvent', 'kTCCServiceAccessibility', 'kTCCServiceSystemPolicyAllFiles']
-const AGENT_BOTH_DB_SERVICES = ['kTCCServiceAudioCapture', 'kTCCServiceMicrophone']
+const MICROPHONE = 'kTCCServiceMicrophone'
 const APPLE_EVENT_TARGETS = ['com.apple.systemevents', 'com.apple.finder', 'com.google.Chrome', 'com.github.Electron']
 const CAPTURE_APPS = ['com.google.Chrome', 'com.github.Electron']
 
@@ -12,10 +12,9 @@ export function grantTable(agentPath: string): TccGrant[] {
   const terminal: TccClient = {kind: 'bundle', id: 'com.apple.Terminal'}
   return [
     ...AGENT_SYSTEM_SERVICES.map((service): TccGrant => ({db: 'system', service, client: agent})),
-    ...(['system', 'user'] as const).flatMap(db => AGENT_BOTH_DB_SERVICES.map((service): TccGrant => ({db, service, client: agent}))),
+    ...(['system', 'user'] as const).map((db): TccGrant => ({db, service: 'kTCCServiceAudioCapture', client: agent})),
     ...APPLE_EVENT_TARGETS.map((target): TccGrant => ({db: 'user', service: 'kTCCServiceAppleEvents', client: agent, target})),
     ...CAPTURE_APPS.flatMap((id): TccGrant[] => [
-      {db: 'user', service: 'kTCCServiceMicrophone', client: {kind: 'bundle', id}},
       {db: 'user', service: 'kTCCServiceCamera', client: {kind: 'bundle', id}},
       {db: 'system', service: 'kTCCServiceScreenCapture', client: {kind: 'bundle', id}}
     ]),
@@ -23,6 +22,20 @@ export function grantTable(agentPath: string): TccGrant[] {
     {db: 'system', service: 'kTCCServiceSystemPolicyAllFiles', client: terminal},
     {db: 'user', service: 'kTCCServiceAppleEvents', client: terminal, target: 'com.apple.systemevents'}
   ]
+}
+
+// A fresh clone has no microphone permission. vm up --mic-access granted applies these rows to that clone only.
+export function micGrantTable(agentPath: string): TccGrant[] {
+  const agent: TccClient = {kind: 'path', path: agentPath}
+  return [
+    ...(['system', 'user'] as const).map((db): TccGrant => ({db, service: MICROPHONE, client: agent})),
+    ...CAPTURE_APPS.map((id): TccGrant => ({db: 'user', service: MICROPHONE, client: {kind: 'bundle', id}}))
+  ]
+}
+
+export const TCC_DB_PATHS: Record<TccDb, string> = {
+  system: '/Library/Application Support/com.apple.TCC/TCC.db',
+  user: '$HOME/Library/Application Support/com.apple.TCC/TCC.db'
 }
 
 export const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`
@@ -51,6 +64,9 @@ const grantMatch = (grant: TccGrant) => {
   const client = grant.client.kind === 'path' ? grant.client.path : grant.client.id
   return `(service = ${sqlString(grant.service)} AND client = ${sqlString(client)} AND indirect_object_identifier = ${sqlString(grant.target ?? 'UNUSED')})`
 }
+
+// A base granted before microphone access moved to the clone still holds these rows, so the grant step removes them.
+export const MIC_REVOKE_SQL = `DELETE FROM access WHERE service = ${sqlString(MICROPHONE)};`
 
 export function tccCheckSql(grants: readonly TccGrant[]): Record<TccDb, string> {
   const forDb = (db: TccDb) => {

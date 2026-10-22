@@ -85,6 +85,8 @@ export const SYSTEM_CLOCK: Clock = {now: () => Date.now(), sleep, wait: ms => Bu
 
 const listedRunning = (vm: string): boolean => readTartList(run(['tart', 'list', '--format', 'json'])).some(entry => entry.name === vm && entry.state === 'running')
 
+// Tart's virtual sound input passes through to the host microphone, and opening it hangs the guest's Core Audio,
+// so getUserMedia never resolves. The only guest input is the BlackHole loopback that vm up --mic loopback connects.
 export const tartRunFlags = (options: {window: boolean; softnet: boolean}): string[] => [
   ...(options.window ? [] : ['--no-graphics']),
   '--no-audio',

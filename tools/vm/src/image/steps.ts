@@ -9,6 +9,7 @@ export const APPROVE_MAX_AGE_DAYS = 28
 export const MAC_STEPS: readonly StepPolicy[] = [
   {step: 'provision', rerun: 'when-due', invalidatesLater: true},
   {step: 'grant', rerun: 'when-due'},
+  {step: 'audio', rerun: 'when-due'},
   {
     step: 'approve',
     rerun: 'when-due',

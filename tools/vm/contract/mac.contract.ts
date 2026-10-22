@@ -5,10 +5,12 @@ import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT, PULL_DIR, videoDir} from '../src/config'
 import {inboxDir} from '../src/host-paths'
-import {bringDown, bringUp, leaseFileExists, RESERVED_VM, runVm, runVmThroughHead, skipUnless, tartHasVm, vmArgs, withVm, type Target} from './harness'
+import {micGrantTable, TCC_DB_PATHS, tccCheckSql, type TccDb} from '../src/image/grants'
+import {bringDown, bringUp, leaseFileExists, RESERVED_VM, runVm, runVmThroughHead, skipUnless, skipUnlessAudio, tartHasVm, vmArgs, withVm, type Target} from './harness'
 
 const target: Target = {platform: 'mac'}
 const skipReason = skipUnless(target)
+const audioSkipReason = skipUnlessAudio(target, skipReason)
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 const guestHash = (output: Uint8Array) => decode(output).trim().split(/\s+/)[0] ?? ''
@@ -163,5 +165,46 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
       rmSync(output, {force: true})
       rmSync(videoDir(RESERVED_VM), {recursive: true, force: true})
     }
+  })
+})
+
+const guestAgent = async (): Promise<string> => {
+  const resolved = await exec('realpath "$(command -v tart-guest-agent)"')
+  expect(resolved.code).toBe(0)
+  return decode(resolved.stdout).trim()
+}
+
+const grantedMicRows = async (agent: string, db: TccDb): Promise<string> => {
+  const counted = await exec(`sudo sqlite3 "${TCC_DB_PATHS[db]}"`, new TextEncoder().encode(tccCheckSql(micGrantTable(agent))[db]))
+  expect(counted.code).toBe(0)
+  return decode(counted.stdout).trim()
+}
+
+const listsBlackHole = async (): Promise<boolean> => {
+  const listed = await exec('system_profiler SPAudioDataType')
+  expect(listed.code).toBe(0)
+  return decode(listed.stdout).includes('BlackHole')
+}
+
+describe.skipIf(audioSkipReason !== undefined)('mac contract: audio', () => {
+  test('a VM has no microphone input and no microphone permission by default', async () => {
+    await withVm(target, async () => {
+      expect(await listsBlackHole()).toBe(false)
+      const agent = await guestAgent()
+      expect([await grantedMicRows(agent, 'system'), await grantedMicRows(agent, 'user')]).toEqual(['0', '0'])
+    })
+  })
+
+  test('--mic loopback --mic-access granted connects BlackHole and grants every microphone row', async () => {
+    await withVm(
+      target,
+      async () => {
+        expect(await listsBlackHole()).toBe(true)
+        const agent = await guestAgent()
+        const expected = (db: TccDb) => String(micGrantTable(agent).filter(grant => grant.db === db).length)
+        expect([await grantedMicRows(agent, 'system'), await grantedMicRows(agent, 'user')]).toEqual([expected('system'), expected('user')])
+      },
+      ['--mic', 'loopback', '--mic-access', 'granted']
+    )
   })
 })

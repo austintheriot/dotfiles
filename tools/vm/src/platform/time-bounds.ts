@@ -14,3 +14,9 @@ export const LAUNCH_POLL_MS = 500
 // A guest agent that takes the connection and never finishes the exec would hold the agent wait without a limit,
 // and a signal to the vm pid waits for the probe to end.
 export const AGENT_PROBE_TIMEOUT_MS = 10_000
+
+// Not measured: moving one plug-in directory and restarting coreaudiod. The device check polls for up to 10 s itself.
+export const MIC_DEVICE_TIMEOUT_MS = 30_000
+export const MIC_CHECK_TIMEOUT_MS = 30_000
+// Not measured: one sqlite3 write to a TCC database, or one lookup of the guest agent path.
+export const MIC_GRANT_TIMEOUT_MS = 30_000

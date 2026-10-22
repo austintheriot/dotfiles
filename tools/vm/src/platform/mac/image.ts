@@ -1,19 +1,19 @@
-import {chromePolicyDigest} from '../../image/grants'
 import {MAC_STEPS, type StepInputs} from '../../image/steps'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
 import type {IImageBuilder, IImageSession, ImageProfile, ImageRequest} from '../types'
 import {approveStep} from './approve'
+import {AUDIO_INPUTS, audioStep} from './audio'
 import {readMarkers, withBaseImage} from './base-image'
-import {agentPath, grantStep, LOCAL_NETWORK_SCRIPTED} from './grant'
+import {agentPath, grantInputs, grantStep} from './grant'
 import {BUN_VERSION, provisionStep, readProvisionFiles} from './provision'
 import {signinStep} from './signin'
 import {tartExec} from './tart-exec'
 import {planWarm, warmStep, type WarmPlan} from './warm'
 
-type MacStep = 'provision' | 'grant' | 'approve' | 'warm' | 'signin'
+type MacStep = 'provision' | 'grant' | 'audio' | 'approve' | 'warm' | 'signin'
 
-export const MAC_STEP_NAMES: readonly MacStep[] = ['provision', 'grant', 'approve', 'warm', 'signin']
+export const MAC_STEP_NAMES: readonly MacStep[] = ['provision', 'grant', 'audio', 'approve', 'warm', 'signin']
 
 const WINDOWED: ReadonlySet<MacStep> = new Set(['approve', 'signin'])
 
@@ -33,6 +33,8 @@ async function runMacStep(vm: string, step: MacStep, profile: ImageProfile, warm
       return provisionStep(vm, readProvisionFiles(profile.provisionFiles))
     case 'grant':
       return grantStep(vm, profile.mediaOrigins)
+    case 'audio':
+      return audioStep(vm)
     case 'approve':
       return approveStep(vm, profile.mediaOrigins)
     case 'warm':
@@ -48,7 +50,8 @@ async function runMacStep(vm: string, step: MacStep, profile: ImageProfile, warm
 function currentInputs(vm: string, profile: ImageProfile, warm: WarmPlan | undefined): Partial<Record<MacStep, StepInputs>> {
   return {
     provision: {bun: BUN_VERSION},
-    grant: {agent: agentPath(vm), localNetwork: String(LOCAL_NETWORK_SCRIPTED), policy: chromePolicyDigest(profile.mediaOrigins)},
+    grant: grantInputs(agentPath(vm), profile.mediaOrigins),
+    audio: AUDIO_INPUTS,
     approve: {chrome: chromeVersion(vm)},
     ...(warm === undefined ? {} : {warm: warm.inputs})
   }

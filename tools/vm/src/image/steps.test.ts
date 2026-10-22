@@ -21,7 +21,7 @@ describe('parseMarkerListing', () => {
 
 describe('MAC_STEPS', () => {
   test('lists the mac steps in build order', () => {
-    expect(stepNames(MAC_STEPS)).toEqual(['provision', 'grant', 'approve', 'warm', 'signin'])
+    expect(stepNames(MAC_STEPS)).toEqual(['provision', 'grant', 'audio', 'approve', 'warm', 'signin'])
   })
 })
 

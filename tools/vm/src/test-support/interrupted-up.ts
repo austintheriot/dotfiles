@@ -97,5 +97,5 @@ const shell: UpShell = {
   signals: PROCESS_SIGNALS
 }
 
-await up(platform, {pr: 12, platform: 'mac'}, worktree, false, {}, profileFor(DEFAULT_PROFILE, 'mac'), shell)
+await up(platform, {pr: 12, platform: 'mac'}, worktree, {window: false, audio: {mic: 'none', access: 'prompt'}}, {}, profileFor(DEFAULT_PROFILE, 'mac'), shell)
 writeFileSync(join(dir, 'up-returned'), '')

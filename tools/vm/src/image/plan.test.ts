@@ -5,8 +5,8 @@ import {MAC_STEPS, type StepPolicy} from './steps'
 const now = new Date('2026-10-14T12:00:00.000Z')
 const marker = (inputs: Record<string, string> = {}, at = '2026-10-14T10:00:00.000Z') => ({at, inputs})
 const daysBefore = (days: number) => new Date(now.getTime() - days * 24 * 60 * 60 * 1000).toISOString()
-const done = {provision: marker({bun: '1.3.14'}), grant: marker({agent: '/a', localNetwork: 'false'}), approve: marker({chrome: '141'}), warm: marker({lock: 'aa'}), signin: marker()}
-const current = {provision: {bun: '1.3.14'}, grant: {agent: '/a', localNetwork: 'false'}, approve: {chrome: '141'}, warm: {lock: 'aa'}}
+const done = {provision: marker({bun: '1.3.14'}), grant: marker({agent: '/a', localNetwork: 'false'}), audio: marker({driver: 'BlackHole2ch.driver'}), approve: marker({chrome: '141'}), warm: marker({lock: 'aa'}), signin: marker()}
+const current = {provision: {bun: '1.3.14'}, grant: {agent: '/a', localNetwork: 'false'}, audio: {driver: 'BlackHole2ch.driver'}, approve: {chrome: '141'}, warm: {lock: 'aa'}}
 const options = {checkout: true, now}
 const plan = (markers: Parameters<typeof planImageBuild>[1], inputs: Parameters<typeof planImageBuild>[2], planOptions = options) => planImageBuild(MAC_STEPS, markers, inputs, planOptions)
 
@@ -16,11 +16,17 @@ describe('planImageBuild over MAC_STEPS', () => {
   })
 
   test('runs every step on a fresh image, skipping warm without a checkout', () => {
-    expect(plan({}, {}, {checkout: false, now})).toEqual({run: ['provision', 'grant', 'approve', 'signin'], skipped: [{step: 'warm', reason: 'no --checkout given'}]})
+    expect(plan({}, {}, {checkout: false, now})).toEqual({run: ['provision', 'grant', 'audio', 'approve', 'signin'], skipped: [{step: 'warm', reason: 'no --checkout given'}]})
   })
 
   test('reruns grant when the agent path changed', () => {
     expect(plan(done, {...current, grant: {agent: '/b', localNetwork: 'false'}}).run).toEqual(['grant', 'signin'])
+  })
+
+  test('installs the loopback driver on a base built before the audio step', () => {
+    const {audio, ...before} = done
+    expect(audio).toBeDefined()
+    expect(plan(before, current).run).toEqual(['audio', 'signin'])
   })
 
   test('reruns approve when Chrome changed', () => {
@@ -28,7 +34,7 @@ describe('planImageBuild over MAC_STEPS', () => {
   })
 
   test('runs every later step after provision', () => {
-    expect(plan({...done, provision: marker({bun: '1.3.0'})}, current).run).toEqual(['provision', 'grant', 'approve', 'warm', 'signin'])
+    expect(plan({...done, provision: marker({bun: '1.3.0'})}, current).run).toEqual(['provision', 'grant', 'audio', 'approve', 'warm', 'signin'])
   })
 
   test('skips a due warm without a checkout', () => {

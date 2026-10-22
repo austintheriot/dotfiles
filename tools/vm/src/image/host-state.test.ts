@@ -78,6 +78,19 @@ describe('host image state per base', () => {
     }
   })
 
+  test('an audio marker, which v1 does not know, keeps the file readable by v1 and reads back under pr-qa-base-mac', () => {
+    const world = stateWorld()
+    try {
+      recordMarker('pr-qa-base-mac', 'grant', marker('g'), world.file)
+      recordMarker('pr-qa-base-mac', 'audio', marker('a'), world.file)
+      const v1 = V1HostImageState.safeParse(JSON.parse(readFileSync(world.file, 'utf8')))
+      expect(v1.success ? v1.data : v1.error.message).toEqual({steps: {grant: marker('g')}})
+      expect(readHostImageState(world.file).bases).toEqual({'pr-qa-base-mac': {steps: {grant: marker('g'), audio: marker('a')}}})
+    } finally {
+      world.cleanup()
+    }
+  })
+
   test('a v1 write after a new write reads back under pr-qa-base-mac', () => {
     const world = stateWorld()
     try {

@@ -2,6 +2,7 @@ import {mkdirSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {PULL_DIR, VIDEO_DIR} from '../../config'
 import {MAC_BASE} from '../../naming'
+import {applyAudio} from './audio'
 import {startChrome} from './chrome'
 import {readBaseImageState} from '../../image/host-state'
 import {stepWarnings} from '../../image/plan'
@@ -15,16 +16,6 @@ import {inputShimScript} from './checkout'
 import {CHROME_PORT, VM_SCREEN, VM_TOOL_FILES, VM_VIDEO_TOOLS} from './constants'
 import {strayChromePids} from './stray-chrome'
 import {tartExec} from './tart-exec'
-
-// Tart's virtual sound input passes through to the host microphone, and opening it hangs the guest's
-// Core Audio, so getUserMedia never resolves. The VM runs with --no-audio and BlackHole 2ch as its only input.
-function ensureLoopbackMic(vm: string): void {
-  if (tartExec(vm, 'system_profiler SPAudioDataType 2>/dev/null | grep -q BlackHole').code === 0) return
-  console.error(`installing BlackHole 2ch in ${vm}; rebuild ${MAC_BASE} to bake it into the image`)
-  tartExec(vm, 'brew install --quiet --cask blackhole-2ch && sudo killall coreaudiod')
-  if (tartExec(vm, 'sleep 3; system_profiler SPAudioDataType 2>/dev/null | grep -q BlackHole').code !== 0)
-    warn(`${vm} has no BlackHole input, so desktop recording steps will hang at getUserMedia`)
-}
 
 // tart set --display changes the virtual display, but macOS keeps the mode it chose on first boot.
 // The desktop app opens at 1440x900, so a 1024x768 screen cuts off its right edge.
@@ -105,7 +96,7 @@ export function prepareGuest(vm: string, setup: GuestSetup): void {
   tartExec(vm, `mkdir -p ${PULL_DIR}`)
   stopTips(vm)
   rewriteReplaydApproval(vm)
-  ensureLoopbackMic(vm)
+  applyAudio(vm, setup.audio, setup.freshClone)
   ensureDisplayMode(vm)
   ensureCliclick(vm)
   quitStrayChrome(vm)

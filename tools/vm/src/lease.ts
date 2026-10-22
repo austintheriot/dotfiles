@@ -208,6 +208,8 @@ export function shouldReleaseLegacy(checked: StoredLease, current: StoredLease |
 export const legacyLeasesToRelease = (id: VmId, leases: readonly StoredLease[], caller: Owner | undefined, table: readonly Proc[]): StoredLease[] =>
   leases.filter(stored => sameVmId(stored.id, id) && stored.kind === 'known' && stored.file === `${legacyVmName(id)}.json` && refusalReason(leaseHolder(stored, table), caller) === undefined)
 
+export const withMic = (lease: Lease, mic: Audio['mic'] | undefined): Lease => (mic === undefined ? lease : {...lease, audio: {...lease.audio, mic}})
+
 // Restart keeps the audio the VM booted with, which only the v2 lease records.
 export function restartLease(id: VmId, leases: readonly StoredLease[], owner: Owner | undefined, fallback: LeaseRequest): Lease {
   const known = leases.flatMap(stored => (stored.kind === 'known' && sameVmId(stored.id, id) ? [stored] : []))

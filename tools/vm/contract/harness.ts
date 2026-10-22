@@ -3,6 +3,7 @@ import {homedir, tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {z} from 'zod'
 import {LEASE_DIR, PULL_DIR} from '../src/config'
+import {readBaseImageState} from '../src/image/host-state'
 import {MAC_BASE, vmName} from '../src/naming'
 
 export const CONTRACT_PR = 990001
@@ -74,12 +75,23 @@ function skipReason(target: Target): string | undefined {
   return undefined
 }
 
+function reportSkip(target: Target, suite: string, reason: string | undefined): string | undefined {
+  if (reason !== undefined && process.env['VM_CONTRACT_REQUIRED'] === '1') throw new Error(`${suite} is required, but: ${reason}`)
+  if (reason !== undefined) console.log(`${suite} skipped (${target.platform}): ${reason}`)
+  return reason
+}
+
 export function skipUnless(target: Target): string | undefined {
   if (target.platform === 'mac' && Bun.which('tart') !== null) refuseLeftovers()
-  const reason = skipReason(target)
-  if (reason !== undefined && process.env['VM_CONTRACT_REQUIRED'] === '1') throw new Error(`contract suite is required, but: ${reason}`)
-  if (reason !== undefined) console.log(`contract suite skipped (${target.platform}): ${reason}`)
-  return reason
+  return reportSkip(target, 'contract suite', skipReason(target))
+}
+
+// The audio cases need BlackHole parked in the base, which only vm image audio puts there. suiteReason is what
+// skipUnless returned, so a skipped suite skips these cases without a second report.
+export function skipUnlessAudio(target: Target, suiteReason: string | undefined): string | undefined {
+  if (suiteReason !== undefined) return suiteReason
+  const audioStep = readBaseImageState(BASE_VM).steps['audio']
+  return reportSkip(target, 'contract audio cases', audioStep === undefined ? 'base missing audio step' : undefined)
 }
 
 export function makeWorktree(): string {
@@ -102,9 +114,9 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   })
 }
 
-export async function bringUp(target: Target): Promise<void> {
+export async function bringUp(target: Target, upOptions: readonly string[] = []): Promise<void> {
   upCount += 1
-  const result = await runVm(vmArgs('up', target, ['--headless', makeWorktree()]))
+  const result = await runVm(vmArgs('up', target, ['--headless', ...upOptions, makeWorktree()]))
   if (result.code !== 0) throw new Error(`vm up exited ${result.code}: ${result.stderr}`)
 }
 
@@ -116,10 +128,10 @@ export async function bringDown(target: Target): Promise<void> {
   if (result.code !== 0) throw new Error(`vm down exited ${result.code}: ${result.stderr}`)
 }
 
-export async function withVm<Result>(target: Target, body: () => Promise<Result>): Promise<Result> {
+export async function withVm<Result>(target: Target, body: () => Promise<Result>, upOptions: readonly string[] = []): Promise<Result> {
   let failure: unknown
   try {
-    await bringUp(target)
+    await bringUp(target, upOptions)
     return await body()
   } catch (error) {
     failure = error

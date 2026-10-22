@@ -1,5 +1,6 @@
 import {describe, expect, test} from 'bun:test'
-import {chromePolicy, chromePolicyDigest, grantTable, lastAlertedScript, policyDigest, PROMPTS_OFF_SCRIPT, plistXml, plutilKeyPath, REPLAYD_FIELDS, replaydScript, shellQuote, sqlString, tccCheckSql, tccSql, WRITE_CHROME_POLICY_COMMAND, CHROME_POLICY_PATH} from './grants'
+import {Database} from 'bun:sqlite'
+import {chromePolicy, chromePolicyDigest, grantTable, micGrantTable, MIC_REVOKE_SQL, lastAlertedScript, policyDigest, PROMPTS_OFF_SCRIPT, plistXml, plutilKeyPath, REPLAYD_FIELDS, replaydScript, shellQuote, sqlString, tccCheckSql, tccSql, WRITE_CHROME_POLICY_COMMAND, CHROME_POLICY_PATH} from './grants'
 import type {TccGrant} from './grants'
 
 const AGENT = '/opt/homebrew/Cellar/tart-guest-agent/0.15.0/bin/tart-guest-agent'
@@ -19,21 +20,69 @@ describe('grantTable', () => {
       expect(has('kTCCServiceAppleEvents', AGENT, target)).toBe(true)
   })
 
-  test('gives Chrome and the desktop app microphone, camera, and screen capture as bundle clients', () => {
+  test('gives Chrome and the desktop app camera and screen capture as bundle clients', () => {
     for (const id of ['com.google.Chrome', 'com.github.Electron']) {
-      for (const service of ['kTCCServiceMicrophone', 'kTCCServiceCamera', 'kTCCServiceScreenCapture']) expect(has(service, id)).toBe(true)
+      for (const service of ['kTCCServiceCamera', 'kTCCServiceScreenCapture']) expect(has(service, id)).toBe(true)
     }
     expect(grants.filter(grant => grant.client.kind === 'bundle').every(grant => grant.client.kind === 'bundle' && grant.client.id.includes('.'))).toBe(true)
   })
 
-  test('puts microphone grants for the agent in both databases', () => {
-    const dbs = grants.filter(grant => grant.service === 'kTCCServiceMicrophone' && grant.client.kind === 'path').map(grant => grant.db)
-    expect(dbs.sort()).toEqual(['system', 'user'])
+  test('grants the microphone to nobody, because microphone access is per clone', () => {
+    expect(grants.filter(grant => grant.service === 'kTCCServiceMicrophone')).toEqual([])
   })
 
   test('has no duplicate rows', () => {
     const keys = grants.map(grant => JSON.stringify(grant))
     expect(new Set(keys).size).toBe(keys.length)
+  })
+})
+
+describe('micGrantTable', () => {
+  test('holds the microphone rows the base grant table held before microphone access moved to the clone', () => {
+    const agent = {kind: 'path', path: AGENT} as const
+    expect(micGrantTable(AGENT)).toEqual([
+      {db: 'system', service: 'kTCCServiceMicrophone', client: agent},
+      {db: 'user', service: 'kTCCServiceMicrophone', client: agent},
+      {db: 'user', service: 'kTCCServiceMicrophone', client: {kind: 'bundle', id: 'com.google.Chrome'}},
+      {db: 'user', service: 'kTCCServiceMicrophone', client: {kind: 'bundle', id: 'com.github.Electron'}}
+    ])
+  })
+
+  test('has no row of the base grant table', () => {
+    const base = new Set(grantTable(AGENT).map(grant => JSON.stringify(grant)))
+    expect(micGrantTable(AGENT).filter(grant => base.has(JSON.stringify(grant)))).toEqual([])
+  })
+})
+
+const ACCESS_TABLE =
+  'CREATE TABLE access (service TEXT, client TEXT, client_type INTEGER, auth_value INTEGER, auth_reason INTEGER, csreq BLOB, indirect_object_identifier_type INTEGER, indirect_object_identifier TEXT, indirect_object_code_identity BLOB, last_modified INTEGER, PRIMARY KEY (service, client, client_type, indirect_object_identifier));' +
+  "INSERT INTO access VALUES ('kTCCServiceSystemPolicyAllFiles', 'com.apple.Terminal', 0, 2, 0, NULL, 0, 'UNUSED', NULL, 0);"
+
+// Each sqlite3 run in the guest is its own session, so the temporary grant_row table does not outlive one run.
+const runSession = (database: Database, sql: string): void => {
+  database.exec(sql)
+  database.exec('DROP TABLE IF EXISTS temp.grant_row')
+}
+
+const grantedCount = (database: Database, sql: string): number => Number(Object.values(database.query(sql).get() ?? {})[0])
+
+describe('the microphone SQL against a TCC access table', () => {
+  test('a base grant then a clone grant leaves every microphone row granted', () => {
+    const database = new Database(':memory:')
+    database.exec(ACCESS_TABLE)
+    runSession(database, tccSql(grantTable(AGENT)).user)
+    runSession(database, tccSql(micGrantTable(AGENT)).user)
+    const rows = micGrantTable(AGENT).filter(grant => grant.db === 'user')
+    expect(grantedCount(database, tccCheckSql(micGrantTable(AGENT)).user)).toBe(rows.length)
+  })
+
+  test('the revoke removes the microphone rows an older base granted and keeps the others', () => {
+    const database = new Database(':memory:')
+    database.exec(ACCESS_TABLE)
+    runSession(database, tccSql([...grantTable(AGENT), ...micGrantTable(AGENT)]).user)
+    runSession(database, MIC_REVOKE_SQL)
+    expect(grantedCount(database, tccCheckSql(micGrantTable(AGENT)).user)).toBe(0)
+    expect(grantedCount(database, tccCheckSql(grantTable(AGENT)).user)).toBe(grantTable(AGENT).filter(grant => grant.db === 'user').length)
   })
 })
 

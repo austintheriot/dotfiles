@@ -10,7 +10,7 @@ import {tartRun} from './agent-retry'
 export const BUN_VERSION = '1.3.14'
 
 const STEPS = [
-  'brew update --quiet && brew upgrade --quiet && brew install --quiet node jq git displayplacer cliclick && brew install --quiet --cask google-chrome blackhole-2ch',
+  'brew update --quiet && brew upgrade --quiet && brew install --quiet node jq git displayplacer cliclick && brew install --quiet --cask google-chrome',
   `curl -fsSL https://bun.sh/install | bash -s bun-v${BUN_VERSION}`,
   `grep -q .bun/bin ~/.zprofile 2>/dev/null || echo 'export PATH="$HOME/.bun/bin:$PATH"' >> ~/.zprofile`
 ]

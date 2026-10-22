@@ -8,7 +8,7 @@ import {baseMigration} from './base-migration'
 import {planImageBuild} from './image/plan'
 import type {StepPolicy} from './image/steps'
 import {loadSession} from './image/session-store'
-import {BOOTED_MAC_AUDIO, bareVmHint, bareVmLeftBehind, baseState, confirmStopped, describeVms, formatVmList, legacyLeasesToRelease, planRestart, resolveVm, restartLease, type LeaseRequest, type Owner, type StoredLease} from './lease'
+import {BOOTED_MAC_AUDIO, bareVmHint, bareVmLeftBehind, baseState, confirmStopped, describeVms, formatVmList, legacyLeasesToRelease, planRestart, resolveVm, restartLease, withMic, type Audio, type LeaseRequest, type Owner, type StoredLease} from './lease'
 import {
   admitRelaunch,
   createLedger,
@@ -44,7 +44,11 @@ import {confinedPullDir, createInbox, requireFileName, withInboxFile, writeNoFol
 
 type Env = Record<string, string | undefined>
 
-const guestSetup = (profile: PlatformProfile, freshClone: boolean): GuestSetup => ({freshClone, mediaOrigins: profile.chrome.mediaOrigins, inputShims: profile.inputShims})
+export type UpOptions = {window: boolean; audio: Audio}
+// Without mic, restart keeps the device the lease records.
+export type RestartOptions = {window: boolean; mic?: Audio['mic']}
+
+const guestSetup = (profile: PlatformProfile, freshClone: boolean, audio: Audio): GuestSetup => ({freshClone, mediaOrigins: profile.chrome.mediaOrigins, inputShims: profile.inputShims, audio})
 
 // The editor runs on the host, which has ffmpeg, Chrome, and the fonts the profile names.
 function installFonts(vm: string, worktree: string, fonts: PlatformProfile['fonts'], root: string): string {
@@ -85,7 +89,7 @@ export async function up(
   platform: IPlatform,
   id: VmId,
   worktree: string,
-  window: boolean,
+  options: UpOptions,
   env: Env,
   profile: PlatformProfile,
   shell: UpShell = FILE_UP_SHELL,
@@ -107,7 +111,7 @@ export async function up(
   })
   const {checkpoint} = shell.signals
   try {
-    await takeLease(vm, {platform: id.platform, pr: id.pr, audio: BOOTED_MAC_AUDIO, window}, env, hypervisors, placementFor(platform, winCapacity), shell, ledger)
+    await takeLease(vm, {platform: id.platform, pr: id.pr, audio: options.audio, window: options.window}, env, hypervisors, placementFor(platform, winCapacity), shell, ledger)
     await checkpoint()
     const inbox = createInbox(vm, shell.pullDir)
     ledger.record(held => holdingInbox(held, inbox, join(shell.pullDir, vm)))
@@ -118,7 +122,7 @@ export async function up(
     ledger.record(held => holdingFonts(held, fonts))
     await checkpoint()
     console.log(`${vm} up, worktree copied to ~/wt`)
-    platform.guest.prepare(vm, guestSetup(profile, true))
+    platform.guest.prepare(vm, guestSetup(profile, true, options.audio))
     await checkpoint()
   } catch (error) {
     // A terminal Ctrl-C reaches the step's child too, so the step fails before the event loop delivers the signal.
@@ -168,7 +172,7 @@ function readOwnershipOrRefuse(vm: string, env: Env, hypervisor: IHypervisor, sh
   }
 }
 
-function renewLease(id: VmId, env: Env, hypervisor: IHypervisor, shell: LeaseShell): {owner: Owner | undefined; vm: string} {
+function renewLease(id: VmId, mic: Audio['mic'] | undefined, env: Env, hypervisor: IHypervisor, shell: LeaseShell): {owner: Owner | undefined; vm: string; audio: Audio} {
   const {vms, leases, caller} = readOwnershipOrRefuse(vmName(id), env, hypervisor, shell)
   const plan = planRestart(id, vms, leases, caller.table, caller.owner)
   if (plan.kind === 'missing') {
@@ -176,8 +180,9 @@ function renewLease(id: VmId, env: Env, hypervisor: IHypervisor, shell: LeaseShe
     throw new VmError(`${plan.vm} does not exist; run vm up ${id.pr} ${id.platform} <worktree>${bare === undefined ? '' : `. ${bareVmHint(bare)}`}`, EXIT.noInput)
   }
   if (plan.kind === 'refused') throw new VmError(`refusing ${plan.vm}: ${plan.reason}`, EXIT.inUse)
-  shell.store.write(restartLease(id, leases, caller.owner, macRequest(id.pr)))
-  return {owner: caller.owner, vm: plan.vm}
+  const lease = withMic(restartLease(id, leases, caller.owner, macRequest(id.pr)), mic)
+  shell.store.write(lease)
+  return {owner: caller.owner, vm: plan.vm, audio: lease.audio}
 }
 
 // The admission lock spans the admission decision, the stop, and the launch, so no vm up takes the guest this restart frees
@@ -185,7 +190,7 @@ function renewLease(id: VmId, env: Env, hypervisor: IHypervisor, shell: LeaseShe
 export async function restart(
   platform: IPlatform,
   id: VmId,
-  window: boolean,
+  options: RestartOptions,
   env: Env,
   profile: PlatformProfile,
   shell: UpShell = FILE_UP_SHELL,
@@ -193,15 +198,15 @@ export async function restart(
 ): Promise<void> {
   requireMac(id, 'restart')
   const {hypervisor} = platform
-  const {owner, vm} = shell.lock.hold(id, () => renewLease(id, env, hypervisor, shell))
+  const {owner, vm, audio} = shell.lock.hold(id, () => renewLease(id, options.mic, env, hypervisor, shell))
   platform.guest.sync(vm)
   await shell.admission(async () => {
     admitRelaunch(id, vm, owner, {capacity: platform.capacity}, hypervisors, shell)
-    relaunch(hypervisor, vm, window)
+    relaunch(hypervisor, vm, options.window)
   })
   await hypervisor.waitForAgent(vm)
   console.log(`${vm} restarted, ~/wt kept`)
-  platform.guest.prepare(vm, guestSetup(profile, false))
+  platform.guest.prepare(vm, guestSetup(profile, false, audio))
 }
 
 function relaunch(hypervisor: IHypervisor, vm: string, window: boolean): void {
@@ -379,16 +384,6 @@ export function commandPlatform(command: Command): PlatformName | undefined {
   }
 }
 
-export function unbuiltOptionRefusal(command: Command): string | undefined {
-  const later = (option: string) => `${option} on mac arrives in a later build. Leave it out for now.`
-  if (command.kind === 'up' && command.id.platform === 'mac') {
-    if (command.audio.mic !== 'none') return later('--mic')
-    if (command.audio.access !== 'prompt') return later('--mic-access')
-  }
-  if (command.kind === 'restart' && command.id.platform === 'mac' && command.mic !== undefined) return later('--mic')
-  return undefined
-}
-
 export function ownedVm(command: VmCommand): VmId | undefined {
   switch (command.kind) {
     case 'exec':
@@ -423,20 +418,19 @@ export function ownedVm(command: VmCommand): VmId | undefined {
 }
 
 // Test seams. Production passes only hypervisors and takes the defaults for the rest.
-export type ExecuteOptions = {guard?: (id: VmId) => void; hypervisors?: Hypervisors; pullDir?: string}
+export type ExecuteOptions = {guard?: (id: VmId) => void; hypervisors?: Hypervisors; pullDir?: string; upShell?: UpShell}
 
 // Only the commands that set up a VM or the image read the profile, so a bad profile never breaks exec or record.
 export async function execute(command: VmCommand, env: Env, loadProfile: () => Profile, platform: IPlatform, options: ExecuteOptions = {}): Promise<number> {
   const {guard = (id: VmId) => guardOwner(id, env), hypervisors = hypervisorOf(platform), pullDir = PULL_DIR} = options
+  const upShell = options.upShell ?? {...FILE_UP_SHELL, pullDir}
   const readProfile = () => profileFor(loadProfile(), platform.name)
-  const unbuilt = unbuiltOptionRefusal(command)
-  if (unbuilt !== undefined) throw new VmError(unbuilt, EXIT.unavailable)
   const owned = ownedVm(command)
   if (owned !== undefined) guard(owned)
   switch (command.kind) {
     case 'up': {
       const profile = loadProfile()
-      await up(platform, command.id, command.worktree, command.window, env, profileFor(profile, platform.name), {...FILE_UP_SHELL, pullDir}, parseCapacity(profile.platforms.win?.licenses ?? 0), hypervisors)
+      await up(platform, command.id, command.worktree, {window: command.window, audio: command.audio}, env, profileFor(profile, platform.name), upShell, parseCapacity(profile.platforms.win?.licenses ?? 0), hypervisors)
       return 0
     }
     case 'exec':
@@ -471,7 +465,7 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
     case 'record-resume':
       return platform.recorder.resume(vmOf(platform, command.id))
     case 'restart':
-      await restart(platform, command.id, command.window, env, readProfile(), FILE_UP_SHELL, hypervisors)
+      await restart(platform, command.id, command.mic === undefined ? {window: command.window} : {window: command.window, mic: command.mic}, env, readProfile(), upShell, hypervisors)
       return 0
     case 'down':
       down(platform.hypervisor, command.id, env)
@@ -492,12 +486,11 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       return 0
     }
     case 'image-grant':
+    case 'image-audio':
     case 'image-approve':
     case 'image-signin':
       await imageStep(platform, imageStepName(command.kind), {checkout: undefined, profile: imageProfile(readProfile())})
       return 0
-    case 'image-audio':
-      throw new VmError('vm image audio is not available in this build', EXIT.unavailable)
     case 'image-warm': {
       const profile = readProfile()
       if (profile.warm === undefined) throw new VmError(`the vm profile defines no warm step for ${platform.name}, so there is nothing to warm`, EXIT.config)

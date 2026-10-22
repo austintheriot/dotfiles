@@ -42,6 +42,11 @@ describe('admit on mac', () => {
     for (const part of ['pr-qa-1-mac', 'pr-qa-2-mac', 'pid 200', 'pid 300']) expect(decision.reason).toContain(part)
   })
 
+  test('refuses its own running VM whose owner exited with 73, because no retry clears it, and names vm down', () => {
+    const decision = admit(input({id: MAC_3, vms: [vm('pr-qa-3-mac')], leases: [macLease(3, DEAD)]}))
+    expect(decision.kind === 'refuse' ? {code: decision.code, namesDown: decision.reason.includes('run vm down 3 mac')} : decision).toEqual({code: EXIT.inUse, namesDown: true})
+  })
+
   test('admits with no slot when one mac VM runs', () => {
     expect(admit(input({id: MAC_3, vms: [vm('pr-qa-1-mac')], leases: [macLease(1, OTHER)]}))).toEqual({kind: 'admit'})
   })

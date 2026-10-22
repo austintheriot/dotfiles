@@ -449,7 +449,7 @@ const clonesRunning = (lists: PlatformVms[]): Record<PlatformName, number> =>
 
 function refuseUnclaimed(id: VmId, vms: HypervisorVm[], leases: StoredLease[], caller: Caller): void {
   const claim = claimVm(id, vms, leases, caller.table, caller.owner)
-  if (!claim.ok) throw new VmError(`refusing ${vmName(id)}: ${claim.reason}`, claim.refusal === 'stale' ? EXIT.tempFail : EXIT.inUse)
+  if (!claim.ok) throw new VmError(`refusing ${vmName(id)}: ${claim.reason}`, EXIT.inUse)
 }
 
 function leaseRequestFor(request: UpRequest, slot: number | undefined): LeaseRequest {

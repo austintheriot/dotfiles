@@ -289,7 +289,7 @@ const ownerExited = (stale: Stale) => `${stale.vm} is ${stale.state} and its own
 export const staleNotices = (stale: Stale[]): string[] =>
   stale.map(entry => `${ownerExited(entry)}. vm up leaves it alone. If nothing uses it, run vm down ${prAndPlatform(entry.vm)}`)
 
-// A stale refusal is separate from in-use, because restart accepts a stale VM (it deletes nothing) and up exits 75 for it.
+// A stale refusal is separate from in-use, because restart accepts a stale VM (it deletes nothing). up exits 73 for both: only vm down clears a stale VM, so a retry never helps.
 export type VmClaim = {ok: true} | {ok: false; refusal: 'in-use' | 'stale'; reason: string}
 
 // A live holder blocks the claim even before its VM exists, because up takes the lease before it clones.

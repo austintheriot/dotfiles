@@ -122,7 +122,7 @@ function slotChoice(input: AdmitInput, capacity: WinCapacity): Admit {
 
 export function admit(input: AdmitInput): Admit {
   const claim = claimVm(input.id, input.vms, input.leases, input.processes, input.owner)
-  if (!claim.ok) return refuse(claim.reason, claim.refusal === 'stale' ? 75 : 73)
+  if (!claim.ok) return refuse(claim.reason, 73)
   if (!diskOk(input.disk)) return diskRefusal(input.disk)
   if (input.capacity.kind === 'guests') return guestLimit(input, input.capacity.max)
   return slotChoice(input, input.winCapacity ?? {kind: 'unlicensed'})

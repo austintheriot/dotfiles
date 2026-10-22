@@ -138,7 +138,7 @@ function buildProgram(env: Record<string, string | undefined>, output: Output, e
     .addArgument(platformArgument())
     .argument('<worktree>', 'a checkout of the PR head on the host')
     .option('--headless', 'boot without a VM window (also PR_REVIEW_VM_WINDOW=0)')
-    .addHelpText('after', '\nExit codes: 73 another live session owns the VM, 75 the host is at its VM limit (retry later), 69 the VM did not boot.')
+    .addHelpText('after', '\nExit codes: 73 another live session owns the VM, or its owner exited and only vm down clears it, 75 the host is at its VM limit (retry later), 69 the VM did not boot.')
     .action((pr, platform, worktree, options) => {
       refuseHostMicOnMac(platform, options.mic)
       emit({

@@ -118,10 +118,10 @@ async function rejectionOf(action: () => Promise<unknown>): Promise<{exitCode: n
 }
 
 describe('prepareLease for vm up', () => {
-  test('refuses its own occupied VM whose owner exited with exit 75, and changes nothing', async () => {
+  test('refuses its own occupied VM whose owner exited with exit 73, because no retry clears it, and changes nothing', async () => {
     const world = setup({'pr-qa-1-mac': 'running'}, [exitedLease(1)])
     expect(await rejectionOf(() => world.prepare(1))).toEqual({
-      exitCode: EXIT.tempFail,
+      exitCode: EXIT.inUse,
       message:
         'refusing pr-qa-1-mac: pr-qa-1-mac is running and its owner, pid 300, exited. A resumed session gets a new pid and can still use it. If nothing uses it, run vm down 1 mac, then vm up 1 mac <worktree>'
     })

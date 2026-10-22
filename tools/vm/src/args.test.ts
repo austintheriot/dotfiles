@@ -257,7 +257,6 @@ describe('parseArgs', () => {
     expect((await exit(['restart', '7', 'mac', '8'])).code).toBe(64)
     expect((await exit(['restart', 'x', 'mac'])).stderr).toContain("PR number must be digits, got 'x'")
     expect(await exit(['restart', '--help'])).toMatchObject({code: 0, stdout: expect.stringContaining('Softnet')})
-    expect(await exit(['restart', '--help'])).toMatchObject({stdout: expect.stringContaining('73 another live session owns the VM')})
   })
 
   test('restart hides the window with --headless or PR_REVIEW_VM_WINDOW=0, the same rule as up', async () => {
@@ -286,11 +285,13 @@ describe('parseArgs', () => {
     expect(help.stdout.replaceAll(/\s+/g, ' ')).toContain(`run only the image steps that are due: ${stepNames(MAC_STEPS).join(', ')}`)
   })
 
-  test('vm up help points to the README exit table instead of a partial list', async () => {
-    const help = (await exit(['up', '--help'])).stdout.replaceAll(/\s+/g, ' ')
-    expect(help).toContain('Exit codes: see the exit code table in tools/vm/README.md')
-    expect(help).not.toContain('75 the host')
-  })
+  for (const command of [['up'], ['restart'], ['image', 'build'], ['image', 'provision']]) {
+    test(`vm ${command.join(' ')} help points to the README exit table instead of a partial list`, async () => {
+      const help = (await exit([...command, '--help'])).stdout.replaceAll(/\s+/g, ' ')
+      expect(help).toContain('Exit codes: see the exit code table in tools/vm/README.md')
+      expect(help).not.toContain('75 the host')
+    })
+  }
 
   test('help and version print and exit 0', async () => {
     expect(await exit(['--version'])).toMatchObject({code: 0, stdout: expect.stringMatching(/^\d+\.\d+\.\d+/)})

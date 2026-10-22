@@ -245,13 +245,13 @@ function buildProgram(env: Record<string, string | undefined>, output: Output, e
     .description(`run only the image steps that are due: ${stepNames(MAC_STEPS).join(', ')}`)
     .addArgument(platformArgument())
     .option('--checkout <path>', 'a checkout of the profile\'s project on the host; without it, warm is skipped')
-    .addHelpText('after', '\nNeeds a terminal. Steps run in order, and provision reruns every later step.')
+    .addHelpText('after', '\nNeeds a terminal. Steps run in order, and provision reruns every later step.\nExit codes: see the exit code table in tools/vm/README.md.')
     .action((platform, options) => emit({kind: 'image-build', platform, checkout: options.checkout}))
   image
     .command('provision')
     .description('install the toolchain and the profile\'s provision files in the base image')
     .addArgument(platformArgument())
-    .addHelpText('after', '\nExit codes: 66 the base image or a provision file is missing, 73 the base image is running, 75 the host is at its VM limit, 69 a guest step failed.')
+    .addHelpText('after', '\nExit codes: see the exit code table in tools/vm/README.md.')
     .action(platform => emit({kind: 'image-provision', platform}))
   image
     .command('grant')
@@ -303,7 +303,7 @@ function buildProgram(env: Record<string, string | undefined>, output: Output, e
     .option('--headless', 'boot without a VM window (also PR_REVIEW_VM_WINDOW=0)')
     .addHelpText(
       'after',
-      '\nWithout --mic, the VM keeps the device its lease records.\nExit codes: 66 the VM does not exist, 73 another live session owns the VM, 75 the host is at its VM limit (retry later), 69 the VM did not stop or did not boot.'
+      '\nWithout --mic, the VM keeps the device its lease records.\nExit codes: see the exit code table in tools/vm/README.md. 75 means retry later, and 73 means a person must act.'
     )
     .action((pr, platform, options) => {
       if (options.micAccess !== undefined) refuse(`--mic-access cannot change on restart: only a fresh clone can be trusted as "not granted". Run vm down ${pr} ${platform}, then vm up ${pr} ${platform} <worktree>`)

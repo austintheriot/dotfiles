@@ -2034,7 +2034,7 @@ describe('vm render and record stop render with a runner', () => {
     }
   })
 
-  test('record stop with the started step keeps the sources, forgets the started step, discards the guest files, and prints the MP4 path', async () => {
+  test('record stop with the started step keeps the sources, forgets the started step, discards the guest files, renders nothing, and prints the step directory', async () => {
     const world = pullWorld()
     try {
       const discarded: string[][] = []
@@ -2051,15 +2051,20 @@ describe('vm render and record stop render with a runner', () => {
           discard: (_vm, guestFiles) => void discarded.push([...guestFiles])
         }
       }
-      const options = {...HOST, guard: () => {}, pullDir: world.pullDir, stateDir: world.stateDir, runner: writesOutput('mp4')}
+      const renders: string[][] = []
+      const options = {...HOST, guard: () => {}, pullDir: world.pullDir, stateDir: world.stateDir, runner: (command: string[]) => (renders.push(command), writesOutput('mp4')(command))}
       await execute({kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'open'}, {}, noProfile, platform, options)
-      const printed = await captured('log', () => quietly(() => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, options)))
+      const errors: string[] = []
+      const printed = await captured('log', async () => errors.push(...(await captured('error', () => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, options)))))
       const video = join(world.pullDir, 'pr-qa-7-mac-video')
       expect(readdirSync(video)).toEqual(['step-1'])
       expect(readdirSync(join(video, 'step-1')).sort()).toEqual(['recording.json', 'segment-1.mov'])
       expect(readdirSync(join(world.stateDir, 'started-steps'))).toEqual([])
       expect(discarded).toEqual([['/guest/step-1.mov']])
-      expect(printed).toEqual([join(world.pullDir, 'pr-qa-7-mac-step-1.mp4')])
+      expect(renders).toEqual([])
+      expect(existsSync(join(world.pullDir, 'pr-qa-7-mac-step-1.mp4'))).toBe(false)
+      expect(printed).toEqual([join(video, 'step-1')])
+      expect(errors).toContain('next: vm render 7 mac 1')
     } finally {
       world.cleanup()
     }

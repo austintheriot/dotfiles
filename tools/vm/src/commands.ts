@@ -1,7 +1,7 @@
 import {existsSync, readdirSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import type {Command} from './args'
-import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR} from './config'
+import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
 import {hardFloorDecision, parseCapacity, type WinCapacity} from './admission'
 import {baseName, LEGACY_BASE, legacyVmName, PLATFORM_NAMES, recordOutput, unavailableReason, vmName, type PlatformName, type StepName, type VmId} from './naming'
 import {baseMigration} from './base-migration'
@@ -339,7 +339,7 @@ function recordStart(platform: IPlatform, vm: string, step: StepName, caption: s
 
 type RecordPaths = {pullDir: string; stateDir: string}
 
-function recordStop(platform: IPlatform, id: VmId, vm: string, paths: RecordPaths, runner: Runner): number {
+function recordStop(platform: IPlatform, id: VmId, vm: string, paths: RecordPaths): number {
   const {pullDir, stateDir} = paths
   const video = pinnedVideoDir(vm, pullDir)
   const started = readStartedStep(stateDir, vm)
@@ -351,7 +351,10 @@ function recordStop(platform: IPlatform, id: VmId, vm: string, paths: RecordPath
   forgetStartedStep(stateDir, vm)
   if (stopped.logCount > 0) console.error(`capture stop logs (cause still unknown): ${kept}/stop-*.log`)
   platform.recorder.discard(vm, stopped.guestFiles)
-  return renderStep(platform, {id, video, step: decision.step, vm, pullDir}, runner)
+  // stdout keeps the path under the pull directory the caller knows (/tmp, not /private/tmp), as vm pull does.
+  console.log(join(videoDir(vm, pullDir), basename(kept)))
+  console.error(`next: vm render ${id.pr} ${id.platform} ${decision.step}`)
+  return 0
 }
 
 export type CollectedVms = {vms: HypervisorVm[]; allFailed: boolean}
@@ -562,7 +565,7 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       requireHardFloor(freeBytes, 'vm record start')
       return recordStart(platform, vmOf(platform, command.id), command.step, command.caption, {pullDir, stateDir})
     case 'record-stop':
-      return recordStop(platform, command.id, vmOf(platform, command.id), {pullDir, stateDir}, runner)
+      return recordStop(platform, command.id, vmOf(platform, command.id), {pullDir, stateDir})
     case 'render': {
       const vm = vmOf(platform, command.id)
       return renderStep(platform, {id: command.id, video: existingVideoDir(vm, pullDir), step: command.step, vm, pullDir}, runner)

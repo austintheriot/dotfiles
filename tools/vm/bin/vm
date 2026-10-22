@@ -12,29 +12,55 @@ while [ -L "$self" ]; do
 done
 root=$(cd "$(dirname "$self")/.." && pwd -P)
 
-# Fixed install paths come before PATH: some vm commands run outside the agent sandbox,
-# and the sandbox can write ~/.bun and directories that PATH can name.
+# Some vm commands run outside the agent sandbox, and the sandbox can write ~/.bun and directories that PATH can name,
+# so vm uses Bun only from a fixed install path.
 bun=
 for candidate in /opt/homebrew/bin/bun /usr/local/bin/bun; do
-  [ -x "$candidate" ] && bun=$candidate && break
+  if [ -x "$candidate" ]; then
+    bun=$candidate
+    break
+  fi
 done
-[ -n "$bun" ] || bun=$(command -v bun 2>/dev/null || true)
-[ -n "$bun" ] || { [ -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ] && bun=${BUN_INSTALL:-$HOME/.bun}/bin/bun; }
 if [ -z "$bun" ]; then
-  echo "vm: Bun is not installed, and vm runs on Bun." >&2
-  echo "Install it with: curl -fsSL https://bun.sh/install | bash" >&2
+  echo "vm: Bun is not installed in /opt/homebrew/bin or /usr/local/bin, and vm runs on Bun." >&2
+  echo "Install it with: brew install oven-sh/bun/bun" >&2
   echo "Then open a new terminal and run: vm doctor" >&2
   exit 69
 fi
 
+# The caller sets $HOME. id -P reads the password database: name:passwd:uid:gid:class:change:expire:gecos:dir:shell.
+home=$(/usr/bin/env -i /usr/bin/id -P | /usr/bin/awk -F: '{print $(NF-1)}')
+case $home in
+  /*) ;;
+  *)
+    echo "vm: could not read the home directory from the password database" >&2
+    exit 69
+    ;;
+esac
+
+# tart is installed in ~/.local/bin on some hosts. No sandbox allowWrite entry covers that directory, and it comes last.
+path=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$home/.local/bin
+
 if [ ! -d "$root/node_modules/commander" ] || [ ! -d "$root/node_modules/zod" ]; then
   echo "vm: installing its dependencies (first run only)..." >&2
-  (cd "$root" && "$bun" install --frozen-lockfile >/dev/null 2>&1) || {
+  (cd "$root" && /usr/bin/env -i "HOME=$home" "PATH=$path" "$bun" install --frozen-lockfile >/dev/null 2>&1) || {
     echo "vm: 'bun install' failed in $root. Run it there to see why." >&2
     exit 69
   }
 fi
 
-# Bun reads bunfig.toml (preload scripts) and .env from the working directory, which is
-# often a PR worktree. Pin the config to vm's own and skip .env so a PR cannot run code here.
-exec "$bun" --config="$root/bunfig.toml" --no-env-file "$root/src/main.ts" "$@"
+# Bun reads bunfig.toml (preload scripts) and .env from the working directory, which is often a PR worktree. Pin the
+# config to vm's own and skip .env so a PR cannot run code here.
+set -- "$bun" --config="$root/bunfig.toml" --no-env-file "$root/src/main.ts" "$@"
+
+# Bun and every tool vm starts would act on caller variables such as BUN_OPTIONS, DYLD_INSERT_LIBRARIES, PATH, and HOME,
+# so vm keeps only these.
+for name in VM_PROFILE TERM NO_COLOR LANG LC_ALL VM_CONTRACT_REQUIRED QA_VM_OWNER_PID PR_REVIEW_VM_WINDOW; do
+  eval "present=\${$name+yes}"
+  if [ "$present" = yes ]; then
+    eval "value=\$$name"
+    set -- "$name=$value" "$@"
+  fi
+done
+
+exec /usr/bin/env -i "HOME=$home" "PATH=$path" "$@"

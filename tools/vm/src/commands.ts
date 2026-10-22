@@ -13,8 +13,10 @@ import {
   FILE_SHELL,
   FILE_UP_SHELL,
   guardOwner,
+  holdingFonts,
   holdingInbox,
   holdingsOf,
+  type Holdings,
   prepareLease,
   processTable,
   type Ledger,
@@ -26,7 +28,7 @@ import {
 import type {Hypervisors, IHypervisor, IPlatform} from './platform/types'
 import {onTeardownSignal, type TeardownSignal} from './signals'
 import {FILE_SLOTS, type ISlotStore} from './slots'
-import {describeRelease, teardownPlan} from './teardown'
+import {describeRelease, releaseSummary, teardownPlan, type Release} from './teardown'
 import {applyTeardown, releaseHeld, type TeardownFailure} from './teardown-shell'
 import {hypervisorOf} from './platform/registry'
 import {DEFAULT_PROFILE, profileFor, type PlatformProfile, type Profile} from './profile-core'
@@ -35,23 +37,24 @@ import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn} from './proc'
 import {readRecordingStep} from './recording-step'
 import type {GuestSetup} from './vm-types'
 import {fontCopies} from './fonts'
-import {confinedPullDir, createInbox, removeFonts, removeVmDirectory, requireFileName, withInboxFile, writeNoFollow} from './host-files'
+import {confinedPullDir, createInbox, requireFileName, withInboxFile, writeNoFollow} from './host-files'
 
 type Env = Record<string, string | undefined>
 
 const guestSetup = (profile: PlatformProfile, freshClone: boolean): GuestSetup => ({freshClone, mediaOrigins: profile.chrome.mediaOrigins, inputShims: profile.inputShims})
 
 // The editor runs on the host, which has ffmpeg, Chrome, and the fonts the profile names.
-function installFonts(vm: string, worktree: string, fonts: PlatformProfile['fonts'], root: string): void {
+function installFonts(vm: string, worktree: string, fonts: PlatformProfile['fonts'], root: string): string {
   const dir = fontsDir(vm, root)
   rmSync(dir, {recursive: true, force: true})
   mkdirSync(dir, {recursive: true})
-  if (fonts === undefined) return
+  if (fonts === undefined) return dir
   try {
     fontCopies(worktree, dir, fonts).forEach(copy => copyFileSync(copy.from, copy.to))
   } catch {
     console.error(`the fonts the vm profile names are not in ${worktree}; QA videos fall back to system fonts`)
   }
+  return dir
 }
 
 const macRequest = (pr: number): LeaseRequest => ({platform: 'mac', pr, audio: BOOTED_MAC_AUDIO})
@@ -92,48 +95,43 @@ export async function up(
   if (!existsSync(worktree)) throw new VmError(`no worktree at ${worktree}`, EXIT.usage)
   if (baseState(hypervisor.listVms(), LEGACY_BASE) === 'running') throw new VmError(`${LEGACY_BASE} is running (a vm image step is using it); retry when it stops`, EXIT.inUse)
   const ledger = createLedger()
-  const release = (): void => warnUnreleased(id, () => releaseUp(id, hypervisor, ledger, shell))
+  const release = (held: Holdings): void => warnUnreleased(id, () => releaseHeld(id, hypervisor, held, shell))
   const stopListening = onTeardownSignal(shell.signals, signal => {
-    console.error(interruptedLine(id, signal))
-    release()
+    const held = ledger.settle()
+    const plan = teardownPlan(held.acquired)
+    if (plan.length > 0) console.error(interruptedLine(id, signal, plan))
+    release(held)
   })
   const {checkpoint} = shell.signals
   try {
     await takeLease(vm, {platform: id.platform, pr: id.pr, audio: BOOTED_MAC_AUDIO, window}, env, hypervisors, placementFor(platform, winCapacity), shell, ledger)
     await checkpoint()
     const inbox = createInbox(vm, shell.pullDir)
-    ledger.record(held => holdingInbox(held, inbox))
+    ledger.record(held => holdingInbox(held, inbox, join(shell.pullDir, vm)))
     await hypervisor.waitForAgent(vm)
     await checkpoint()
     platform.guest.copyCheckout(vm, worktree, profile.worktree.paths)
-    installFonts(vm, worktree, profile.fonts, shell.pullDir)
+    const fonts = installFonts(vm, worktree, profile.fonts, shell.pullDir)
+    ledger.record(held => holdingFonts(held, fonts))
     await checkpoint()
     console.log(`${vm} up, worktree copied to ~/wt`)
     platform.guest.prepare(vm, guestSetup(profile, true))
     await checkpoint()
   } catch (error) {
     // A terminal Ctrl-C reaches the step's child too, so the step fails before the event loop delivers the signal.
-    // This turn delivers it while the listeners are still installed, so vm up ends by the signal and not by the step error.
+    // These turns deliver a signal from the step or from the release while the listeners are still installed,
+    // so vm up ends by the signal and not by the step error.
     await checkpoint()
-    release()
+    release(ledger.settle())
+    await checkpoint()
     throw error
   } finally {
     stopListening()
   }
 }
 
-const interruptedLine = (id: VmId, signal: TeardownSignal): string =>
-  `vm up stopped by ${signal}: deleting ${vmName(id)} and its lease. If vm is killed before this ends, run vm down ${id.pr} ${id.platform}`
-
-// The VM directory under the pull directory exists only once vm up made the inbox, so a refused up never touches the directory of a VM that another session owns.
-function releaseUp(id: VmId, hypervisor: IHypervisor, ledger: Ledger, shell: UpShell): TeardownFailure[] {
-  const held = ledger.settle()
-  const failures = releaseHeld(id, hypervisor, held, shell)
-  if (failures.length > 0 || held.acquired.inbox === undefined) return failures
-  removeFonts(vmName(id), shell.pullDir)
-  removeVmDirectory(vmName(id), shell.pullDir)
-  return failures
-}
+const interruptedLine = (id: VmId, signal: TeardownSignal, plan: readonly Release[]): string =>
+  `vm up stopped by ${signal}. Releasing ${releaseSummary(plan)} of ${vmName(id)}. If vm is killed before this ends, run vm down ${id.pr} ${id.platform}`
 
 // A release that fails leaves the VM to vm down, so the warning names that command. The wait for the per-VM lock can fail too, and that warns as well.
 function warnUnreleased(id: VmId, release: () => TeardownFailure[]): void {
@@ -197,12 +195,11 @@ function relaunch(hypervisor: IHypervisor, id: VmId, window: boolean): void {
   hypervisor.launch(vm, {window, network: 'isolated'})
 }
 
-type DownShell = LeaseShell & {slots: ISlotStore; pullDir: string; removeFonts: (vm: string) => void}
+type DownShell = LeaseShell & {slots: ISlotStore; pullDir: string}
 
-const DOWN_SHELL: DownShell = {...FILE_SHELL, slots: FILE_SLOTS, pullDir: PULL_DIR, removeFonts}
+const DOWN_SHELL: DownShell = {...FILE_SHELL, slots: FILE_SLOTS, pullDir: PULL_DIR}
 
 // The owner check and the release run under one lock, so no other command of this vm takes the lease between them.
-// The fonts are a cache, not a resource the plan tracks, so they go only once the plan has run without a failure.
 export function down(hypervisor: IHypervisor, id: VmId, env: Env, shell: DownShell = DOWN_SHELL): void {
   requireMac(id, 'down')
   const vm = vmName(id)
@@ -212,8 +209,6 @@ export function down(hypervisor: IHypervisor, id: VmId, env: Env, shell: DownShe
     const held = holdingsOf({vm, clone: exists, leases: checked, slots: shell.slots.read().filter(slot => slot.vm === vm), pullDir: shell.pullDir})
     const [failure] = applyTeardown(teardownPlan(held.acquired), {vm, hypervisor, held}, shell)
     if (failure !== undefined) throw new VmError(failure.reason, failure.code)
-    shell.removeFonts(vm)
-    removeVmDirectory(vm, shell.pullDir)
     console.log(exists ? `${vm} deleted` : `${vm} does not exist`)
   })
 }

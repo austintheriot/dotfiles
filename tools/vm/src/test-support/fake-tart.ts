@@ -4,10 +4,10 @@ import type {RunOptions, RunResult, Runner} from '../proc'
 export type TartFailures = {
   list: 'works' | 'fails' | 'cannot-start' | 'hangs'
   clone: 'works' | 'hangs'
-  stop: 'works' | 'hangs'
-  delete: 'works' | 'fails' | 'fails-after-removing' | 'hangs'
+  stop: 'works' | 'hangs' | 'killed-once' | 'killed-once-then-hangs'
+  delete: 'works' | 'fails' | 'fails-after-removing' | 'hangs' | 'killed-once'
   launch: 'works' | 'exits-at-limit' | 'exits' | 'hangs'
-  agent: 'answers' | 'silent'
+  agent: 'answers' | 'silent' | 'hangs'
 }
 
 export type FakeTart = {
@@ -21,7 +21,7 @@ export type FakeTart = {
   bounds: TartBound[]
 }
 
-type BoundVerb = 'list' | 'clone' | 'stop' | 'delete'
+type BoundVerb = 'list' | 'clone' | 'stop' | 'delete' | 'exec'
 export type TartBound = {verb: BoundVerb; timeoutMs: number | undefined}
 
 const MAC_GUEST_LIMIT = 2
@@ -99,12 +99,24 @@ export function createFakeTart(vms: Record<string, string>, failures: Partial<Ta
     return exited(0)
   }
 
-  const hangs = (verb: BoundVerb): boolean => toggles[verb] === 'hangs'
+  const toggleOf = (verb: BoundVerb): string => toggles[verb === 'exec' ? 'agent' : verb]
+  const killed = new Set<BoundVerb>()
+
+  // A killed command ran 1 s before a signal ended it, so a retry has 1 s less of its bound.
+  const killedOnce = (verb: BoundVerb): boolean => {
+    if (!toggleOf(verb).startsWith('killed-once') || killed.has(verb)) return false
+    killed.add(verb)
+    time.elapsedMs += 1000
+    return true
+  }
+
+  const hangs = (verb: BoundVerb): boolean => toggleOf(verb) === 'hangs' || (toggleOf(verb) === 'killed-once-then-hangs' && killed.has(verb))
 
   const runner: Runner = (command, options) => {
     const [program, verb, ...rest] = command
-    if (program === 'tart' && (verb === 'list' || verb === 'clone' || verb === 'stop' || verb === 'delete')) {
+    if (program === 'tart' && (verb === 'list' || verb === 'clone' || verb === 'stop' || verb === 'delete' || verb === 'exec')) {
       bounds.push({verb, timeoutMs: options?.timeoutMs})
+      if (killedOnce(verb)) return {code: 1, stdout: '', stderr: '', signal: 'SIGINT'}
       if (hangs(verb)) return hangUntilBound(command, options)
     }
     if (program === 'tart' && verb === 'list' && rest.join(' ') === '--format json') return list()

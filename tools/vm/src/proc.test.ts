@@ -85,3 +85,15 @@ describe('run with a time bound', () => {
     expect(run(['true'], {timeoutMs: 10_000})).toEqual({code: 0, stdout: '', stderr: '', timedOut: false})
   })
 })
+
+describe('run and the signal that ended a command', () => {
+  test('names the signal that ended the command', () => {
+    expect(run(['/bin/sh', '-c', 'kill -TERM $$']).signal).toBe('SIGTERM')
+  })
+
+  test('names no signal for a command that exited, or that ran past its bound, so a time-out is never retried as a signal', () => {
+    expect(run(['/usr/bin/true']).signal).toBeUndefined()
+    const killed = run(['/bin/sleep', '5'], {timeoutMs: 100})
+    expect({timedOut: killed.timedOut, signal: killed.signal}).toEqual({timedOut: true, signal: undefined})
+  })
+})

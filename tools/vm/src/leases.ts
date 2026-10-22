@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {admit, holdsGuest, planSlotRelease, runningClones, type Admit, type Slot, type WinCapacity} from './admission'
 import {RECLAIM_LIMIT, VM_LOCK_POLL_MS, VM_LOCK_TIMEOUT_MS} from './admission-budget'
 import {withAdmissionLock, type AdmissionLock} from './admission-lock'
-import {LEASE_DIR, EXIT, PULL_DIR} from './config'
+import {LEASE_DIR, EXIT, fontsDir, PULL_DIR} from './config'
 import {
   checkVmOwner,
   claimVm,
@@ -300,12 +300,13 @@ const NOTHING_HELD: Holdings = {acquired: NOTHING_ACQUIRED, leases: [], slots: [
 const holdingLease = (held: Holdings, stored: StoredLease): Holdings => ({...held, acquired: {...held.acquired, lease: true}, leases: [stored]})
 const holdingSlot = (held: Holdings, slot: Slot): Holdings => ({...held, acquired: {...held.acquired, slot: slot.slot}, slots: [slot]})
 const holdingClone = (held: Holdings): Holdings => ({...held, acquired: {...held.acquired, clone: true}})
-export const holdingInbox = (held: Holdings, inbox: string): Holdings => ({...held, acquired: {...held.acquired, inbox}})
+export const holdingInbox = (held: Holdings, inbox: string, vmDir: string): Holdings => ({...held, acquired: {...held.acquired, inbox, vmDir}})
+export const holdingFonts = (held: Holdings, fonts: string): Holdings => ({...held, acquired: {...held.acquired, fonts}})
 
-// What a VM that this process did not take holds, for vm down and reclaim: the clone when it exists, the inbox, and the given leases and slots.
+// What a VM that this process did not take holds, for vm down and reclaim: the clone when it exists, the inbox, the fonts, the pull directory of the VM, and the given leases and slots.
 export function holdingsOf(found: {vm: string; clone: boolean; leases: readonly StoredLease[]; slots: readonly Slot[]; pullDir: string}): Holdings {
   const [firstSlot] = found.slots
-  const acquired: Acquired = {...NOTHING_ACQUIRED, clone: found.clone, inbox: inboxDir(found.vm, found.pullDir), lease: found.leases.length > 0, ...(firstSlot === undefined ? {} : {slot: firstSlot.slot})}
+  const acquired: Acquired = {...NOTHING_ACQUIRED, clone: found.clone, inbox: inboxDir(found.vm, found.pullDir), fonts: fontsDir(found.vm, found.pullDir), vmDir: join(found.pullDir, found.vm), lease: found.leases.length > 0, ...(firstSlot === undefined ? {} : {slot: firstSlot.slot})}
   return {acquired, leases: found.leases, slots: found.slots}
 }
 

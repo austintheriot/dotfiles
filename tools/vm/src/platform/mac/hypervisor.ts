@@ -1,7 +1,7 @@
 import {EXIT} from '../../config'
 import {errorText, VmError} from '../../errors'
 import {run, type RunOptions, type RunResult, type Runner} from '../../proc'
-import {TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from '../time-bounds'
+import {AGENT_PROBE_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from '../time-bounds'
 import type {IHypervisor} from '../types'
 import type {HypervisorVm} from '../../vm-types'
 import {startTartRun, SYSTEM_CLOCK, tartRunFlags, watchAgent, watchLaunch, type Clock, type StartTartRun, type TartRun} from './boot'
@@ -9,11 +9,21 @@ import {readTartList} from './tart'
 
 
 // A hung tart under the admission lock would hold every other vm up for as long as it hangs.
-function bounded(runner: Runner, command: string[], timeoutMs: number, vm: string | undefined, options: RunOptions = {}): RunResult {
+function bounded(runner: Runner, command: string[], timeoutMs: number, vm: string | undefined, options: RunOptions = {}, statedBoundMs: number = timeoutMs): RunResult {
   const result = runner(command, {...options, timeoutMs})
   if (result.timedOut !== true) return result
   const prefix = vm === undefined ? '' : `${vm}: `
-  throw new VmError(`${prefix}${command.join(' ')} ran longer than its ${timeoutMs / 1000} s bound, so vm killed it`, EXIT.unavailable)
+  throw new VmError(`${prefix}${command.join(' ')} ran longer than its ${statedBoundMs / 1000} s bound, so vm killed it`, EXIT.unavailable)
+}
+
+// A second terminal Ctrl-C during a teardown reaches the tart child, though vm ignores it, so a stop or a delete that a
+// signal ended runs once more. The retry gets only what is left of the bound, so the admission budget still holds.
+function boundedRetryingOnSignal(runner: Runner, command: string[], timeoutMs: number, vm: string, clock: Clock): RunResult {
+  const started = clock.now()
+  const first = bounded(runner, command, timeoutMs, vm)
+  const leftMs = timeoutMs - (clock.now() - started)
+  if (first.signal === undefined || leftMs <= 0) return first
+  return bounded(runner, command, leftMs, vm, {}, timeoutMs)
 }
 
 function runTartList(runner: Runner): RunResult {
@@ -35,7 +45,7 @@ export function createMacHypervisor(runner: Runner = run, deps: LaunchDeps = SYS
   const isRunning = (vm: string): boolean => listVms().some(entry => entry.name === vm && entry.state === 'running')
   const agentAnswers = (vm: string): boolean => {
     try {
-      return runner(['tart', 'exec', vm, 'true'], {stdout: 'ignore', stderr: 'ignore'}).code === 0
+      return runner(['tart', 'exec', vm, 'true'], {stdout: 'ignore', stderr: 'ignore', timeoutMs: AGENT_PROBE_TIMEOUT_MS}).code === 0
     } catch {
       return false
     }
@@ -64,11 +74,11 @@ export function createMacHypervisor(runner: Runner = run, deps: LaunchDeps = SYS
       return watchAgent(vm, () => agentAnswers(vm), runs.get(vm), deps.clock)
     },
     stop(vm) {
-      const stopped = bounded(runner, ['tart', 'stop', vm], TART_STOP_TIMEOUT_MS, vm)
+      const stopped = boundedRetryingOnSignal(runner, ['tart', 'stop', vm], TART_STOP_TIMEOUT_MS, vm, deps.clock)
       return stopped.code === 0 ? {ok: true} : {ok: false, detail: stopped.stderr}
     },
     destroy(vm) {
-      const deleted = bounded(runner, ['tart', 'delete', vm], TART_DELETE_TIMEOUT_MS, vm)
+      const deleted = boundedRetryingOnSignal(runner, ['tart', 'delete', vm], TART_DELETE_TIMEOUT_MS, vm, deps.clock)
       if (deleted.code === 0) return
       const failure = new VmError(`tart delete ${vm} failed: ${deleted.stderr.trim()}`, 1)
       if (confirmStillListed(vm, failure)) throw failure

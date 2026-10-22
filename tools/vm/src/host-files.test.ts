@@ -145,17 +145,44 @@ describe('removeFonts', () => {
         writeFileSync(join(fontsDir(vm, tree.pullRoot), 'ui.woff2'), 'font')
       }
       writeFileSync(join(tree.pullRoot, 'pr-qa-1-shot.png'), 'png')
-      removeFonts('pr-qa-1', tree.pullRoot)
+      removeFonts(fontsDir('pr-qa-1', tree.pullRoot))
       expect(existsSync(fontsDir('pr-qa-1', tree.pullRoot))).toBe(false)
       expect(existsSync(join(fontsDir('pr-qa-2', tree.pullRoot), 'ui.woff2'))).toBe(true)
       expect(existsSync(join(tree.pullRoot, 'pr-qa-1-shot.png'))).toBe(true)
     })
   })
 
+  test('deletes a symlink at the fonts path and keeps its target', () => {
+    withTree(tree => {
+      mkdirSync(join(tree.pullRoot, VM), {recursive: true})
+      writeFileSync(join(tree.outside, 'keep.woff2'), 'font')
+      symlinkSync(tree.outside, fontsDir(VM, tree.pullRoot))
+      removeFonts(fontsDir(VM, tree.pullRoot))
+      expect(existsSync(fontsDir(VM, tree.pullRoot))).toBe(false)
+      expect(existsSync(join(tree.outside, 'keep.woff2'))).toBe(true)
+    })
+  })
+
+  test('refuses with 64 and deletes nothing when the VM directory is a symlink', () => {
+    withTree(tree => {
+      mkdirSync(tree.pullRoot)
+      mkdirSync(join(tree.outside, 'fonts'))
+      symlinkSync(tree.outside, join(tree.pullRoot, VM))
+      expect(vmErrorFrom(() => removeFonts(fontsDir(VM, tree.pullRoot))).exitCode).toBe(EXIT.usage)
+      expect(existsSync(join(tree.outside, 'fonts'))).toBe(true)
+    })
+  })
+
+  test('refuses with 69 a path that is not the fonts directory of a VM', () => {
+    withTree(tree => {
+      expect(vmErrorFrom(() => removeFonts(join(tree.pullRoot, VM, 'inbox'))).exitCode).toBe(EXIT.unavailable)
+    })
+  })
+
   test('succeeds when the VM has no fonts directory', () => {
     withTree(tree => {
       mkdirSync(tree.pullRoot)
-      removeFonts('pr-qa-1', tree.pullRoot)
+      removeFonts(fontsDir('pr-qa-1', tree.pullRoot))
       expect(readdirSync(tree.pullRoot)).toEqual([])
     })
   })
@@ -167,7 +194,7 @@ describe('removeVmDirectory', () => {
       mkdirSync(join(tree.pullRoot, VM), {recursive: true})
       writeFileSync(join(tree.pullRoot, `${VM}-image.txt`), 'image\n')
       mkdirSync(join(tree.pullRoot, `${VM}-video`))
-      removeVmDirectory(VM, tree.pullRoot)
+      removeVmDirectory(join(tree.pullRoot, VM))
       expect(readdirSync(tree.pullRoot).sort()).toEqual([`${VM}-image.txt`, `${VM}-video`])
     })
   })
@@ -176,7 +203,7 @@ describe('removeVmDirectory', () => {
     withTree(tree => {
       mkdirSync(join(tree.pullRoot, VM), {recursive: true})
       writeFileSync(join(tree.pullRoot, VM, 'left.txt'), 'x')
-      removeVmDirectory(VM, tree.pullRoot)
+      removeVmDirectory(join(tree.pullRoot, VM))
       expect(readdirSync(join(tree.pullRoot, VM))).toEqual(['left.txt'])
     })
   })
@@ -185,7 +212,7 @@ describe('removeVmDirectory', () => {
     withTree(tree => {
       mkdirSync(tree.pullRoot)
       symlinkSync(tree.outside, join(tree.pullRoot, VM))
-      removeVmDirectory(VM, tree.pullRoot)
+      removeVmDirectory(join(tree.pullRoot, VM))
       expect(lstatSync(join(tree.pullRoot, VM)).isSymbolicLink()).toBe(true)
       expect(existsSync(tree.outside)).toBe(true)
     })
@@ -193,9 +220,9 @@ describe('removeVmDirectory', () => {
 
   test('does nothing when the pull directory or the VM directory does not exist', () => {
     withTree(tree => {
-      removeVmDirectory(VM, tree.pullRoot)
+      removeVmDirectory(join(tree.pullRoot, VM))
       mkdirSync(tree.pullRoot)
-      removeVmDirectory(VM, tree.pullRoot)
+      removeVmDirectory(join(tree.pullRoot, VM))
       expect(readdirSync(tree.pullRoot)).toEqual([])
     })
   })
@@ -204,7 +231,7 @@ describe('removeVmDirectory', () => {
     withTree(tree => {
       mkdirSync(join(tree.outside, VM))
       symlinkSync(tree.outside, tree.pullRoot)
-      expect(vmErrorFrom(() => removeVmDirectory(VM, tree.pullRoot)).exitCode).toBe(EXIT.usage)
+      expect(vmErrorFrom(() => removeVmDirectory(join(tree.pullRoot, VM))).exitCode).toBe(EXIT.usage)
       expect(existsSync(join(tree.outside, VM))).toBe(true)
     })
   })

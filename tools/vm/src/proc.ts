@@ -4,7 +4,8 @@ import {VmError} from './errors'
 
 type Io = 'inherit' | 'pipe' | 'ignore'
 export type RunOptions = {stdin?: string | 'inherit' | {fd: number}; stdout?: Io | {file: string} | {fd: number}; stderr?: Io; env?: Record<string, string>; timeoutMs?: number}
-export type RunResult = {code: number; stdout: string; stderr: string; timedOut?: boolean}
+// signal names the signal that ended the command, when one did and the time bound did not.
+export type RunResult = {code: number; stdout: string; stderr: string; timedOut?: boolean; signal?: string}
 export type Runner = (command: string[], options?: RunOptions) => RunResult
 
 export type StdinKind = 'fifo' | 'file' | 'socket' | 'character-device' | 'other' | 'closed'
@@ -119,7 +120,9 @@ export function run(command: string[], options: RunOptions = {}): RunResult {
       env: {...process.env, ...options.env},
       ...(options.timeoutMs === undefined ? {} : {timeout: options.timeoutMs, killSignal: 'SIGKILL'})
     })
-    return {code: result.exitCode ?? 1, stdout: result.stdout?.toString() ?? '', stderr: result.stderr?.toString() ?? '', timedOut: result.exitedDueToTimeout === true}
+    const timedOut = result.exitedDueToTimeout === true
+    const signal = timedOut ? undefined : result.signalCode
+    return {code: result.exitCode ?? 1, stdout: result.stdout?.toString() ?? '', stderr: result.stderr?.toString() ?? '', timedOut, ...(signal === undefined || signal === null ? {} : {signal})}
   } finally {
     if (fd !== undefined) closeSync(fd)
   }

@@ -68,11 +68,17 @@ const rejectionOf = async (action: () => Promise<unknown>): Promise<VmError> => 
   throw new Error(`expected a VmError, got ${String(outcome)}`)
 }
 
-const downShell = (leases: StoredLease[], fonts: string[], pullDir: string = NO_PULL_DIR) => {
+const downShell = (leases: StoredLease[], pullDir: string = NO_PULL_DIR) => {
   const world = leaseShell(leases)
-  const heldFonts = new Set(fonts)
-  return {...world, heldFonts, shell: {...world.shell, slots: createMemorySlots([]).store, pullDir, removeFonts: (vm: string) => void heldFonts.delete(vm)}}
+  return {...world, shell: {...world.shell, slots: createMemorySlots([]).store, pullDir}}
 }
+
+const plantFonts = (pullDir: string, vm: string): void => {
+  mkdirSync(fontsDir(vm, pullDir), {recursive: true})
+  writeFileSync(join(fontsDir(vm, pullDir), 'ui.woff2'), 'font')
+}
+
+const hasFonts = (pullDir: string, vm: string): boolean => existsSync(join(fontsDir(vm, pullDir), 'ui.woff2'))
 
 function withPullDir(body: (pullDir: string) => void): void {
   const pullDir = mkdtempSync(join(tmpdir(), 'vm-commands-pull-'))
@@ -99,35 +105,41 @@ describe('down', () => {
       writeFileSync(join(pullDir, 'pr-qa-1-mac-image.txt'), 'image\n')
       mkdirSync(join(pullDir, 'pr-qa-1-mac-video'))
       const tart = createFakeTart({'pr-qa-1-mac': 'running'})
-      const world = downShell([stored(macLease(1, SELF))], [], pullDir)
+      const world = downShell([stored(macLease(1, SELF))], pullDir)
       down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)
       expect(readdirSync(pullDir).sort()).toEqual(['pr-qa-1-mac-image.txt', 'pr-qa-1-mac-video'])
     })
   })
 
-  test('deletes the VM, its lease, and its fonts, and leaves other VMs alone', () => {
-    const tart = createFakeTart({'pr-qa-1-mac': 'running', 'pr-qa-2-mac': 'running'})
-    const world = downShell([stored(macLease(1, SELF)), stored(macLease(2, OTHER))], ['pr-qa-1-mac', 'pr-qa-2-mac'])
-    down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)
-    expect([...tart.table.keys()]).toEqual(['pr-qa-2-mac'])
-    expect([...world.files.keys()]).toEqual(['pr-qa-2-mac.json'])
-    expect([...world.heldFonts]).toEqual(['pr-qa-2-mac'])
-    expect([...world.held]).toEqual([])
-  })
+  test('deletes the VM, its lease, and its fonts, and leaves other VMs alone', () =>
+    withPullDir(pullDir => {
+      plantFonts(pullDir, 'pr-qa-1-mac')
+      plantFonts(pullDir, 'pr-qa-2-mac')
+      const tart = createFakeTart({'pr-qa-1-mac': 'running', 'pr-qa-2-mac': 'running'})
+      const world = downShell([stored(macLease(1, SELF)), stored(macLease(2, OTHER))], pullDir)
+      down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)
+      expect([...tart.table.keys()]).toEqual(['pr-qa-2-mac'])
+      expect([...world.files.keys()]).toEqual(['pr-qa-2-mac.json'])
+      expect(readdirSync(pullDir)).toEqual(['pr-qa-2-mac'])
+      expect(hasFonts(pullDir, 'pr-qa-2-mac')).toBe(true)
+      expect([...world.held]).toEqual([])
+    }))
 
-  test('throws and keeps the lease and fonts when tart cannot delete the VM', () => {
-    const tart = createFakeTart({'pr-qa-1-mac': 'running'})
-    tart.failures.delete = 'fails'
-    const world = downShell([stored(macLease(1, SELF))], ['pr-qa-1-mac'])
-    expect(() => down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)).toThrow('tart delete pr-qa-1-mac failed: failed to delete "pr-qa-1-mac": resource busy')
-    expect([...tart.table.keys()]).toEqual(['pr-qa-1-mac'])
-    expect([...world.files.keys()]).toEqual(['pr-qa-1-mac.json'])
-    expect([...world.heldFonts]).toEqual(['pr-qa-1-mac'])
-  })
+  test('throws and keeps the lease and fonts when tart cannot delete the VM', () =>
+    withPullDir(pullDir => {
+      plantFonts(pullDir, 'pr-qa-1-mac')
+      const tart = createFakeTart({'pr-qa-1-mac': 'running'})
+      tart.failures.delete = 'fails'
+      const world = downShell([stored(macLease(1, SELF))], pullDir)
+      expect(() => down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)).toThrow('tart delete pr-qa-1-mac failed: failed to delete "pr-qa-1-mac": resource busy')
+      expect([...tart.table.keys()]).toEqual(['pr-qa-1-mac'])
+      expect([...world.files.keys()]).toEqual(['pr-qa-1-mac.json'])
+      expect(hasFonts(pullDir, 'pr-qa-1-mac')).toBe(true)
+    }))
 
   test('exits 69 and keeps the lease when tart stop runs past its bound', () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'running'}, {stop: 'hangs'})
-    const world = downShell([stored(macLease(1, SELF))], ['pr-qa-1-mac'])
+    const world = downShell([stored(macLease(1, SELF))])
     expect(refusalFrom(() => down(createMacHypervisor(tart.runner, tart), MAC_1, AS_SELF, world.shell))).toEqual({
       exitCode: EXIT.unavailable,
       message: 'pr-qa-1-mac: tart stop pr-qa-1-mac ran longer than its 90 s bound, so vm killed it'
@@ -139,27 +151,31 @@ describe('down', () => {
     withPullDir(pullDir => {
       mkdirSync(inboxDir('pr-qa-1-mac', pullDir), {recursive: true})
       const tart = createFakeTart({'pr-qa-1-mac': 'running'})
-      const world = downShell([stored(macLease(1, SELF))], [], pullDir)
+      const world = downShell([stored(macLease(1, SELF))], pullDir)
       down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)
       expect(existsSync(inboxDir('pr-qa-1-mac', pullDir))).toBe(false)
     }))
 
-  test('removes the lease and fonts of a VM that no longer exists', () => {
-    const tart = createFakeTart({})
-    const world = downShell([stored(macLease(1, SELF))], ['pr-qa-1-mac'])
-    down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)
-    expect([...world.files.keys()]).toEqual([])
-    expect([...world.heldFonts]).toEqual([])
-  })
+  test('removes the lease and fonts of a VM that no longer exists', () =>
+    withPullDir(pullDir => {
+      plantFonts(pullDir, 'pr-qa-1-mac')
+      const tart = createFakeTart({})
+      const world = downShell([stored(macLease(1, SELF))], pullDir)
+      down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)
+      expect([...world.files.keys()]).toEqual([])
+      expect(readdirSync(pullDir)).toEqual([])
+    }))
 
-  test('refuses with exit 73 and deletes nothing when another live session holds the lease', () => {
-    const tart = createFakeTart({'pr-qa-1-mac': 'running'})
-    const world = downShell([stored(macLease(1, OTHER))], ['pr-qa-1-mac'])
-    expect(vmErrorFrom(() => down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)).exitCode).toBe(EXIT.inUse)
-    expect([...tart.table.keys()]).toEqual(['pr-qa-1-mac'])
-    expect([...world.files.keys()]).toEqual(['pr-qa-1-mac.json'])
-    expect([...world.heldFonts]).toEqual(['pr-qa-1-mac'])
-  })
+  test('refuses with exit 73 and deletes nothing when another live session holds the lease', () =>
+    withPullDir(pullDir => {
+      plantFonts(pullDir, 'pr-qa-1-mac')
+      const tart = createFakeTart({'pr-qa-1-mac': 'running'})
+      const world = downShell([stored(macLease(1, OTHER))], pullDir)
+      expect(vmErrorFrom(() => down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)).exitCode).toBe(EXIT.inUse)
+      expect([...tart.table.keys()]).toEqual(['pr-qa-1-mac'])
+      expect([...world.files.keys()]).toEqual(['pr-qa-1-mac.json'])
+      expect(hasFonts(pullDir, 'pr-qa-1-mac')).toBe(true)
+    }))
 
   for (const [order, leases] of [
     ['v2 file listed first', [stored(macLease(12, SELF)), v1Lease(12, OTHER)]],
@@ -167,7 +183,7 @@ describe('down', () => {
   ] as const) {
     test(`refuses while the installed vm holds a live v1 lease for the VM id, and keeps both leases, ${order}`, () => {
       const tart = createFakeTart({'pr-qa-12-mac': 'running', 'pr-qa-12': 'running'})
-      const world = downShell([...leases], [])
+      const world = downShell([...leases])
       expect(refusalFrom(() => down(createMacHypervisor(tart.runner), MAC_12, AS_SELF, world.shell))).toEqual({
         exitCode: EXIT.inUse,
         message: 'refusing pr-qa-12-mac: pr-qa-12 belongs to pid 200, which is still running'
@@ -179,7 +195,7 @@ describe('down', () => {
 
   test('keeps an exited v1 lease when it deletes the VM, because the installed vm owns that file', () => {
     const tart = createFakeTart({'pr-qa-12-mac': 'running'})
-    const world = downShell([stored(macLease(12, SELF)), v1Lease(12, {pid: 300, started: STARTED})], [])
+    const world = downShell([stored(macLease(12, SELF)), v1Lease(12, {pid: 300, started: STARTED})])
     down(createMacHypervisor(tart.runner), MAC_12, AS_SELF, world.shell)
     expect([...tart.table.keys()]).toEqual([])
     expect([...world.files.keys()]).toEqual(['pr-qa-12.json'])
@@ -187,7 +203,7 @@ describe('down', () => {
 
   test('refuses with exit 73 when another vm command holds the lock of the VM id', () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'running'})
-    const world = downShell([stored(macLease(1, SELF))], [])
+    const world = downShell([stored(macLease(1, SELF))])
     world.held.add('pr-qa-1-mac')
     expect(vmErrorFrom(() => down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)).exitCode).toBe(EXIT.inUse)
     expect([...tart.table.keys()]).toEqual(['pr-qa-1-mac'])
@@ -426,12 +442,54 @@ describe('up', () => {
     )
   })
 
+  test('a signal during the release after a failed step ends by the signal and not by the step error', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        const vms: FakeVms = new Map()
+        const world = upShell([], pullDir)
+        const platform = quietPlatform(fakeHypervisor(vms))
+        const interrupted: IPlatform = {
+          ...platform,
+          hypervisor: {
+            ...platform.hypervisor,
+            destroy: vm => {
+              world.signals.pending.push('SIGTERM')
+              platform.hypervisor.destroy(vm)
+            }
+          },
+          guest: {
+            ...platform.guest,
+            copyCheckout: () => {
+              throw new VmError('tart exec pr-qa-12-mac tar failed', EXIT.unavailable)
+            }
+          }
+        }
+        const outcome = await outcomeOf(() => up(interrupted, MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell))
+        expect(outcome).toBeInstanceOf(SignalExit)
+        expect(world.signals.exits).toEqual([143])
+        expect([...vms.keys()]).toEqual([])
+        expect([...world.files.keys()]).toEqual([])
+      })
+    )
+  })
+
+  test('names the fonts in the teardown line once the fonts are installed', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        const world = upShell([], pullDir)
+        const lines = await captured('error', () => up(steppingPlatform(new Map(), [], {at: 'prepare', signals: world.signals}), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell))
+        expect(lines).toEqual(['vm up stopped by SIGINT. Releasing the VM, the inbox, the fonts, the pull directory, and the lease of pr-qa-12-mac. If vm is killed before this ends, run vm down 12 mac'])
+        expect(readdirSync(pullDir)).toEqual([])
+      })
+    )
+  })
+
   test('prints one line naming vm down when a signal starts the teardown', async () => {
     await withWorktree(worktree =>
       withPullDirAsync(async pullDir => {
         const world = upShell([], pullDir)
         const lines = await captured('error', () => up(steppingPlatform(new Map(), [], {at: 'waitForAgent', signals: world.signals}), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell))
-        expect(lines).toEqual(['vm up stopped by SIGINT: deleting pr-qa-12-mac and its lease. If vm is killed before this ends, run vm down 12 mac'])
+        expect(lines).toEqual(['vm up stopped by SIGINT. Releasing the VM, the inbox, the pull directory, and the lease of pr-qa-12-mac. If vm is killed before this ends, run vm down 12 mac'])
       })
     )
   })
@@ -482,7 +540,8 @@ describe('up', () => {
         return body()
       }}
       signals.pending.push('SIGTERM')
-      await up(quietPlatform(fakeHypervisor(vms)), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, waiting).catch(() => undefined)
+      const lines = await captured('error', () => up(quietPlatform(fakeHypervisor(vms)), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, waiting))
+      expect(lines).toEqual([])
       expect(signals.raised).toEqual(['SIGTERM'])
       expect(signals.exits).toEqual([143])
       expect([...vms.keys()]).toEqual([])
@@ -1068,7 +1127,7 @@ describe('vm up interrupted by a real signal', () => {
     }
   }
 
-  const teardownLine = (signal: string) => `vm up stopped by ${signal}: deleting pr-qa-12-mac and its lease. If vm is killed before this ends, run vm down 12 mac\n`
+  const teardownLine = (signal: string) => `vm up stopped by ${signal}. Releasing the VM, the inbox, the pull directory, and the lease of pr-qa-12-mac. If vm is killed before this ends, run vm down 12 mac\n`
 
   const leftovers = (dir: string) => ({
     vms: readdirSync(join(dir, 'vms')),

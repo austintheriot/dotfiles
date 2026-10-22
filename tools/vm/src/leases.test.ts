@@ -189,14 +189,15 @@ describe('prepareLease for vm up', () => {
     expect(world.sinks.notes).toEqual(['reclaimed pr-qa-1-mac: its owner, pid 300, exited'])
   })
 
-  test('deletes the inbox of a VM it reclaims, and keeps the inbox of a VM it leaves alone', async () => {
+  test('deletes the inbox, the fonts, and the pull directory of a VM it reclaims, and keeps those of a VM it leaves alone', async () => {
     const pullDir = mkdtempSync(join(tmpdir(), 'vm-reclaim-inbox-'))
     try {
-      for (const vm of ['pr-qa-1-mac', 'pr-qa-3-mac']) mkdirSync(join(pullDir, vm, 'inbox'), {recursive: true})
+      for (const vm of ['pr-qa-1-mac', 'pr-qa-3-mac']) for (const entry of ['inbox', 'fonts']) mkdirSync(join(pullDir, vm, entry), {recursive: true})
+      writeFileSync(join(pullDir, 'pr-qa-1-mac-image.txt'), 'image\n')
       const world = setup({'pr-qa-1-mac': 'stopped', 'pr-qa-3-mac': 'running'}, [exitedLease(1), stored(macLease(3, OTHER))], {owner: SELF, pullDir})
       await world.prepare(2)
-      expect(existsSync(join(pullDir, 'pr-qa-1-mac', 'inbox'))).toBe(false)
-      expect(existsSync(join(pullDir, 'pr-qa-3-mac', 'inbox'))).toBe(true)
+      expect(readdirSync(pullDir).sort()).toEqual(['pr-qa-1-mac-image.txt', 'pr-qa-3-mac'])
+      expect(readdirSync(join(pullDir, 'pr-qa-3-mac')).sort()).toEqual(['fonts', 'inbox'])
     } finally {
       rmSync(pullDir, {recursive: true, force: true})
     }

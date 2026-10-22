@@ -1,21 +1,23 @@
 import {describe, expect, test} from 'bun:test'
-import {describeRelease, heldByClone, NOTHING_ACQUIRED, teardownPlan, type Acquired, type Release} from './teardown'
+import {describeRelease, heldByClone, NOTHING_ACQUIRED, releaseSummary, teardownPlan, type Acquired, type Release} from './teardown'
 
 const FULL: Acquired = {
   clone: true,
   partialCopy: '/vms/pr-qa-7-win.pvm.partial-1',
   share: '/home/.cache/vm/xfer/pr-qa-7-win',
   inbox: '/tmp/pr-review-qa/pr-qa-7-win/inbox',
+  fonts: '/tmp/pr-review-qa/pr-qa-7-win/fonts',
+  vmDir: '/tmp/pr-review-qa/pr-qa-7-win',
   slot: 2,
   lease: true,
   guestTasks: true
 }
 
-const TABLE_ORDER: Release['kind'][] = ['stop-guest-tasks', 'destroy-clone', 'delete-partial', 'delete-share', 'delete-inbox', 'release-slot', 'delete-lease']
+const TABLE_ORDER: Release['kind'][] = ['stop-guest-tasks', 'destroy-clone', 'delete-partial', 'delete-share', 'delete-inbox', 'delete-fonts', 'remove-vm-dir', 'release-slot', 'delete-lease']
 
-type Flag = 'guestTasks' | 'clone' | 'partialCopy' | 'share' | 'inbox' | 'slot' | 'lease'
+type Flag = 'guestTasks' | 'clone' | 'partialCopy' | 'share' | 'inbox' | 'fonts' | 'vmDir' | 'slot' | 'lease'
 
-const FLAGS: readonly Flag[] = ['guestTasks', 'clone', 'partialCopy', 'share', 'inbox', 'slot', 'lease']
+const FLAGS: readonly Flag[] = ['guestTasks', 'clone', 'partialCopy', 'share', 'inbox', 'fonts', 'vmDir', 'slot', 'lease']
 
 const RELEASE_OF: Record<Flag, Release> = {
   guestTasks: {kind: 'stop-guest-tasks'},
@@ -23,6 +25,8 @@ const RELEASE_OF: Record<Flag, Release> = {
   partialCopy: {kind: 'delete-partial', path: '/vms/pr-qa-7-win.pvm.partial-1'},
   share: {kind: 'delete-share', path: '/home/.cache/vm/xfer/pr-qa-7-win'},
   inbox: {kind: 'delete-inbox', path: '/tmp/pr-review-qa/pr-qa-7-win/inbox'},
+  fonts: {kind: 'delete-fonts', path: '/tmp/pr-review-qa/pr-qa-7-win/fonts'},
+  vmDir: {kind: 'remove-vm-dir', path: '/tmp/pr-review-qa/pr-qa-7-win'},
   slot: {kind: 'release-slot', slot: 2},
   lease: {kind: 'delete-lease'}
 }
@@ -36,6 +40,8 @@ const withFlag = (acquired: Acquired, flag: Flag): Acquired => {
     case 'partialCopy':
     case 'share':
     case 'inbox':
+    case 'fonts':
+    case 'vmDir':
     case 'slot':
       return {...acquired, [flag]: FULL[flag]}
     default:
@@ -75,8 +81,8 @@ describe('teardownPlan', () => {
 })
 
 describe('heldByClone', () => {
-  test('names the slot and the lease, which must stay while the clone stays, and nothing else', () => {
-    expect(teardownPlan(FULL).filter(heldByClone).map(release => release.kind)).toEqual(['release-slot', 'delete-lease'])
+  test('names the fonts, the pull directory, the slot, and the lease, which must stay while the clone stays, and nothing else', () => {
+    expect(teardownPlan(FULL).filter(heldByClone).map(release => release.kind)).toEqual(['delete-fonts', 'remove-vm-dir', 'release-slot', 'delete-lease'])
   })
 })
 
@@ -88,6 +94,8 @@ describe('describeRelease', () => {
       'delete the partial copy /vms/pr-qa-7-win.pvm.partial-1',
       'delete the transfer share /home/.cache/vm/xfer/pr-qa-7-win',
       'delete the inbox /tmp/pr-review-qa/pr-qa-7-win/inbox',
+      'delete the fonts /tmp/pr-review-qa/pr-qa-7-win/fonts',
+      'delete the pull directory /tmp/pr-review-qa/pr-qa-7-win',
       'release Windows slot 2 of pr-qa-7-win',
       'delete the lease of pr-qa-7-win'
     ])
@@ -97,5 +105,17 @@ describe('describeRelease', () => {
 describe('teardownPlan with slot 0', () => {
   test('releases slot 0, because slot 0 is a slot and not the absence of one', () => {
     expect(teardownPlan({...NOTHING_ACQUIRED, slot: 0})).toEqual([{kind: 'release-slot', slot: 0}])
+  })
+})
+
+describe('releaseSummary', () => {
+  test('names each thing the plan releases, in plan order, as one list', () => {
+    expect(releaseSummary(teardownPlan(FULL))).toBe(
+      'the guest tasks, the VM, the partial copy, the transfer share, the inbox, the fonts, the pull directory, Windows slot 2, and the lease'
+    )
+  })
+
+  test('names one thing alone', () => {
+    expect(releaseSummary([{kind: 'delete-lease'}])).toBe('the lease')
   })
 })

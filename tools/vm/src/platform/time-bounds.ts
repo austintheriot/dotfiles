@@ -8,3 +8,7 @@ export const TART_DELETE_TIMEOUT_MS = 60_000
 // vm up launches under the host admission lock, so this bound caps how long one launch can hold every other vm up.
 export const LAUNCH_TIMEOUT_MS = 30_000
 export const LAUNCH_POLL_MS = 500
+
+// A guest agent that takes the connection and never finishes the exec would hold the agent wait without a limit,
+// and a signal to the vm pid waits for the probe to end.
+export const AGENT_PROBE_TIMEOUT_MS = 10_000

@@ -1,7 +1,7 @@
 import {rmSync} from 'node:fs'
 import {EXIT} from './config'
 import {errorText, VmError} from './errors'
-import {removeInbox} from './host-files'
+import {removeFonts, removeInbox, removeVmDirectory} from './host-files'
 import type {Holdings, ILeaseLock, ILeaseStore} from './leases'
 import {vmName, type VmId} from './naming'
 import type {IHypervisor} from './platform/types'
@@ -30,6 +30,12 @@ function perform(release: Release, target: TeardownTarget, shell: TeardownShell)
       return
     case 'delete-inbox':
       removeInbox(release.path)
+      return
+    case 'delete-fonts':
+      removeFonts(release.path)
+      return
+    case 'remove-vm-dir':
+      removeVmDirectory(release.path)
       return
     case 'release-slot':
       held.slots.forEach(slot => shell.slots.release(slot))

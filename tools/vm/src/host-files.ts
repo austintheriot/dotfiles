@@ -150,6 +150,7 @@ export function writeNoFollow(dir: CanonicalDir, name: FileName, fill: (fd: numb
 }
 
 const INBOX = 'inbox'
+const FONTS = 'fonts'
 
 const READ_NO_FOLLOW = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
 
@@ -241,30 +242,32 @@ export function createInbox(vm: string, root: string = PULL_DIR): string {
   return inbox
 }
 
-// A symlink or a file at the inbox path loses only its name. rmSync never follows a symlink inside the tree it deletes.
-export function removeInbox(path: string): void {
+// A symlink or a file at the entry path loses only its name. rmSync never follows a symlink inside the tree it deletes.
+function removeVmEntry(path: string, entry: string, pathOf: (vm: string, root: string) => string, what: string): void {
   const vmDir = dirname(path)
   const root = dirname(vmDir)
   const vm = basename(vmDir)
-  if (inboxDir(vm, root) !== path) throw new VmError(`refusing to delete ${path}: it is not a vm inbox`, EXIT.unavailable)
+  if (pathOf(vm, root) !== path) throw new VmError(`refusing to delete ${path}: it is not ${what}`, EXIT.unavailable)
   if (lstatOrUndefined(root) === undefined || lstatOrUndefined(vmDir) === undefined) return
   inDirectory(pinnedVmDir(vm, root), () => {
-    const stats = lstatOrUndefined(INBOX)
+    const stats = lstatOrUndefined(entry)
     if (stats === undefined) return
-    if (stats.isDirectory()) rmSync(INBOX, {recursive: true, force: true})
-    else unlinkSync(INBOX)
+    if (stats.isDirectory()) rmSync(entry, {recursive: true, force: true})
+    else unlinkSync(entry)
   })
 }
 
-// The root exists only so a test can point at a temp dir. Production always deletes under PULL_DIR.
-export const removeFonts = (vm: string, root: string = PULL_DIR): void => rmSync(fontsDir(vm, root), {recursive: true, force: true})
+export const removeInbox = (path: string): void => removeVmEntry(path, INBOX, inboxDir, 'a vm inbox')
+
+export const removeFonts = (path: string): void => removeVmEntry(path, FONTS, fontsDir, 'the fonts directory of a vm')
 
 const LEFT_IN_PLACE = ['ENOENT', 'ENOTEMPTY', 'EEXIST', 'ENOTDIR']
 
 // rmdir deletes only an empty directory and never follows a symlink, so it cannot delete a file the agent left in the VM directory.
 // The image summary and the videos sit beside the VM directory, not in it, so they outlive the VM.
-export function removeVmDirectory(vm: string, root: string = PULL_DIR): void {
-  const name = requireFileName(vm)
+export function removeVmDirectory(path: string): void {
+  const root = dirname(path)
+  const name = requireFileName(basename(path))
   if (lstatOrUndefined(root) === undefined) return
   requireRealDirectory(root)
   const canonicalRoot = realpathSync(root)

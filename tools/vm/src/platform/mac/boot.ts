@@ -3,7 +3,7 @@ import {existsSync, openSync, readFileSync} from 'node:fs'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
 import {run, sleep, succeeds} from '../../proc'
-import {LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS} from '../time-bounds'
+import {AGENT_PROBE_TIMEOUT_MS, LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS} from '../time-bounds'
 import {readTartList} from './tart'
 
 export const AGENT_ATTEMPTS = 90
@@ -94,5 +94,5 @@ export const tartRunFlags = (options: {window: boolean; softnet: boolean}): stri
 export async function bootVm(vm: string, options: {window: boolean; softnet: boolean}): Promise<void> {
   const tartRun = startTartRun(vm, tartRunFlags(options))
   watchLaunch(vm, tartRun, () => listedRunning(vm), SYSTEM_CLOCK)
-  await watchAgent(vm, () => succeeds(['tart', 'exec', vm, 'true']), tartRun, SYSTEM_CLOCK)
+  await watchAgent(vm, () => succeeds(['tart', 'exec', vm, 'true'], {timeoutMs: AGENT_PROBE_TIMEOUT_MS}), tartRun, SYSTEM_CLOCK)
 }

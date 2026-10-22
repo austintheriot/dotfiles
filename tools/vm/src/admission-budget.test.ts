@@ -2,7 +2,7 @@ import {describe, expect, test} from 'bun:test'
 import {readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {ADMISSION_LISTS, ADMISSION_WAIT_MS, HOLDER_BUDGET_MS, HOLDER_WORST_CASE_MS, RECLAIM_LIMIT, VM_LOCK_POLL_MS, VM_LOCK_TIMEOUT_MS} from './admission-budget'
-import {LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from './platform/time-bounds'
+import {AGENT_PROBE_TIMEOUT_MS, LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from './platform/time-bounds'
 
 const README = readFileSync(join(import.meta.dir, '..', 'README.md'), 'utf8')
 
@@ -30,6 +30,10 @@ describe('the README', () => {
     const stated = [...numbersAfter(/plus 60 s: (\d+) s\b/g), ...numbersAfter(/waited (\d+) s for the admission lock/g)]
     expect(stated).toHaveLength(2)
     expect(stated.every(seconds => seconds * 1000 === ADMISSION_WAIT_MS)).toBe(true)
+  })
+
+  test('states the bound of one agent probe, which runs after the admission lock and so is outside the budget', () => {
+    expect(numbersAfter(/each probe of the agent has a (\d+) s bound/g)).toEqual([AGENT_PROBE_TIMEOUT_MS / 1000])
   })
 
   test('states the reclaim limit that one vm up keeps', () => {

@@ -4,7 +4,7 @@ import {VmError} from '../../errors'
 import {createFakeTart} from '../../test-support/fake-tart'
 import {vmErrorFrom} from '../../test-support/vm-error'
 import type {IHypervisor} from '../types'
-import {TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from '../time-bounds'
+import {AGENT_PROBE_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from '../time-bounds'
 import {createMacHypervisor} from './hypervisor'
 
 describe('listVms', () => {
@@ -120,6 +120,17 @@ describe('waitForAgent', () => {
     expect(tart.clock.now()).toBeLessThan(180_000)
   })
 
+  test('bounds each agent probe, so a probe that hangs counts as no answer and the wait still ends', async () => {
+    const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {agent: 'hangs'})
+    const hypervisor = createMacHypervisor(tart.runner, tart)
+    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated'})
+    const error = await agentWaitError(hypervisor.waitForAgent('pr-qa-1-mac'))
+    expect(error.message).toContain('never answered')
+    const probes = tart.bounds.filter(call => call.verb === 'exec')
+    expect(probes.length).toBe(90)
+    expect(new Set(probes.map(call => call.timeoutMs))).toEqual(new Set([AGENT_PROBE_TIMEOUT_MS]))
+  })
+
   test('exits 69 when the agent never answers', async () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {agent: 'silent'})
     const hypervisor = createMacHypervisor(tart.runner, tart)
@@ -156,4 +167,33 @@ describe('tart commands under a time bound', () => {
       expect(tart.bounds.filter(call => call.verb === verb)).toEqual([{verb, timeoutMs: bound}])
     })
   }
+})
+
+describe('a teardown tart command that a signal kills', () => {
+  test('retries tart stop once within what is left of its bound, so a second Ctrl-C does not leave the VM running', () => {
+    const tart = createFakeTart({'pr-qa-1-mac': 'running'}, {stop: 'killed-once'})
+    expect(createMacHypervisor(tart.runner, tart).stop('pr-qa-1-mac')).toEqual({ok: true})
+    expect(tart.table.get('pr-qa-1-mac')).toBe('stopped')
+    expect(tart.bounds.filter(call => call.verb === 'stop')).toEqual([
+      {verb: 'stop', timeoutMs: TART_STOP_TIMEOUT_MS},
+      {verb: 'stop', timeoutMs: TART_STOP_TIMEOUT_MS - 1000}
+    ])
+  })
+
+  test('retries tart delete once within what is left of its bound', () => {
+    const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {delete: 'killed-once'})
+    createMacHypervisor(tart.runner, tart).destroy('pr-qa-1-mac')
+    expect([...tart.table.keys()]).toEqual([])
+    expect(tart.bounds.filter(call => call.verb === 'delete')).toEqual([
+      {verb: 'delete', timeoutMs: TART_DELETE_TIMEOUT_MS},
+      {verb: 'delete', timeoutMs: TART_DELETE_TIMEOUT_MS - 1000}
+    ])
+  })
+
+  test('names the whole bound when the retry runs past what is left of it', () => {
+    const tart = createFakeTart({'pr-qa-1-mac': 'running'}, {stop: 'killed-once-then-hangs'})
+    const error = vmErrorFrom(() => createMacHypervisor(tart.runner, tart).stop('pr-qa-1-mac'))
+    expect(error.message).toBe(`pr-qa-1-mac: tart stop pr-qa-1-mac ran longer than its ${TART_STOP_TIMEOUT_MS / 1000} s bound, so vm killed it`)
+    expect(tart.bounds.filter(call => call.verb === 'stop')).toHaveLength(2)
+  })
 })

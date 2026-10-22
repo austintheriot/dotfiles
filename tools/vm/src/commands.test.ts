@@ -912,6 +912,18 @@ describe('restart of a stopped VM on a nearly full disk', () => {
   })
 })
 
+describe('restart --mic when admission refuses', () => {
+  test('leaves the lease with the microphone the VM booted with', async () => {
+    const tart = createFakeTart({'pr-qa-12-mac': 'stopped'})
+    const world = upShell([stored(macLease(12, SELF, NO_MIC))])
+    const refusal = await rejectionOf(() =>
+      restart(quietPlatform(createMacHypervisor(tart.runner, tart)), MAC_12, {window: false, mic: 'loopback'}, AS_SELF, MAC_DEFAULT, {...world.shell, freeBytes: () => 5 * 2 ** 30})
+    )
+    expect(refusal.exitCode).toBe(EXIT.ioErr)
+    expect(world.shell.store.read().map(entry => (entry.kind === 'known' ? entry.lease.audio : undefined))).toEqual([NO_MIC])
+  })
+})
+
 describe('orderedSegments', () => {
   test('orders segments by number, so segment-2 plays before segment-10', () => {
     const files = ['segment-10.mov', 'recording.json', 'segment-2.mov', 'segment-1.mov']

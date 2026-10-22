@@ -8,7 +8,7 @@ import {baseMigration} from './base-migration'
 import {planImageBuild} from './image/plan'
 import type {StepPolicy} from './image/steps'
 import {loadSession} from './image/session-store'
-import {DEFAULT_AUDIO, bareVmHint, bareVmLeftBehind, baseState, confirmStopped, legacyLeasesToRelease, renderList, planRestart, resolveVm, restartLease, withMic, type Audio, type LeaseRequest, type Owner, type StoredLease} from './lease'
+import {DEFAULT_AUDIO, bareVmHint, bareVmLeftBehind, baseState, confirmStopped, legacyLeasesToRelease, renderList, planRestart, resolveVm, restartLease, withMic, type Audio, type Lease, type LeaseRequest, type Owner, type StoredLease} from './lease'
 import {
   admitRelaunch,
   createLedger,
@@ -172,7 +172,9 @@ function readOwnershipOrRefuse(vm: string, env: Env, hypervisor: IHypervisor, sh
   }
 }
 
-function renewLease(id: VmId, mic: Audio['mic'] | undefined, env: Env, hypervisor: IHypervisor, shell: LeaseShell): {owner: Owner | undefined; vm: string; audio: Audio} {
+type RenewedLease = {owner: Owner | undefined; vm: string; audio: Audio; booted: Lease}
+
+function renewLease(id: VmId, mic: Audio['mic'] | undefined, env: Env, hypervisor: IHypervisor, shell: LeaseShell): RenewedLease {
   const {vms, leases, caller} = readOwnershipOrRefuse(vmName(id), env, hypervisor, shell)
   const plan = planRestart(id, vms, leases, caller.table, caller.owner)
   if (plan.kind === 'missing') {
@@ -180,9 +182,20 @@ function renewLease(id: VmId, mic: Audio['mic'] | undefined, env: Env, hyperviso
     throw new VmError(`${plan.vm} does not exist; run vm up ${id.pr} ${id.platform} <worktree>${bare === undefined ? '' : `. ${bareVmHint(bare)}`}`, EXIT.noInput)
   }
   if (plan.kind === 'refused') throw new VmError(`refusing ${plan.vm}: ${plan.reason}`, EXIT.inUse)
-  const lease = withMic(restartLease(id, leases, caller.owner, macRequest(id.pr)), mic)
+  const booted = restartLease(id, leases, caller.owner, macRequest(id.pr))
+  const lease = withMic(booted, mic)
   shell.store.write(lease)
-  return {owner: caller.owner, vm: plan.vm, audio: lease.audio}
+  return {owner: caller.owner, vm: plan.vm, audio: lease.audio, booted}
+}
+
+// A restart that never relaunched leaves the VM with its old microphone, so the lease goes back to the audio it booted with.
+function restoreBootedAudio(id: VmId, renewed: RenewedLease, shell: LeaseShell): void {
+  if (renewed.booted.audio.mic === renewed.audio.mic) return
+  try {
+    shell.lock.hold(id, () => shell.store.write(renewed.booted))
+  } catch (error) {
+    warn(`could not restore the microphone ${renewed.booted.audio.mic} in the lease of ${renewed.vm}: ${errorText(error)}`)
+  }
 }
 
 // The admission lock spans the admission decision, the stop, and the launch, so no vm up takes the guest this restart frees
@@ -198,12 +211,18 @@ export async function restart(
 ): Promise<void> {
   requireMac(id, 'restart')
   const {hypervisor} = platform
-  const {owner, vm, audio} = shell.lock.hold(id, () => renewLease(id, options.mic, env, hypervisor, shell))
+  const renewed = shell.lock.hold(id, () => renewLease(id, options.mic, env, hypervisor, shell))
+  const {owner, vm, audio} = renewed
   platform.guest.sync(vm)
-  await shell.admission(async () => {
-    admitRelaunch(id, vm, owner, {capacity: platform.capacity}, hypervisors, shell)
-    relaunch(hypervisor, vm, options.window)
-  })
+  try {
+    await shell.admission(async () => {
+      admitRelaunch(id, vm, owner, {capacity: platform.capacity}, hypervisors, shell)
+      relaunch(hypervisor, vm, options.window)
+    })
+  } catch (error) {
+    restoreBootedAudio(id, renewed, shell)
+    throw error
+  }
   await hypervisor.waitForAgent(vm)
   console.log(`${vm} restarted, ~/wt kept`)
   platform.guest.prepare(vm, guestSetup(profile, false, audio))

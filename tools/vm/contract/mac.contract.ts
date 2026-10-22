@@ -3,11 +3,13 @@ import {createHash} from 'node:crypto'
 import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
+import {z} from 'zod'
 import {EXIT, PULL_DIR, videoDir} from '../src/config'
 import {inboxDir} from '../src/host-paths'
 import {micGrantTable, TCC_DB_PATHS, tccCheckSql, type TccDb} from '../src/image/grants'
-import {bringDown, bringUp, leaseFileExists, RESERVED_VM, runVm, runVmThroughHead, skipUnless, skipUnlessAudio, tartHasVm, vmArgs, withVm, type Target} from './harness'
+import {bringDown, bringUp, CONTRACT_PR, leaseFileExists, makeWorktree, RESERVED_VM, runVm, runVmThroughHead, skipUnless, skipUnlessAudio, startVm, tartHasVm, vmArgs, withVm, type Target} from './harness'
 
+const ListOutput = z.object({data: z.array(z.object({name: z.string(), platform: z.enum(['mac', 'win']), pr: z.number(), state: z.string()}))})
 const target: Target = {platform: 'mac'}
 const skipReason = skipUnless(target)
 const audioSkipReason = skipUnlessAudio(target, skipReason)
@@ -28,6 +30,38 @@ describe.skipIf(skipReason !== undefined)('mac contract: lifecycle', () => {
       expect(tartHasVm(RESERVED_VM)).toBe(true)
       expect(leaseFileExists()).toBe(true)
     })
+    expect(tartHasVm(RESERVED_VM)).toBe(false)
+    expect(leaseFileExists()).toBe(false)
+  })
+
+  test('vm list --json shows the running VM as a mac row inside a data object', async () => {
+    await withVm(target, async () => {
+      const listed = await runVm(['list', '--json'])
+      expect(listed.code).toBe(0)
+      const printed: unknown = JSON.parse(decode(listed.stdout))
+      const parsed = ListOutput.safeParse(printed)
+      expect(parsed.success).toBe(true)
+      const row = parsed.success ? parsed.data.data.find(entry => entry.name === RESERVED_VM) : undefined
+      expect(row?.platform).toBe('mac')
+      expect(row?.pr).toBe(CONTRACT_PR)
+      expect(row?.state).toBe('running')
+    })
+  })
+
+  test('SIGINT to vm up after the clone exists leaves no VM and no lease', async () => {
+    const up = startVm(vmArgs('up', target, ['--headless', makeWorktree()]))
+    try {
+      let cloned = false
+      for (let attempt = 0; attempt < 480 && !cloned; attempt++) {
+        cloned = tartHasVm(RESERVED_VM)
+        if (!cloned) await sleep(250)
+      }
+      expect(cloned).toBe(true)
+      up.signal('SIGINT')
+      await up.result
+    } finally {
+      if (tartHasVm(RESERVED_VM) || leaseFileExists()) await runVm(vmArgs('down', target, []))
+    }
     expect(tartHasVm(RESERVED_VM)).toBe(false)
     expect(leaseFileExists()).toBe(false)
   })

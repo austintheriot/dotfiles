@@ -1,4 +1,6 @@
 import {describe, expect, test} from 'bun:test'
+import {z} from 'zod'
+import type {Slot} from './admission'
 import {
   bareVmLeftBehind,
   baseState,
@@ -10,6 +12,7 @@ import {
   formatVmList,
   leaseId,
   legacyLeasesToRelease,
+  listRows,
   occupied,
   parseLease,
   parseProcessTable,
@@ -27,6 +30,7 @@ import {
   staleNotices,
   type Audio,
   type Lease,
+  type ListRow,
   type Proc,
   type Stale,
   type StoredLease,
@@ -168,15 +172,15 @@ describe('describeVms', () => {
       {name: 'pr-qa-3-mac', state: 'running'}
     ]
     expect(describeVms(vms, [lease(1, 100), lease(2, 300)], table)).toEqual([
-      {vm: 'pr-qa-1-mac', state: 'running', owner: 'pid 100 (claude)', stale: undefined},
-      {vm: 'pr-qa-2-mac', state: 'stopped', owner: 'pid 300 (exited)', stale: undefined},
-      {vm: 'pr-qa-3-mac', state: 'running', owner: 'unknown', stale: undefined}
+      {vm: 'pr-qa-1-mac', platform: 'mac', state: 'running', owner: 'pid 100 (claude)', stale: undefined, audio: BOOTED_AUDIO},
+      {vm: 'pr-qa-2-mac', platform: 'mac', state: 'stopped', owner: 'pid 300 (exited)', stale: undefined, audio: BOOTED_AUDIO},
+      {vm: 'pr-qa-3-mac', platform: 'mac', state: 'running', owner: 'unknown', stale: undefined}
     ])
   })
 
   test('marks an occupied VM whose owner exited as stale', () => {
     expect(describeVms([{name: 'pr-qa-1-mac', state: 'running'}], [lease(1, 300)], [])).toEqual([
-      {vm: 'pr-qa-1-mac', state: 'running', owner: 'pid 300 (exited)', stale: {vm: 'pr-qa-1-mac', ownerPid: 300, state: 'running'}}
+      {vm: 'pr-qa-1-mac', platform: 'mac', state: 'running', owner: 'pid 300 (exited)', stale: {vm: 'pr-qa-1-mac', ownerPid: 300, state: 'running'}, audio: BOOTED_AUDIO}
     ])
   })
 
@@ -367,16 +371,76 @@ describe('staleNotices', () => {
 })
 
 describe('formatVmList', () => {
-  test('aligns the columns and marks each stale lease', () => {
+  test('aligns the columns and adds platform, slot, and audio', () => {
     const rows: VmRow[] = [
-      {vm: 'pr-qa-1-mac', state: 'running', owner: 'pid 300 (exited)', stale: {vm: 'pr-qa-1-mac', ownerPid: 300, state: 'running'}},
-      {vm: 'pr-qa-22-mac', state: 'stopped', owner: 'pid 100 (claude)', stale: undefined}
+      {vm: 'pr-qa-1-mac', platform: 'mac', state: 'running', owner: 'pid 300 (exited)', stale: {vm: 'pr-qa-1-mac', ownerPid: 300, state: 'running'}, audio: BOOTED_AUDIO},
+      {vm: 'pr-qa-22-win', platform: 'win', state: 'stopped', owner: 'pid 100 (claude)', stale: undefined, slot: 2, audio: {mic: 'none', access: 'prompt'}},
+      {vm: 'pr-qa-3-mac', platform: 'mac', state: 'stopped', owner: 'unknown', stale: undefined}
     ]
-    expect(formatVmList(rows)).toEqual(['pr-qa-1-mac   running  owner pid 300 (exited)  stale (owner 300 exited)', 'pr-qa-22-mac  stopped  owner pid 100 (claude)'])
+    expect(formatVmList(rows)).toEqual([
+      'pr-qa-1-mac   mac  running  slot -  audio loopback/granted  owner pid 300 (exited)  stale (owner 300 exited)',
+      'pr-qa-22-win  win  stopped  slot 2  audio none/prompt       owner pid 100 (claude)',
+      'pr-qa-3-mac   mac  stopped  slot -  audio -                 owner unknown'
+    ])
   })
 
   test('says so when there are no QA VMs', () => {
     expect(formatVmList([])).toEqual(['no QA VMs'])
+  })
+})
+
+describe('listRows', () => {
+  const table = [proc(100, 1, 'claude')]
+  const winLease = (pr: number, slot: number, pid: number): StoredLease => stored({version: 2, platform: 'win', pr, slot, owner: {pid, started: STARTED}, audio: {mic: 'none', access: 'prompt'}})
+
+  test('gives a mac row and a win row for one PR, sorted by name', () => {
+    const vms: HypervisorVm[] = [
+      {name: 'pr-qa-12-win', state: 'stopped'},
+      {name: 'pr-qa-12-mac', state: 'running'}
+    ]
+    expect(listRows(vms, [winLease(12, 2, 300), lease(12, 100)], [], table)).toEqual([
+      {name: 'pr-qa-12-mac', platform: 'mac', pr: 12, state: 'running', audio: BOOTED_AUDIO, owner: {pid: 100, alive: true}},
+      {name: 'pr-qa-12-win', platform: 'win', pr: 12, state: 'stopped', slot: 2, audio: {mic: 'none', access: 'prompt'}, owner: {pid: 300, alive: false}}
+    ])
+  })
+
+  test('shows no owner and no audio for a VM with no lease', () => {
+    expect(listRows([{name: 'pr-qa-5-mac', state: 'stopped'}], [], [], table)).toEqual([{name: 'pr-qa-5-mac', platform: 'mac', pr: 5, state: 'stopped'}])
+  })
+
+  test('shows no owner for a lease that names none', () => {
+    expect(listRows([{name: 'pr-qa-5-mac', state: 'running'}], [ownerless(5)], [], table)[0]?.owner).toBeUndefined()
+  })
+
+  test('takes the slot of a win VM from its slot record when no lease names one', () => {
+    const slots: Slot[] = [{slot: 3, vm: 'pr-qa-9-win'}]
+    expect(listRows([{name: 'pr-qa-9-win', state: 'running'}], [], slots, table)).toEqual([{name: 'pr-qa-9-win', platform: 'win', pr: 9, state: 'running', slot: 3}])
+  })
+
+  test('shows a bare VM and its v1 lease as a mac row with the audio of the installed vm', () => {
+    expect(listRows([{name: 'pr-qa-7', state: 'running'}], [v1Lease('pr-qa-7', 100)], [], table)).toEqual([
+      {name: 'pr-qa-7', platform: 'mac', pr: 7, state: 'running', audio: BOOTED_AUDIO, owner: {pid: 100, alive: true}}
+    ])
+  })
+
+  test('lists only QA VMs', () => {
+    expect(listRows([{name: 'pr-qa-base-mac', state: 'stopped'}, {name: 'other', state: 'running'}], [], [], table)).toEqual([])
+  })
+
+  test('prints rows that parse with the documented JSON schema', () => {
+    const Row = z.object({
+      name: z.string(),
+      platform: z.enum(['mac', 'win']),
+      pr: z.number().int().positive(),
+      state: z.enum(['stopped', 'running', 'suspended', 'paused', 'transitioning', 'missing']),
+      slot: z.number().int().positive().optional(),
+      audio: z.object({mic: z.enum(['none', 'loopback', 'host']), access: z.enum(['prompt', 'granted'])}).strict().optional(),
+      owner: z.object({pid: z.number().int().positive(), alive: z.boolean()}).strict().optional()
+    }).strict()
+    const vms: HypervisorVm[] = [{name: 'pr-qa-12-mac', state: 'running'}, {name: 'pr-qa-12-win', state: 'stopped'}, {name: 'pr-qa-13-mac', state: 'stopped'}]
+    const rows: ListRow[] = listRows(vms, [lease(12, 100), winLease(12, 1, 100)], [], table)
+    const printed = JSON.parse(JSON.stringify({data: rows}))
+    expect(z.object({data: z.array(Row)}).strict().safeParse(printed).success).toBe(true)
   })
 })
 
@@ -621,7 +685,7 @@ describe('legacy VM names', () => {
 
   test('describeVms shows a legacy VM with the owner its v1 lease names', () => {
     expect(describeVms([{name: 'pr-qa-7', state: 'running'}], [v1Lease('pr-qa-7', 100)], table)).toEqual([
-      {vm: 'pr-qa-7', state: 'running', owner: 'pid 100 (claude)', stale: undefined}
+      {vm: 'pr-qa-7', platform: 'mac', state: 'running', owner: 'pid 100 (claude)', stale: undefined, audio: BOOTED_AUDIO}
     ])
   })
 
@@ -696,7 +760,7 @@ describe('a lease of a version this vm cannot read', () => {
 
   test('shows in vm list as an unknown owner', () => {
     expect(describeVms([{name: 'pr-qa-12-mac', state: 'running'}], [newerLease('pr-qa-12-mac')], table)).toEqual([
-      {vm: 'pr-qa-12-mac', state: 'running', owner: 'unknown (lease version 3)', stale: undefined}
+      {vm: 'pr-qa-12-mac', platform: 'mac', state: 'running', owner: 'unknown (lease version 3)', stale: undefined}
     ])
   })
 })

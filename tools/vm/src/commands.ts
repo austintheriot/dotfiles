@@ -8,7 +8,7 @@ import {baseMigration} from './base-migration'
 import {planImageBuild} from './image/plan'
 import type {StepPolicy} from './image/steps'
 import {loadSession} from './image/session-store'
-import {DEFAULT_AUDIO, bareVmHint, bareVmLeftBehind, baseState, confirmStopped, describeVms, formatVmList, legacyLeasesToRelease, planRestart, resolveVm, restartLease, withMic, type Audio, type LeaseRequest, type Owner, type StoredLease} from './lease'
+import {DEFAULT_AUDIO, bareVmHint, bareVmLeftBehind, baseState, confirmStopped, describeVms, formatVmList, legacyLeasesToRelease, listRows, planRestart, resolveVm, restartLease, withMic, type Audio, type LeaseRequest, type Owner, type StoredLease} from './lease'
 import {
   admitRelaunch,
   createLedger,
@@ -291,8 +291,13 @@ function renderStep(platform: IPlatform, id: VmId, dir: string, vm: string): num
   return rendered.code
 }
 
-function list(hypervisor: IHypervisor): void {
-  formatVmList(describeVms(hypervisor.listVms(), FILE_LEASES.read(), processTable())).forEach(line => console.log(line))
+function list(hypervisor: IHypervisor, json: boolean): void {
+  const vms = hypervisor.listVms()
+  const leases = FILE_LEASES.read()
+  const slots = FILE_SLOTS.read()
+  const table = processTable()
+  if (json) console.log(JSON.stringify({data: listRows(vms, leases, slots, table)}))
+  else formatVmList(describeVms(vms, leases, table, slots)).forEach(line => console.log(line))
 }
 
 async function exec(platform: IPlatform, id: VmId, commandLine: string): Promise<number> {
@@ -474,8 +479,7 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
     case 'browser':
       return platform.guest.browser(vmOf(platform, command.id))
     case 'list':
-      if (command.json) throw new VmError('vm list --json is not available in this build', EXIT.unavailable)
-      list(platform.hypervisor)
+      list(platform.hypervisor, command.json)
       return 0
     case 'image-build':
       await imageBuild(platform, {checkout: command.checkout, profile: imageProfile(readProfile())})

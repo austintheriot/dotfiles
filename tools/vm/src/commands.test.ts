@@ -1028,8 +1028,7 @@ describe('execute', () => {
 
 describe('execute for commands this build cannot run yet', () => {
   const unavailable: Exclude<Command, {kind: 'doctor'}>[] = [
-    {kind: 'exec', id: WIN_7, commandLine: 'ls', target: {platform: 'win', token: 'standard'}},
-    {kind: 'list', json: true}
+    {kind: 'exec', id: WIN_7, commandLine: 'ls', target: {platform: 'win', token: 'standard'}}
   ]
   for (const command of unavailable) {
     test(`${command.kind} exits 69 and touches nothing`, async () => {

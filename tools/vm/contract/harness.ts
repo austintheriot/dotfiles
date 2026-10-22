@@ -27,15 +27,21 @@ const contractEnv = (): Record<string, string> => {
   return {...env, VM_PROFILE: join(tmpdir(), 'vm-contract-no-profile.json')}
 }
 
-async function collect(command: string[], stdin: Uint8Array | 'ignore'): Promise<VmResult> {
+export type RunningVm = {signal: (signal: NodeJS.Signals) => void; result: Promise<VmResult>}
+
+function start(command: string[], stdin: Uint8Array | 'ignore'): RunningVm {
   const child = Bun.spawn(command, {stdin, stdout: 'pipe', stderr: 'pipe', env: contractEnv()})
-  const [stdout, stderr, code] = await Promise.all([
+  const result = Promise.all([
     new Response(child.stdout).arrayBuffer().then(buffer => new Uint8Array(buffer)),
     new Response(child.stderr).text(),
     child.exited
-  ])
-  return {code, stdout, stderr}
+  ]).then(([stdout, stderr, code]) => ({code, stdout, stderr}))
+  return {signal: signal => child.kill(signal), result}
 }
+
+const collect = (command: string[], stdin: Uint8Array | 'ignore'): Promise<VmResult> => start(command, stdin).result
+
+export const startVm = (args: string[]): RunningVm => start([VM_BIN, ...args], 'ignore')
 
 export const runVm = (args: string[], options: {stdin?: Uint8Array} = {}): Promise<VmResult> => collect([VM_BIN, ...args], options.stdin ?? 'ignore')
 

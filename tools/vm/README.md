@@ -59,7 +59,7 @@ For web QA, add `vm browser <pr>` to an MCP config as a stdio server. It is a Pl
 | `vm image warm <checkout>` | Fill the package caches in `pr-qa-base-mac` with the profile's `warm.installs`, run on a copy of the checkout |
 | `vm session inject-electron <pr> [--port <port>] [--url <substring>]` | Write the stored Google cookies into an Electron app in the PR VM, so an OAuth2 Proxy page passes without a password |
 | `vm down <pr>` | Stop and delete the VM, then delete its inbox, its Windows slot, its lease, and its fonts. Then delete `/tmp/pr-review-qa/<vm>/` when it is empty. `<vm>-image.txt` and `<vm>-video/` stay |
-| `vm list` (alias `vm ls`) | List the QA VMs and the session that owns each one |
+| `vm list [--json]` (alias `vm ls`) | List the QA VMs with platform, slot, audio, and the session that owns each one. `--json` prints one object, `{"data": [...]}`, to stdout. Each row has `name`, `platform`, `pr`, `state`, and when known `slot`, `audio` (`mic`, `access`), and `owner` (`pid`, `alive`). A VM with no lease has no `audio` and no `owner` |
 | `vm doctor` | Check that this Mac can run QA VMs, and show which profile `vm` reads |
 
 `vm up` warns when the Google session in the new VM is signed out or expired. When it does, run `vm image signin`.

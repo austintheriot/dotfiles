@@ -1,5 +1,6 @@
 import {z} from 'zod'
-import {legacyVmName, parseVmName, vmName, type VmId} from './naming'
+import type {Slot} from './admission'
+import {legacyVmName, parseVmName, vmName, type PlatformName, type VmId} from './naming'
 import type {HypervisorVm, StopOutcome, VmState} from './vm-types'
 
 // Only a VM the hypervisor reports as stopped is free, so a suspended or transitioning VM is never reclaimed.
@@ -309,7 +310,7 @@ function claimNamed(id: VmId, vm: HypervisorVm | undefined, leases: readonly Sto
   return {ok: false, refusal: 'in-use', reason: `${vm.name} is ${vm.state} and ${noOwnerText(leased)}, so its owner is unknown. If nothing uses it, run vm down ${id.pr} ${id.platform}, then vm up ${id.pr} ${id.platform} <worktree>`}
 }
 
-export type VmRow = {vm: string; state: VmState; owner: string; stale: Stale | undefined}
+export type VmRow = {vm: string; platform: PlatformName; state: VmState; owner: string; stale: Stale | undefined; slot?: number; audio?: Audio}
 
 const ownerText = (holder: Holder): string => {
   if (holder.kind === 'none') return 'unknown'
@@ -318,18 +319,70 @@ const ownerText = (holder: Holder): string => {
   return `pid ${holder.owner.pid} (exited)`
 }
 
-export function describeVms(vms: readonly HypervisorVm[], leases: readonly StoredLease[], table: readonly Proc[]): VmRow[] {
+// A current-name file is this vm's own lease, so it wins over a v1 file for the same id.
+const knownLease = (id: VmId, leases: readonly StoredLease[]): Lease | undefined => {
+  const known = leases.flatMap(stored => (stored.kind === 'known' && sameVmId(stored.id, id) ? [stored] : []))
+  return (known.find(stored => stored.file === leaseFile(id)) ?? known[0])?.lease
+}
+
+const slotOfVm = (vm: string, lease: Lease | undefined, slots: readonly Slot[]): number | undefined =>
+  (lease === undefined ? undefined : slotOf(lease)) ?? slots.find(record => record.vm === vm)?.slot
+
+const withFacts = <Row extends object>(row: Row, slot: number | undefined, audio: Audio | undefined) => ({
+  ...row,
+  ...(slot === undefined ? {} : {slot}),
+  ...(audio === undefined ? {} : {audio})
+})
+
+export function describeVms(vms: readonly HypervisorVm[], leases: readonly StoredLease[], table: readonly Proc[], slots: readonly Slot[] = []): VmRow[] {
   return identified(vms).map(({vm, id}) => {
     const holder = decisive(holdersOf(id, leases, table))
-    return {vm: vm.name, state: vm.state, owner: ownerText(holder), stale: staleLease(vm, holder)}
+    const lease = knownLease(id, leases)
+    const base = {vm: vm.name, platform: id.platform, state: vm.state, owner: ownerText(holder), stale: staleLease(vm, holder)}
+    return withFacts(base, slotOfVm(vm.name, lease, slots), lease?.audio)
   })
 }
 
+export type ListRow = {
+  name: string
+  platform: PlatformName
+  pr: number
+  state: VmState
+  slot?: number
+  audio?: Audio
+  owner?: {pid: number; alive: boolean}
+}
+
+const listedOwner = (holder: Holder): ListRow['owner'] => {
+  if (holder.kind === 'live') return {pid: holder.owner.pid, alive: true}
+  return holder.kind === 'exited' ? {pid: holder.owner.pid, alive: false} : undefined
+}
+
+export function listRows(vms: readonly HypervisorVm[], leases: readonly StoredLease[], slots: readonly Slot[], table: readonly Proc[]): ListRow[] {
+  const rows = identified(vms).map(({vm, id}): ListRow => {
+    const lease = knownLease(id, leases)
+    const owner = listedOwner(decisive(holdersOf(id, leases, table)))
+    const base = {name: vm.name, platform: id.platform, pr: id.pr, state: vm.state, ...(owner === undefined ? {} : {owner})}
+    return withFacts(base, slotOfVm(vm.name, lease, slots), lease?.audio)
+  })
+  return rows.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
+}
+
+const audioText = (audio: Audio | undefined): string => (audio === undefined ? '-' : `${audio.mic}/${audio.access}`)
+
 export function formatVmList(rows: VmRow[]): string[] {
   if (rows.length === 0) return ['no QA VMs']
-  const width = Math.max(...rows.map(row => row.vm.length))
-  const stateWidth = Math.max(...rows.map(row => row.state.length))
-  return rows.map(row => `${row.vm.padEnd(width)}  ${row.state.padEnd(stateWidth)}  owner ${row.owner}${row.stale ? `  ${staleMark(row.stale)}` : ''}`)
+  const widths = {
+    vm: Math.max(...rows.map(row => row.vm.length)),
+    platform: Math.max(...rows.map(row => row.platform.length)),
+    state: Math.max(...rows.map(row => row.state.length)),
+    slot: Math.max(...rows.map(row => String(row.slot ?? '-').length)),
+    audio: Math.max(...rows.map(row => audioText(row.audio).length))
+  }
+  return rows.map(
+    row =>
+      `${row.vm.padEnd(widths.vm)}  ${row.platform.padEnd(widths.platform)}  ${row.state.padEnd(widths.state)}  slot ${String(row.slot ?? '-').padEnd(widths.slot)}  audio ${audioText(row.audio).padEnd(widths.audio)}  owner ${row.owner}${row.stale ? `  ${staleMark(row.stale)}` : ''}`
+  )
 }
 
 export type RestartPlan = {kind: 'missing'; vm: string} | {kind: 'refused'; vm: string; reason: string} | {kind: 'restart'; vm: string}

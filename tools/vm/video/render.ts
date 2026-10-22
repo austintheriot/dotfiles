@@ -110,7 +110,7 @@ export async function renderVideo(options: {
       'ffmpeg', '-loglevel', 'error', '-y',
       '-i', options.movie,
       ...order.flatMap(name => ['-i', pngs[name] ?? '']),
-      '-filter_complex_script', graphPath,
+      '-/filter_complex', graphPath,
       '-map', '[out]',
       '-r', String(OUTPUT_FPS),
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(CRF), '-pix_fmt', 'yuv420p',

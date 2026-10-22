@@ -1,7 +1,6 @@
-import {homedir} from 'node:os'
 import {readdirSync} from 'node:fs'
 import {output, warn} from './proc'
-import {LEASE_DIR} from './config'
+import {HOME, LEASE_DIR} from './host-home'
 import {diagnose, parseLocalSnapshots, type Check, type DoctorFacts, type PlatformFacts} from './doctor-core'
 import {hostFreeBytes} from './leases'
 import {parseVmName, PLATFORM_NAMES, type PlatformName} from './naming'
@@ -71,7 +70,7 @@ export function gatherFacts(env: Record<string, string | undefined>, registry: R
     enabled: registry.enabled,
     ...(requested === undefined ? {} : {requested}),
     perPlatform,
-    profile: profileStatus(resolveProfilePath(env, homedir())),
+    profile: profileStatus(resolveProfilePath(env, HOME)),
     disk: diskFacts(shell),
     legacy: {bareVms: bareVms(registry), bareLeases: bareLeases(shell.leaseDir)},
     snapshots: snapshotFacts(shell)

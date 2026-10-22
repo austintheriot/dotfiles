@@ -1,8 +1,9 @@
 import {existsSync, mkdtempSync, rmSync, statfsSync, writeFileSync} from 'node:fs'
-import {homedir, tmpdir} from 'node:os'
+import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {z} from 'zod'
-import {LEASE_DIR, PULL_DIR} from '../src/config'
+import {PULL_DIR} from '../src/config'
+import {HOME, LEASE_DIR} from '../src/host-home'
 import {withinBound} from './bound'
 import {grantsMediaPerClone} from '../src/image/grants'
 import {readBaseImageState} from '../src/image/host-state'
@@ -80,7 +81,7 @@ function skipReason(target: Target): string | undefined {
   if (target.platform === 'win') return 'win contract not implemented'
   if (Bun.which('tart') === null) return 'hypervisor missing'
   if (!Bun.spawnSync(['tart', 'get', BASE_VM]).success) return 'base missing'
-  const stats = statfsSync(homedir())
+  const stats = statfsSync(HOME)
   if (stats.bavail * stats.bsize < MIN_FREE_BYTES) return 'disk below threshold'
   const rows = tartRows()
   if (rows.filter(row => row.state === 'running').length >= MAC_GUEST_LIMIT) return 'mac limit reached'

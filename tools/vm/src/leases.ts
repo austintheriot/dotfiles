@@ -1,11 +1,11 @@
 import {randomUUID} from 'node:crypto'
 import {closeSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync} from 'node:fs'
-import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {admit, holdsGuest, planSlotRelease, runningClones, type Admit, type Slot, type WinCapacity} from './admission'
 import {RECLAIM_LIMIT, VM_LOCK_POLL_MS, VM_LOCK_TIMEOUT_MS} from './admission-budget'
 import {withAdmissionLock, type AdmissionLock} from './admission-lock'
-import {LEASE_DIR, EXIT, fontsDir, PULL_DIR} from './config'
+import {EXIT, fontsDir, PULL_DIR} from './config'
+import {HOME, LEASE_DIR} from './host-home'
 import {
   checkVmOwner,
   claimVm,
@@ -353,10 +353,10 @@ export type UpShell = LeaseShell & AdmissionShell & {signals: ISignalHost}
 // The VM bundles live under the home directory, so its volume is the one a clone fills.
 export function hostFreeBytes(): number {
   try {
-    const stats = statfsSync(homedir())
+    const stats = statfsSync(HOME)
     return stats.bavail * stats.bsize
   } catch (error) {
-    throw new VmError(`could not read the free disk space under ${homedir()}: ${errorText(error)}`, EXIT.unavailable, {cause: error})
+    throw new VmError(`could not read the free disk space under ${HOME}: ${errorText(error)}`, EXIT.unavailable, {cause: error})
   }
 }
 

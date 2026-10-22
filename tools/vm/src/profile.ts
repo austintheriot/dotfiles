@@ -1,6 +1,6 @@
 import {existsSync, readFileSync} from 'node:fs'
-import {homedir} from 'node:os'
 import {EXIT, VM_ROOT} from './config'
+import {HOME} from './host-home'
 import {pullDenyList} from './host-paths'
 import {VmError} from './errors'
 import type {PlatformName} from './naming'
@@ -21,12 +21,12 @@ function readProfile(path: string, home: string): LoadedProfile | {kind: 'invali
   return parsed.ok ? {profile: parsed.value, source: {kind: 'file', path}} : {kind: 'invalid', path, reason: parsed.reason}
 }
 
-export function profileStatus(path: string, home: string = homedir()): ProfileStatus {
+export function profileStatus(path: string, home: string = HOME): ProfileStatus {
   const read = readProfile(path, home)
   return 'source' in read ? read.source : read
 }
 
-export function loadProfile(path: string, home: string = homedir()): LoadedProfile {
+export function loadProfile(path: string, home: string = HOME): LoadedProfile {
   const read = readProfile(path, home)
   if ('source' in read) return read
   throw new VmError(`the vm profile ${read.path} is invalid: ${read.reason}`, EXIT.config)
@@ -37,7 +37,7 @@ export type InvalidProfile = {path: string; reason: string}
 
 // An invalid profile must not stop commands that never read it, so the platform list falls back to the default.
 // The reason travels with the list so a refusal that the invalid profile caused can say so.
-export function enabledPlatformsFor(path: string, home: string = homedir()): {enabled: PlatformName[]; invalid?: InvalidProfile} {
+export function enabledPlatformsFor(path: string, home: string = HOME): {enabled: PlatformName[]; invalid?: InvalidProfile} {
   const read = readProfile(path, home)
   if ('source' in read) return {enabled: enabledPlatforms(read.profile)}
   return {enabled: enabledPlatforms(DEFAULT_PROFILE), invalid: {path: read.path, reason: read.reason}}

@@ -1,4 +1,3 @@
-import {homedir} from 'node:os'
 import {hostMicRefusal, parseArgs} from './args'
 import {commandPlatform, execute, listVms} from './commands'
 import {EXIT} from './config'
@@ -10,6 +9,7 @@ import {enabledPlatformsFor, explainRefusal, loadProfile} from './profile'
 import {profilePathDecision} from './profile-core'
 import {VmError} from './errors'
 import {hostFreeBytes} from './leases'
+import {HOME} from './host-home'
 
 async function main(argv: string[], env: Record<string, string | undefined>): Promise<number> {
   if (bunTooOld(Bun.version, MIN_BUN)) {
@@ -27,7 +27,7 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
     console.error(micRefusal)
     return EXIT.unavailable
   }
-  const profilePath = profilePathDecision({kind: parsed.command.kind, env, home: homedir()})
+  const profilePath = profilePathDecision({kind: parsed.command.kind, env, home: HOME})
   if (!profilePath.ok) {
     console.error(profilePath.reason)
     return EXIT.config

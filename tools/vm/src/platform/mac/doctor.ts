@@ -1,6 +1,6 @@
 import {existsSync, statSync} from 'node:fs'
 import {arch} from 'node:os'
-import {SESSION_FILE} from '../../config'
+import {SESSION_FILE} from '../../host-home'
 import {MAC_BASE} from '../../naming'
 import {readBaseImageState} from '../../image/host-state'
 import {run, succeeds} from '../../proc'

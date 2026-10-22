@@ -1,9 +1,9 @@
 import {closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeSync, type Stats} from 'node:fs'
 import {randomBytes} from 'node:crypto'
-import {homedir} from 'node:os'
 import {basename, dirname, join, resolve} from 'node:path'
 import {EXIT, fontsDir, PULL_DIR, VM_ROOT} from './config'
 import {VmError} from './errors'
+import {HOME} from './host-home'
 import {
   deniedPathDecision,
   fileNameDecision,
@@ -82,7 +82,7 @@ export function canonicalPullDir(to: string | undefined, root: string = PULL_DIR
 }
 
 // The roots exist only so a test can point at a temp tree. Production always confines to PULL_DIR and the profile's hostRoots.
-export function confinedPullDir(to: string | undefined, hostRoots: readonly string[], root: string = PULL_DIR, home: string = homedir()): CanonicalDir {
+export function confinedPullDir(to: string | undefined, hostRoots: readonly string[], root: string = PULL_DIR, home: string = HOME): CanonicalDir {
   const canonicalDir = canonicalPullDir(to, root)
   const denied = deniedPullPaths(home)
   for (const path of to === undefined ? [canonicalDir] : [resolve(to), canonicalDir]) enforce(deniedPathDecision(path, denied))
@@ -92,7 +92,7 @@ export function confinedPullDir(to: string | undefined, hostRoots: readonly stri
 }
 
 // The shell rc files are files, so the directory check alone misses them: --to ~ with the guest name .zshrc names one.
-export function refuseDeniedPullFile(dir: CanonicalDir, name: FileName, home: string = homedir()): void {
+export function refuseDeniedPullFile(dir: CanonicalDir, name: FileName, home: string = HOME): void {
   enforce(deniedPathDecision(join(dir, name), deniedPullPaths(home)))
 }
 

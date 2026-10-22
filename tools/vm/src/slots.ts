@@ -3,7 +3,8 @@ import {closeSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFi
 import {join} from 'node:path'
 import {z} from 'zod'
 import type {Slot} from './admission'
-import {EXIT, LEASE_DIR} from './config'
+import {EXIT} from './config'
+import {LEASE_DIR} from './host-home'
 import {errorText, VmError} from './errors'
 import type {Owner} from './lease'
 

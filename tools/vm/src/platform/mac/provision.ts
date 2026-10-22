@@ -1,6 +1,6 @@
 import {existsSync, readFileSync, statSync} from 'node:fs'
-import {homedir} from 'node:os'
 import {EXIT} from '../../config'
+import {HOME} from '../../host-home'
 import {expandHome, type PlatformProfile} from '../../profile-core'
 import {VmError} from '../../errors'
 import {tartExec} from './tart-exec'
@@ -22,7 +22,7 @@ function guest(vm: string, script: string): void {
 
 export type ProvisionFile = {guest: string; content: string}
 
-export function readProvisionFiles(files: PlatformProfile['provision']['files'], home: string = homedir()): ProvisionFile[] {
+export function readProvisionFiles(files: PlatformProfile['provision']['files'], home: string = HOME): ProvisionFile[] {
   return files.map(file => {
     const host = expandHome(file.host, home)
     if (!existsSync(host) || statSync(host).size === 0) throw new VmError(`no ${host} on the host (the vm profile lists it under provision.files)`, EXIT.noInput)

@@ -1,6 +1,6 @@
 import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs'
 import {dirname} from 'node:path'
-import {IMAGE_STATE_FILE} from '../config'
+import {IMAGE_STATE_FILE} from '../host-home'
 import {MAC_BASE} from '../naming'
 import {EMPTY_BASE_STATE, parseHostImageState, type BaseImageState, type HostImageState, type Marker} from './steps'
 

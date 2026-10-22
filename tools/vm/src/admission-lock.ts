@@ -2,7 +2,8 @@ import {dlopen, read} from 'bun:ffi'
 import {closeSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeSync} from 'node:fs'
 import {dirname, join} from 'node:path'
 import {ADMISSION_WAIT_MS} from './admission-budget'
-import {EXIT, LEASE_DIR} from './config'
+import {EXIT} from './config'
+import {LEASE_DIR} from './host-home'
 import {errorText, VmError} from './errors'
 
 export type AdmissionLock = <Result>(body: () => Promise<Result>) => Promise<Result>

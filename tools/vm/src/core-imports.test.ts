@@ -40,12 +40,14 @@ const CORE_RULES: GraphRules = {
   label: 'platform code',
   forbiddenFiles: ['src/proc.ts', 'src/leases.ts', 'src/commands.ts'],
   forbiddenPrefixes: ['src/platform/'],
-  forbiddenModules: ['fs', 'fs/promises', 'child_process', 'net', 'http', 'https']
+  forbiddenModules: ['fs', 'fs/promises', 'child_process', 'net', 'http', 'https', 'os']
 }
 
 export const MODULE_EXCEPTIONS: ModuleException[] = [
   {file: 'video/render.ts', module: 'node:fs'},
+  {file: 'video/render.ts', module: 'node:os'},
   {file: 'video/overlays.ts', module: 'node:fs'},
+  {file: 'video/overlays.ts', module: 'node:os'},
   {file: 'video/recording-state.ts', module: 'node:fs'}
 ]
 
@@ -106,8 +108,12 @@ describe('the import walker', () => {
     expect(found).toEqual([['node:fs'], ['node:fs'], ['node:fs/promises'], ['node:net'], ['node:http'], ['node:https']])
   })
 
-  test('allows node:path and node:os', () => {
-    expect(findProblems('src/a.ts', files({'src/a.ts': `import {join} from 'node:path'\nimport {homedir} from 'node:os'`}))).toEqual([])
+  test('allows node:path', () => {
+    expect(findProblems('src/a.ts', files({'src/a.ts': `import {join} from 'node:path'`}))).toEqual([])
+  })
+
+  test('flags node:os, because homedir() reads $HOME, which the caller sets', () => {
+    expect(findProblems('src/a.ts', files({'src/a.ts': `import {homedir} from 'node:os'`})).map(finding => finding.moduleUse?.module)).toEqual(['node:os'])
   })
 
   test('reads multi-line imports and exports', () => {

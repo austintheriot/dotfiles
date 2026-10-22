@@ -1,5 +1,6 @@
 import {describe, expect, test} from 'bun:test'
 import {hostMicRefusal, parseArgs, type Command} from './args'
+import {MAC_STEPS, stepNames} from './image/steps'
 import {requireStepName} from './naming'
 
 const run = async (argv: string[], env: Record<string, string | undefined> = {}): Promise<Command> => {
@@ -278,6 +279,17 @@ describe('parseArgs', () => {
     const host = await exit(['restart', '--mic', 'host', '7', 'mac'])
     expect(host.code).toBe(64)
     expect(host.stderr).toContain('--mic host')
+  })
+
+  test('vm image build help lists every mac step in order, from the step table', async () => {
+    const help = await exit(['image', 'build', '--help'])
+    expect(help.stdout.replaceAll(/\s+/g, ' ')).toContain(`run only the image steps that are due: ${stepNames(MAC_STEPS).join(', ')}`)
+  })
+
+  test('vm up help points to the README exit table instead of a partial list', async () => {
+    const help = (await exit(['up', '--help'])).stdout.replaceAll(/\s+/g, ' ')
+    expect(help).toContain('Exit codes: see the exit code table in tools/vm/README.md')
+    expect(help).not.toContain('75 the host')
   })
 
   test('help and version print and exit 0', async () => {

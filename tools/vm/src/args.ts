@@ -1,6 +1,7 @@
 import {Argument, Command as Program, CommanderError, InvalidArgumentError, Option} from '@commander-js/extra-typings'
 import manifest from '../package.json'
 import {ELECTRON_PORT} from './config'
+import {MAC_STEPS, stepNames} from './image/steps'
 import type {Audio} from './lease'
 import {isPlatformName, PLATFORM_NAMES, stepNameDecision, type PlatformName, type StepName, type VmId} from './naming'
 import {NOTE_MAX, textLength} from '../video/core'
@@ -138,7 +139,7 @@ function buildProgram(env: Record<string, string | undefined>, output: Output, e
     .addArgument(platformArgument())
     .argument('<worktree>', 'a checkout of the PR head on the host')
     .option('--headless', 'boot without a VM window (also PR_REVIEW_VM_WINDOW=0)')
-    .addHelpText('after', '\nExit codes: 73 another live session owns the VM, or its owner exited and only vm down clears it, 75 the host is at its VM limit (retry later), 69 the VM did not boot.')
+    .addHelpText('after', '\nExit codes: see the exit code table in tools/vm/README.md. 75 means retry later, and 73 means a person must act.')
     .action((pr, platform, worktree, options) => {
       refuseHostMicOnMac(platform, options.mic)
       emit({
@@ -241,7 +242,7 @@ function buildProgram(env: Record<string, string | undefined>, output: Output, e
   const image = program.command('image').description('build and maintain the base image every QA VM clones')
   image
     .command('build')
-    .description('run only the image steps that are due: provision, grant, approve, warm, signin')
+    .description(`run only the image steps that are due: ${stepNames(MAC_STEPS).join(', ')}`)
     .addArgument(platformArgument())
     .option('--checkout <path>', 'a checkout of the profile\'s project on the host; without it, warm is skipped')
     .addHelpText('after', '\nNeeds a terminal. Steps run in order, and provision reruns every later step.')

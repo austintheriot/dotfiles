@@ -444,8 +444,8 @@ export function ownedVm(command: VmCommand): VmId | undefined {
     case 'browser':
     case 'session-inject-electron':
       return command.id
-    // up and restart decide ownership through claimVm, which applies the same holder rule and also
-    // refuses a stale or unowned occupied VM. down checks the owner itself, inside the lock it holds until the release.
+    // up and restart decide ownership through claimVm, which applies the same holder rule, and both refuse an occupied VM
+    // with no lease. up also refuses a stale VM, and restart accepts it. down checks the owner itself, inside the lock it holds until the release.
     case 'up':
     case 'restart':
     case 'down':

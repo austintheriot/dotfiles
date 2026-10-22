@@ -3,13 +3,15 @@ import {hostMicRefusal, parseArgs, type Command} from './args'
 import {MAC_STEPS, stepNames} from './image/steps'
 import {requireStepName} from './naming'
 
+const HOST = {dropRoot: '/Users/qa/Library/Caches/vm/drop'}
+
 const run = async (argv: string[], env: Record<string, string | undefined> = {}): Promise<Command> => {
-  const parsed = await parseArgs(argv, env)
+  const parsed = await parseArgs(argv, env, HOST)
   if (parsed.kind !== 'run') throw new Error(`expected a command, got exit ${parsed.code}: ${parsed.stderr}${parsed.stdout}`)
   return parsed.command
 }
 const exit = async (argv: string[]) => {
-  const parsed = await parseArgs(argv, {})
+  const parsed = await parseArgs(argv, {}, HOST)
   if (parsed.kind !== 'exit') throw new Error(`expected an exit for ${argv.join(' ')}`)
   return parsed
 }
@@ -173,17 +175,18 @@ describe('parseArgs', () => {
   })
 
   test('pull keeps the VM path and refuses a file name that is unsafe on the host', async () => {
-    expect(await run(['pull', '7', 'mac', '/tmp/pr-review-qa/shot.png'])).toEqual({kind: 'pull', id: {pr: 7, platform: 'mac'}, path: '/tmp/pr-review-qa/shot.png', to: undefined})
+    expect(await run(['pull', '7', 'mac', '/tmp/pr-review-qa/shot.png'])).toEqual({kind: 'pull', id: {pr: 7, platform: 'mac'}, path: '/tmp/pr-review-qa/shot.png'})
     expect((await exit(['pull', '7', 'mac', '/tmp/.hidden'])).stderr).toContain("refusing file name '.hidden'")
   })
 
-  test('pull --to writes into a host directory, for example a unit directory', async () => {
-    expect(await run(['pull', '7', 'mac', '/tmp/shot.png', '--to', 'qa/agents/run/unit'])).toEqual({
-      kind: 'pull',
-      id: {pr: 7, platform: 'mac'},
-      path: '/tmp/shot.png',
-      to: 'qa/agents/run/unit'
-    })
+  test('pull --to exits 64 and says where the file lands and that the caller copies it from there', async () => {
+    const parsed = await exit(['pull', '7', 'mac', '/tmp/shot.png', '--to', 'qa/agents/run/unit'])
+    expect(parsed.code).toBe(64)
+    expect(parsed.stderr).toContain('vm pull has no --to. It writes the file to /Users/qa/Library/Caches/vm/drop/pr-qa-7-mac/shot.png. Copy it from there')
+  })
+
+  test('pull help does not offer --to', async () => {
+    expect((await exit(['pull', '--help'])).stdout).not.toContain('--to')
   })
 
   test('push takes a plain file name from the inbox, and --to names a guest directory', async () => {

@@ -1,11 +1,11 @@
 import {describe, expect, spyOn, test} from 'bun:test'
-import {chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync} from 'node:fs'
+import {chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync} from 'node:fs'
 import {spawn} from 'node:child_process'
 import {tmpdir} from 'node:os'
 import {join, relative} from 'node:path'
 import type {Command} from './args'
 import {collectVms, commandPlatform, down, execute, listVms, orderedSegments, ownedVm, restart, up, type ExecuteOptions, type VmCommand} from './commands'
-import {EXIT, fontsDir} from './config'
+import {dropRootFor, EXIT, fontsDir} from './config'
 import {inboxDir} from './host-paths'
 import {VmError} from './errors'
 import {leaseId, type Audio, type Lease, type Owner, type Proc, type StoredLease} from './lease'
@@ -53,7 +53,8 @@ const leaseShell = (leases: StoredLease[]) => {
 }
 
 const NO_PULL_DIR = join(tmpdir(), 'vm-commands-test-no-pull-dir')
-const HOST = {freeBytes: () => 100 * 2 ** 30}
+// home names a directory that no test creates, so a test that writes to the drop root must pass its own temp home.
+const HOST = {freeBytes: () => 100 * 2 ** 30, home: join(tmpdir(), 'vm-commands-test-no-home')}
 
 const upShell = (leases: StoredLease[], pullDir: string = NO_PULL_DIR) => {
   const world = leaseShell(leases)
@@ -1004,7 +1005,7 @@ describe('orderedSegments', () => {
 
 const GUARDED: VmCommand[] = [
   {kind: 'exec', id: MAC_7, commandLine: 'true', target: {platform: 'mac'}},
-  {kind: 'pull', id: MAC_7, path: '/tmp/a', to: undefined},
+  {kind: 'pull', id: MAC_7, path: '/tmp/a'},
   {kind: 'push', id: MAC_7, name: 'a.png'},
   {kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'open'},
   {kind: 'record-stop', id: MAC_7},
@@ -1433,19 +1434,15 @@ const captured = async (stream: 'log' | 'error', action: () => Promise<unknown>)
   }
 }
 
-const profileWithRoots = (hostRoots: string[]) => (): Profile => ({...DEFAULT_PROFILE, hostRoots})
-
-const badProfile = (): Profile => {
-  throw new VmError('the vm profile /p is invalid: not JSON', EXIT.config)
-}
-
-type PullWorld = {pullDir: string; base: string; cleanup: () => void}
+type PullWorld = {pullDir: string; base: string; home: string; drop: string; cleanup: () => void}
 
 function pullWorld(): PullWorld {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'vm-commands-pull-')))
   const pullDir = join(base, 'pr-review-qa')
+  const home = join(base, 'home')
   mkdirSync(pullDir)
-  return {pullDir, base, cleanup: () => rmSync(base, {recursive: true, force: true})}
+  mkdirSync(join(home, 'Library', 'Caches'), {recursive: true})
+  return {pullDir, base, home, drop: dropRootFor(home), cleanup: () => rmSync(base, {recursive: true, force: true})}
 }
 
 const guestPulling = (bytes: string, pulled: string[] = []): IPlatform => {
@@ -1457,41 +1454,66 @@ const guestPulling = (bytes: string, pulled: string[] = []): IPlatform => {
   return {...noVmsPlatform, guest: {...noVmsPlatform.guest, pull}}
 }
 
-const pullCommand = (to: string | undefined): Extract<Command, {kind: 'pull'}> => ({kind: 'pull', id: MAC_7, path: '/tmp/shot.png', to})
+const pullCommand = (path = '/tmp/shot.png'): Extract<Command, {kind: 'pull'}> => ({kind: 'pull', id: MAC_7, path})
+const DAY_MS = 24 * 60 * 60 * 1000
 
 describe('execute pull', () => {
-  test('without --to, writes the guest file into the pull directory and prints its path', async () => {
+  test('writes the guest file to <drop root>/<vm>/<name> and prints that path as its one stdout line', async () => {
     const world = pullWorld()
     try {
       const pulled: string[] = []
-      const printed = await captured('log', () => execute(pullCommand(undefined), {}, noProfile, guestPulling('guest bytes', pulled), {...HOST, guard: () => {}, pullDir: world.pullDir}))
+      const printed = await captured('log', () => execute(pullCommand(), {}, noProfile, guestPulling('guest bytes', pulled), {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home}))
+      const target = join(world.drop, 'pr-qa-7-mac', 'shot.png')
       expect(pulled).toEqual(['pr-qa-7-mac /tmp/shot.png'])
-      expect(printed).toEqual([join(world.pullDir, 'pr-qa-7-mac-shot.png')])
-      expect(readFileSync(join(world.pullDir, 'pr-qa-7-mac-shot.png'), 'utf8')).toBe('guest bytes')
+      expect(printed).toEqual([target])
+      expect(readFileSync(target, 'utf8')).toBe('guest bytes')
+      expect(readdirSync(world.pullDir)).toEqual([])
     } finally {
       world.cleanup()
     }
   })
 
-  test('writes the guest file under a host root and prints the host path', async () => {
+  test('writes nothing outside the drop root, whatever directory the guest path names', async () => {
     const world = pullWorld()
-    const root = join(world.base, 'review')
-    mkdirSync(root)
     try {
-      const printed = await captured('log', () => execute(pullCommand(root), {}, profileWithRoots([root]), guestPulling('guest bytes'), {...HOST, guard: () => {}, pullDir: world.pullDir}))
-      expect(printed).toEqual([join(root, 'shot.png')])
-      expect(readFileSync(join(root, 'shot.png'), 'utf8')).toBe('guest bytes')
+      for (const path of ['/Users/admin/.zshrc', '/tmp/x/.zshenv', '/etc/hosts']) {
+        await captured('log', () => execute(pullCommand(path), {}, noProfile, guestPulling('guest bytes'), {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home}))
+      }
+      expect(readdirSync(join(world.drop, 'pr-qa-7-mac')).sort()).toEqual(['.zshenv', '.zshrc', 'hosts'])
+      expect(readdirSync(world.home).sort()).toEqual(['Library'])
     } finally {
       world.cleanup()
     }
   })
 
-  test('exits 64 and never reads the guest when --to is outside every root', async () => {
+  test('exits 74, names the path, and never reads the guest when a directory from home to the drop root is a symlink', async () => {
     const world = pullWorld()
     try {
-      const error = await rejectionOf(() => execute(pullCommand(world.base), {}, profileWithRoots([]), noVmsPlatform, {...HOST, guard: () => {}, pullDir: world.pullDir}))
-      expect(error.exitCode).toBe(EXIT.usage)
-      expect(error.message).toContain(world.base)
+      const elsewhere = join(world.base, 'elsewhere')
+      mkdirSync(join(elsewhere, 'drop'), {recursive: true})
+      symlinkSync(elsewhere, join(world.home, 'Library', 'Caches', 'vm'))
+      const pulled: string[] = []
+      const error = await rejectionOf(() => execute(pullCommand(), {}, noProfile, guestPulling('guest bytes', pulled), {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home}))
+      expect(error.exitCode).toBe(EXIT.ioErr)
+      expect(error.message).toContain(join(world.home, 'Library', 'Caches', 'vm'))
+      expect(pulled).toEqual([])
+      expect(readdirSync(join(elsewhere, 'drop'))).toEqual([])
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('first removes drop root entries older than 7 days by the given clock', async () => {
+    const world = pullWorld()
+    try {
+      const now = new Date(Date.now() + 30 * DAY_MS)
+      for (const [name, days] of [['pr-qa-1-mac', 8], ['pr-qa-2-mac-video', 6]] as const) {
+        mkdirSync(join(world.drop, name), {recursive: true})
+        const time = new Date(now.getTime() - days * DAY_MS)
+        utimesSync(join(world.drop, name), time, time)
+      }
+      await captured('log', () => execute(pullCommand(), {}, noProfile, guestPulling('guest bytes'), {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, now: () => now}))
+      expect(readdirSync(world.drop).sort()).toEqual(['pr-qa-2-mac-video', 'pr-qa-7-mac'])
     } finally {
       world.cleanup()
     }
@@ -1500,25 +1522,9 @@ describe('execute pull', () => {
   test('exits 64 and never reads the guest when the guest file is named .git', async () => {
     const world = pullWorld()
     try {
-      const command: Extract<Command, {kind: 'pull'}> = {kind: 'pull', id: MAC_7, path: '/tmp/x/.GIT', to: world.pullDir}
-      const error = await rejectionOf(() => execute(command, {}, profileWithRoots([]), noVmsPlatform, {...HOST, guard: () => {}, pullDir: world.pullDir}))
+      const error = await rejectionOf(() => execute(pullCommand('/tmp/x/.GIT'), {}, noProfile, noVmsPlatform, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home}))
       expect(error.exitCode).toBe(EXIT.usage)
-    } finally {
-      world.cleanup()
-    }
-  })
-
-  test('with an invalid profile, warns and accepts only the pull directory', async () => {
-    const world = pullWorld()
-    const root = join(world.base, 'review')
-    mkdirSync(root)
-    try {
-      const error = await rejectionOf(() => execute(pullCommand(root), {}, badProfile, noVmsPlatform, {...HOST, guard: () => {}, pullDir: world.pullDir}))
-      expect(error.exitCode).toBe(EXIT.usage)
-      const warnings = await captured('error', () => execute(pullCommand(root), {}, badProfile, noVmsPlatform, {...HOST, guard: () => {}, pullDir: world.pullDir}))
-      expect(warnings.filter(line => line.startsWith('WARNING:'))).toEqual([
-        `WARNING: the vm profile /p is invalid: not JSON; vm pull --to accepts only ${world.pullDir} until the profile is fixed`
-      ])
+      expect(existsSync(world.drop)).toBe(false)
     } finally {
       world.cleanup()
     }
@@ -1693,9 +1699,9 @@ describe('execute on a VM that the installed vm started under the bare name', ()
         writeSync(hostFd, 'bytes')
         return COPY_COMPLETE
       }
-      const printed = await captured('log', () => execute(pullCommand(undefined), {}, noProfile, platformSeeing(BARE_ONLY, {pull}), {...HOST, guard: () => {}, pullDir: world.pullDir}))
+      const printed = await captured('log', () => execute(pullCommand(), {}, noProfile, platformSeeing(BARE_ONLY, {pull}), {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home}))
       expect(log.names).toEqual(['pr-qa-7'])
-      expect(printed).toEqual([join(world.pullDir, 'pr-qa-7-shot.png')])
+      expect(printed).toEqual([join(world.drop, 'pr-qa-7', 'shot.png')])
     } finally {
       world.cleanup()
     }
@@ -1748,20 +1754,10 @@ describe('execute on a VM that the installed vm started under the bare name', ()
 describe('commands that name a VM check usage before they list VMs', () => {
   const failingList: IPlatform = {...untouchedPlatform, hypervisor: {...untouchedPlatform.hypervisor, listVms: () => { throw new VmError('tart list failed', EXIT.unavailable) }}}
 
-  test('pull with --to outside every root exits 64, not 69', async () => {
+  test('pull of a file named .git exits 64, not 69', async () => {
     const world = pullWorld()
     try {
-      const error = await rejectionOf(() => execute(pullCommand(world.base), {}, profileWithRoots([]), failingList, {...HOST, guard: () => {}, pullDir: world.pullDir}))
-      expect(error.exitCode).toBe(EXIT.usage)
-    } finally {
-      world.cleanup()
-    }
-  })
-
-  test('pull of a file named .git with --to exits 64, not 69', async () => {
-    const world = pullWorld()
-    try {
-      const error = await rejectionOf(() => execute({kind: 'pull', id: MAC_7, path: '/tmp/.git', to: world.pullDir}, {}, profileWithRoots([world.pullDir]), failingList, {...HOST, guard: () => {}, pullDir: world.pullDir}))
+      const error = await rejectionOf(() => execute(pullCommand('/tmp/.git'), {}, noProfile, failingList, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home}))
       expect(error.exitCode).toBe(EXIT.usage)
     } finally {
       world.cleanup()
@@ -1927,7 +1923,7 @@ describe('record stop keeps the step that the guest recording names, only when i
       const platform = world.platform('1')
       await start(world, platform)
       await quietly(() => captured('log', () => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir})))
-      expect(readdirSync(world.base).sort()).toEqual(['pr-review-qa', 'victim'])
+      expect(readdirSync(world.base).sort()).toEqual(['home', 'pr-review-qa', 'victim'])
       expect(readdirSync(world.video)).toEqual(['step-1'])
     } finally {
       world.cleanup()
@@ -2107,7 +2103,7 @@ describe('vm render and record stop render with a runner', () => {
       expect(outputs).toHaveLength(1)
       expect(outputs.every(path => path.startsWith(`${video}/render-`))).toBe(true)
       expect(readdirSync(video)).toEqual(['step-1'])
-      expect(readdirSync(world.base)).toEqual(['pr-review-qa'])
+      expect(readdirSync(world.base).sort()).toEqual(['home', 'pr-review-qa'])
     } finally {
       world.cleanup()
     }

@@ -1,10 +1,10 @@
 import {afterAll, beforeAll, describe, expect, test} from 'bun:test'
 import {createHash} from 'node:crypto'
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
-import {homedir} from 'node:os'
+import {mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {z} from 'zod'
-import {EXIT, PULL_DIR, videoDir} from '../src/config'
+import {dropRootFor, EXIT, PULL_DIR, videoDir} from '../src/config'
+import {HOME} from '../src/host-home'
 import {inboxDir} from '../src/host-paths'
 import {SIGNAL_EXIT} from '../src/signals'
 import {micGrantTable, TCC_DB_PATHS, tccCheckSql, type TccDb} from '../src/image/grants'
@@ -32,10 +32,8 @@ const guestHash = (output: Uint8Array) => decode(output).trim().split(/\s+/)[0] 
 const exec = (command: string, stdin?: Uint8Array) => runVm(vmArgs('exec', target, [command]), stdin === undefined ? {} : {stdin})
 const shellQuote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
-const pullDestination = () => {
-  mkdirSync(PULL_DIR, {recursive: true})
-  return mkdtempSync(join(PULL_DIR, 'vm-contract-pull-'))
-}
+const DROP_ROOT = dropRootFor(HOME)
+const pulledPath = (name: string) => join(DROP_ROOT, RESERVED_VM, name)
 
 describe.skipIf(skipReason !== undefined)('mac contract: lifecycle', () => {
   test('up then down leaves no VM and no lease', async () => {
@@ -133,13 +131,14 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
   test('pull copies a guest file byte for byte', async () => {
     const written = await exec('head -c 4096 /dev/urandom > /tmp/contract-pull.bin && shasum -a 256 < /tmp/contract-pull.bin')
     expect(written.code).toBe(0)
-    const destination = pullDestination()
+    const pulledFile = pulledPath('contract-pull.bin')
     try {
-      const pulled = await runVm(vmArgs('pull', target, ['/tmp/contract-pull.bin', '--to', destination]))
+      const pulled = await runVm(vmArgs('pull', target, ['/tmp/contract-pull.bin']))
       expect(pulled.code).toBe(0)
-      expect(sha256(readFileSync(join(destination, 'contract-pull.bin')))).toBe(guestHash(written.stdout))
+      expect(decode(pulled.stdout)).toBe(`${pulledFile}\n`)
+      expect(sha256(readFileSync(pulledFile))).toBe(guestHash(written.stdout))
     } finally {
-      rmSync(destination, {recursive: true, force: true})
+      rmSync(pulledFile, {force: true})
     }
   })
 
@@ -148,7 +147,7 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
     mkdirSync(inbox, {recursive: true})
     const sent = crypto.getRandomValues(new Uint8Array(256 * 1024))
     writeFileSync(join(inbox, 'contract-push.bin'), sent)
-    const destination = pullDestination()
+    const pulledFile = pulledPath('contract-push.bin')
     try {
       const pushed = await runVm(vmArgs('push', target, ['contract-push.bin']))
       expect(pushed.code).toBe(0)
@@ -159,19 +158,20 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
       expect(guestPath).toEndWith('/xfer/contract-push.bin')
       const hashed = await exec(`shasum -a 256 < ${shellQuote(guestPath)}`)
       expect(guestHash(hashed.stdout)).toBe(sha256(sent))
-      const pulled = await runVm(vmArgs('pull', target, [guestPath, '--to', destination]))
+      const pulled = await runVm(vmArgs('pull', target, [guestPath]))
       expect(pulled.code).toBe(0)
-      expect(sha256(readFileSync(join(destination, 'contract-push.bin')))).toBe(sha256(sent))
+      expect(decode(pulled.stdout)).toBe(`${pulledFile}\n`)
+      expect(sha256(readFileSync(pulledFile))).toBe(sha256(sent))
     } finally {
       rmSync(join(inbox, 'contract-push.bin'), {force: true})
-      rmSync(destination, {recursive: true, force: true})
+      rmSync(pulledFile, {force: true})
     }
   })
 
-  test('pull --to ~/.claude exits 64', async () => {
-    const pulled = await runVm(vmArgs('pull', target, ['/etc/hosts', '--to', join(homedir(), '.claude')]))
+  test('pull --to exits 64 and names the drop path', async () => {
+    const pulled = await runVm(vmArgs('pull', target, ['/etc/hosts', '--to', PULL_DIR]))
     expect(pulled.code).toBe(EXIT.usage)
-    expect(pulled.stderr).toContain('.claude')
+    expect(pulled.stderr).toContain(`It writes the file to ${join(DROP_ROOT, RESERVED_VM, 'hosts')}`)
   })
 
   test('a 3 second recording step becomes an MP4 with one video stream', async () => {

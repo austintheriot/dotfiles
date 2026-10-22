@@ -1,7 +1,7 @@
 import {describe, expect, test} from 'bun:test'
 import {join} from 'node:path'
-import {PULL_DIR} from './config'
-import {deniedPathDecision, fileNameDecision, fileTargetDecision, hostRootOverlapDecision, inboxDir, inboxFileDecision, pullTargetDecision, pullDenyList, realDirectoryDecision, replaceTargetDecision, singleLinkFileDecision} from './host-paths'
+import {dropRootFor, PULL_DIR} from './config'
+import {dropChain, dropChainDecision, expiredDropEntries, fileNameDecision, fileTargetDecision, inboxDir, inboxFileDecision, pullTarget, pullTargetDecision, realDirectoryDecision, replaceTargetDecision, singleLinkFileDecision, type DirectoryFacts} from './host-paths'
 
 const ROOTS = ['/tmp/pr-review-qa', '/Users/qa/projects']
 
@@ -21,7 +21,7 @@ describe('pullTargetDecision', () => {
     expect(pullTargetDecision({canonicalDir: '/tmp/pr-review-qa', isDirectory: true, allowedRoots: ROOTS}).ok).toBe(true)
   })
 
-  test('allows a directory under a host root', () => {
+  test('allows a directory under a second allowed root', () => {
     expect(pullTargetDecision({canonicalDir: '/Users/qa/projects/review/shots', isDirectory: true, allowedRoots: ROOTS}).ok).toBe(true)
   })
 
@@ -177,106 +177,77 @@ describe('inboxFileDecision', () => {
 })
 
 const HOME = '/Users/qa'
-const VM_ROOT = '/Users/qa/.worktrees/cfg/tools/vm'
-const DENIED = pullDenyList({home: HOME, vmRoots: [VM_ROOT]})
+const DROP = '/Users/qa/Library/Caches/vm/drop'
+const DAY_MS = 24 * 60 * 60 * 1000
 
-describe('pullDenyList', () => {
-  test('names the lease directory, the image state file, the vm roots, the install and config directories, and the shell rc files', () => {
-    expect(DENIED).toEqual([
-      '/Users/qa/.cache/pr-review/vm-leases',
-      '/Users/qa/.cache/pr-review/vm-image-state.json',
-      '/Users/qa/tools/vm',
-      VM_ROOT,
-      '/Users/qa/.local/bin',
-      '/Users/qa/.bun',
-      '/Users/qa/Library/LaunchAgents',
-      '/Users/qa/.claude',
-      '/Users/qa/.config',
-      '/Users/qa/.zshrc',
-      '/Users/qa/.zprofile',
-      '/Users/qa/.bashrc',
-      '/Users/qa/.bash_profile',
-      '/Users/qa/.profile'
-    ])
+describe('pullTarget', () => {
+  const guestPaths = ['/tmp/shot.png', '/Users/admin/../../etc/passwd', 'relative/dir/report.json', '/tmp/x/.zshrc', '/tmp/x/.zshenv', '/tmp/x/.z\u017fhrc', '/a/b/', '/tmp/.git', '/tmp/x/..', '/', 'name with spaces.txt']
+
+  test('plans <drop>/<vm>/<name> for every guest path whose name passes the name rule', () => {
+    for (const guestPath of guestPaths) {
+      const named = fileNameDecision(guestPath.split('/').at(-1) ?? '')
+      if (!named.ok) continue
+      const target = pullTarget({dropRoot: DROP, vm: 'pr-qa-7-mac', name: named.name})
+      expect({guestPath, dir: target.dir, path: target.path}).toEqual({guestPath, dir: join(DROP, 'pr-qa-7-mac'), path: join(DROP, 'pr-qa-7-mac', named.name)})
+    }
+  })
+
+  test('the name rule refuses the names that are not one plain path segment', () => {
+    for (const name of ['', '.', '..', '.git', '.CLAUDE']) expect({name, ok: fileNameDecision(name).ok}).toEqual({name, ok: false})
   })
 })
 
-describe('deniedPathDecision', () => {
-  const refused: [string, string][] = [
-    ['the lease directory', '/Users/qa/.cache/pr-review/vm-leases'],
-    ['a directory inside the lease directory', '/Users/qa/.cache/pr-review/vm-leases/sub'],
-    ['the installed vm root', '/Users/qa/tools/vm'],
-    ['a directory inside the running vm root', `${VM_ROOT}/src`],
-    ['~/.local/bin', '/Users/qa/.local/bin'],
-    ['a directory inside ~/.bun', '/Users/qa/.bun/bin'],
-    ['~/Library/LaunchAgents', '/Users/qa/Library/LaunchAgents'],
-    ['a directory inside ~/.config', '/Users/qa/.config/vm'],
-    ['~/.claude in another letter case', '/Users/qa/.CLAUDE/hooks'],
-    ['~/Library/LaunchAgents in another letter case', '/users/QA/library/launchagents'],
-    ['the image state file', '/Users/qa/.cache/pr-review/vm-image-state.json'],
-    ['the image state file in another letter case', '/Users/qa/.cache/PR-review/VM-image-state.json'],
-    ['the target file ~/.zshrc', '/Users/qa/.zshrc'],
-    ['the target file ~/.bash_profile', '/Users/qa/.bash_profile'],
-    ['a path with a trailing slash', '/Users/qa/.bun/'],
-    ['a path with a dot segment', '/Users/qa/./.bun'],
-    ['a path inside a .git directory', '/Users/qa/projects/app/.git/hooks'],
-    ['a .git directory in another letter case', '/Users/qa/projects/app/.Git']
-  ]
-  for (const [label, path] of refused) {
-    test(`refuses ${label}`, () => {
-      const decision = deniedPathDecision(path, DENIED)
-      expect({label, ok: decision.ok}).toEqual({label, ok: false})
-      if (!decision.ok) expect(decision.reason).toStartWith(`refusing ${path}: `)
-    })
-  }
-
-  const accepted: [string, string][] = [
-    ['the pull directory', '/tmp/pr-review-qa'],
-    ['a project directory', '/Users/qa/projects/app'],
-    ['the home directory', '/Users/qa'],
-    ['a sibling whose name starts with a denied name', '/Users/qa/.bunny'],
-    ['a file next to an rc file', '/Users/qa/.zshrc.bak'],
-    ['a file next to the image state file', '/Users/qa/.cache/pr-review/vm-image-state.json.bak'],
-    ['another directory in ~/.cache/pr-review', '/Users/qa/.cache/pr-review/shots'],
-    ['a directory named like a .git file', '/Users/qa/projects/app/.github']
-  ]
-  for (const [label, path] of accepted) {
-    test(`accepts ${label}`, () => {
-      expect({label, decision: deniedPathDecision(path, DENIED)}).toEqual({label, decision: {ok: true}})
-    })
-  }
-
-  test('names the denied path in the reason', () => {
-    expect(deniedPathDecision('/Users/qa/.bun/bin', DENIED)).toEqual({ok: false, reason: 'refusing /Users/qa/.bun/bin: it is /Users/qa/.bun or inside it, and vm pull never writes there'})
+describe('dropRootFor', () => {
+  test('puts the drop root under ~/Library/Caches, which no sandbox allowWrite entry covers', () => {
+    expect(dropRootFor(HOME)).toBe(DROP)
   })
 })
 
-describe('hostRootOverlapDecision', () => {
-  const refused: [string, string][] = [
-    ['a root equal to a denied directory', '/Users/qa/.config'],
-    ['a root inside a denied directory', '/Users/qa/.claude/local'],
-    ['a root that contains the lease directory', '/Users/qa/.cache/pr-review'],
-    ['a root that contains the rc files', '/Users/qa'],
-    ['the file system root', '/'],
-    ['a root that contains the vm root', '/Users/qa/.worktrees'],
-    ['a root equal to the image state file', '/Users/qa/.cache/pr-review/vm-image-state.json'],
-    ['a root in another letter case', '/users/qa/.CONFIG/vm'],
-    ['a root inside a .git directory', '/Users/qa/projects/app/.git']
-  ]
-  for (const [label, root] of refused) {
-    test(`refuses ${label}`, () => {
-      expect({label, ok: hostRootOverlapDecision(root, DENIED).ok}).toEqual({label, ok: false})
-    })
-  }
-
-  test('names the denied path that a root overlaps', () => {
-    expect(hostRootOverlapDecision('/Users/qa/.cache/pr-review', DENIED)).toEqual({ok: false, overlap: '/Users/qa/.cache/pr-review/vm-leases'})
-    expect(hostRootOverlapDecision('/Users/qa/app/.git', DENIED)).toEqual({ok: false, overlap: 'a .git directory'})
+describe('dropChain', () => {
+  test('lists every directory from home down to the directory, in order', () => {
+    expect(dropChain(HOME, join(DROP, 'pr-qa-7-mac'))).toEqual(['/Users/qa', '/Users/qa/Library', '/Users/qa/Library/Caches', '/Users/qa/Library/Caches/vm', DROP, join(DROP, 'pr-qa-7-mac')])
   })
 
-  for (const root of ['/Users/qa/projects', '/Users/qa/.cache/pr-review/shots', '/tmp/pr-review-qa', '/Users/qa/.bunny']) {
-    test(`accepts the root ${root}`, () => {
-      expect(hostRootOverlapDecision(root, DENIED)).toEqual({ok: true})
+  test('refuses a directory that is not under home', () => {
+    expect(() => dropChain(HOME, '/tmp/drop')).toThrow('/tmp/drop is not under /Users/qa')
+  })
+})
+
+describe('dropChainDecision', () => {
+  const chain = dropChain(HOME, DROP)
+  const real = (path: string): DirectoryFacts => ({path, kind: 'directory', uid: 501})
+
+  test('accepts a chain of real directories that the user owns', () => {
+    expect(dropChainDecision(chain.map(real), 501)).toEqual({ok: true})
+  })
+
+  for (const index of chain.keys()) {
+    const path = chain[index] ?? ''
+    test(`refuses a symlink, a file, a missing directory, or another owner at ${path}`, () => {
+      for (const changed of [{kind: 'symlink'}, {kind: 'other'}, {kind: 'none'}, {uid: 0}] as const) {
+        const facts = chain.map(entry => (entry === path ? {...real(entry), ...changed} : real(entry)))
+        const decision = dropChainDecision(facts, 501)
+        expect({changed, reason: decision.ok ? 'accepted' : decision.reason}).toEqual({changed, reason: expect.stringContaining(path)})
+      }
     })
   }
+})
+
+describe('expiredDropEntries', () => {
+  const now = new Date('2026-10-22T12:00:00Z')
+
+  test('names the entries whose mtime is more than 7 days before now, and keeps the newer ones', () => {
+    const entries = [
+      {name: 'old', mtimeMs: now.getTime() - 8 * DAY_MS},
+      {name: 'just-over', mtimeMs: now.getTime() - 7 * DAY_MS - 1},
+      {name: 'exactly-7-days', mtimeMs: now.getTime() - 7 * DAY_MS},
+      {name: 'new', mtimeMs: now.getTime() - DAY_MS},
+      {name: 'future', mtimeMs: now.getTime() + DAY_MS}
+    ]
+    expect(expiredDropEntries(entries, now)).toEqual(['old', 'just-over'])
+  })
+
+  test('names nothing in an empty drop root', () => {
+    expect(expiredDropEntries([], now)).toEqual([])
+  })
 })

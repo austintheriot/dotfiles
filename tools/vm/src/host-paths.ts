@@ -1,5 +1,5 @@
-import {join, normalize} from 'node:path'
-import {imageStateFileFor, leaseDirFor, PULL_DIR} from './config'
+import {join, relative, isAbsolute} from 'node:path'
+import {PULL_DIR} from './config'
 
 export type FileKind = 'none' | 'regular' | 'hardlink' | 'symlink' | 'other'
 export type DirectoryKind = 'none' | 'directory' | 'symlink' | 'other'
@@ -13,7 +13,7 @@ export type FileName = string & {readonly [fileNameBrand]: true}
 export type InboxName = FileName
 
 export type Decision = {ok: true} | {ok: false; reason: string}
-export type PullTarget = {ok: true; dir: CanonicalDir} | {ok: false; reason: string}
+export type PinnedDir = {ok: true; dir: CanonicalDir} | {ok: false; reason: string}
 export type FileTarget = Decision
 export type NameDecision = {ok: true; name: FileName} | {ok: false; reason: string}
 
@@ -29,37 +29,40 @@ export const inboxDir = (vm: string, root: string = PULL_DIR): string => join(ro
 
 export const isInside = (path: string, root: string): boolean => path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`)
 
-const SHELL_RC_FILES = ['.zshrc', '.zprofile', '.bashrc', '.bash_profile', '.profile']
-const DENIED_HOME_DIRS = ['.local/bin', '.bun', 'Library/LaunchAgents', '.claude', '.config']
+export type PullTarget = {dir: string; name: FileName; path: string}
 
-// vm pull runs outside the agent sandbox. A write to one of these paths would let the agent change code or config that a
-// later unsandboxed process runs, so no --to and no hostRoot may reach them, whatever the profile says.
-export function pullDenyList(input: {home: string; vmRoots: readonly string[]}): string[] {
-  const {home, vmRoots} = input
-  return [leaseDirFor(home), imageStateFileFor(home), join(home, 'tools/vm'), ...vmRoots, ...[...DENIED_HOME_DIRS, ...SHELL_RC_FILES].map(path => join(home, path))]
+// vm pull runs outside the agent sandbox, so the guest path chooses only the name. The directory is always <drop root>/<vm>.
+export function pullTarget(input: {dropRoot: string; vm: string; name: FileName}): PullTarget {
+  const dir = join(input.dropRoot, input.vm)
+  return {dir, name: input.name, path: join(dir, input.name)}
 }
 
-// APFS ignores letter case, so ~/.CLAUDE is ~/.claude. normalize removes dot segments and a trailing slash.
-const comparable = (path: string): string => {
-  const normalized = normalize(path).toLowerCase()
-  return normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized
-}
-const isInsideAnyCase = (path: string, root: string): boolean => isInside(comparable(path), comparable(root))
-const hasGitSegment = (path: string): boolean => path.split('/').some(segment => segment.toLowerCase() === '.git')
-
-export function deniedPathDecision(path: string, denied: readonly string[]): Decision {
-  if (hasGitSegment(path)) return {ok: false, reason: `refusing ${path}: it is inside a .git directory, and vm pull never writes there`}
-  const match = denied.find(entry => isInsideAnyCase(path, entry))
-  return match === undefined ? {ok: true} : {ok: false, reason: `refusing ${path}: it is ${match} or inside it, and vm pull never writes there`}
+// Every directory from home down to dir. A symlink or another owner at any level would put the drop root somewhere else.
+export function dropChain(home: string, dir: string): string[] {
+  const below = relative(home, dir)
+  if (below === '') return [home]
+  if (below.startsWith('..') || isAbsolute(below)) throw new Error(`${dir} is not under ${home}`)
+  const segments = below.split('/')
+  return [home, ...segments.map((_segment, index) => join(home, ...segments.slice(0, index + 1)))]
 }
 
-export type OverlapDecision = {ok: true} | {ok: false; overlap: string}
+export type DirectoryFacts = {path: string; kind: DirectoryKind; uid: number | undefined}
 
-export function hostRootOverlapDecision(root: string, denied: readonly string[]): OverlapDecision {
-  if (hasGitSegment(root)) return {ok: false, overlap: 'a .git directory'}
-  const match = denied.find(entry => isInsideAnyCase(root, entry) || isInsideAnyCase(entry, root))
-  return match === undefined ? {ok: true} : {ok: false, overlap: match}
+export function dropChainDecision(facts: readonly DirectoryFacts[], selfUid: number | undefined): Decision {
+  for (const entry of facts) {
+    const decision = realDirectoryDecision({path: entry.path, kind: entry.kind, ownedBySelf: entry.uid !== undefined && entry.uid === selfUid})
+    if (!decision.ok) return decision
+  }
+  return {ok: true}
 }
+
+export const DROP_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+
+export type DropEntry = {name: string; mtimeMs: number}
+
+// vm down runs inside the sandbox and cannot delete the drop root, so each unsandboxed write first drops what is older than a week.
+export const expiredDropEntries = (entries: readonly DropEntry[], now: Date): string[] =>
+  entries.filter(entry => now.getTime() - entry.mtimeMs > DROP_MAX_AGE_MS).map(entry => entry.name)
 
 export function fileNameDecision(name: string): NameDecision {
   if (name === '' || name === '.' || name === '..') return {ok: false, reason: `'${name}' is not a file name`}
@@ -70,7 +73,7 @@ export function fileNameDecision(name: string): NameDecision {
   return {ok: true, name: name as FileName}
 }
 
-export function pullTargetDecision(input: {canonicalDir: string; isDirectory: boolean; allowedRoots: string[]}): PullTarget {
+export function pullTargetDecision(input: {canonicalDir: string; isDirectory: boolean; allowedRoots: string[]}): PinnedDir {
   const {canonicalDir, isDirectory, allowedRoots} = input
   if (!isDirectory) return {ok: false, reason: `${canonicalDir} is not a directory`}
   if (canonicalDir.split('/').some(isGuardedName)) {
@@ -78,7 +81,7 @@ export function pullTargetDecision(input: {canonicalDir: string; isDirectory: bo
   }
   if (!allowedRoots.some(root => isInside(canonicalDir, root))) {
     const roots = allowedRoots.length === 0 ? 'none' : allowedRoots.join(', ')
-    return {ok: false, reason: `refusing ${canonicalDir}: it is outside every allowed root (${roots}). Add a root to hostRoots in the vm profile`}
+    return {ok: false, reason: `refusing ${canonicalDir}: it is outside every allowed root (${roots})`}
   }
   return {ok: true, dir: canonicalDir as CanonicalDir}
 }

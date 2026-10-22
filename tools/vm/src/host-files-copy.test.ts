@@ -3,7 +3,7 @@ import {linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT} from './config'
-import {confinedPullDir, refuseDeniedPullFile, requireFileName, withInboxFile, writeNoFollow} from './host-files'
+import {pinnedPullRoot, requireFileName, withInboxFile, writeNoFollow} from './host-files'
 import type {IGuest} from './platform/types'
 import {COPY_COMPLETE, type CopyComplete} from './vm-types'
 import {vmErrorFrom} from './test-support/vm-error'
@@ -20,148 +20,6 @@ function makeTree(): Tree {
   return {base, pullRoot, home, outside, cleanup: () => rmSync(base, {recursive: true, force: true})}
 }
 
-describe('confinedPullDir', () => {
-  test('without --to, creates the pull directory and returns it', () => {
-    const tree = makeTree()
-    try {
-      const root = join(tree.base, 'fresh-pull')
-      expect(String(confinedPullDir(undefined, [], root))).toBe(root)
-    } finally {
-      tree.cleanup()
-    }
-  })
-
-  test('accepts a --to directory under a host root, with ~/ expanded', () => {
-    const tree = makeTree()
-    try {
-      expect(String(confinedPullDir(join(tree.home, 'projects'), ['~/projects'], tree.pullRoot, tree.home))).toBe(join(tree.home, 'projects'))
-    } finally {
-      tree.cleanup()
-    }
-  })
-
-  test('refuses a --to symlink that resolves into ~/.claude, even when home is a host root', () => {
-    const tree = makeTree()
-    try {
-      const link = join(tree.pullRoot, 'link')
-      symlinkSync(join(tree.home, '.claude'), link)
-      for (const hostRoots of [[], ['~/']]) {
-        const error = vmErrorFrom(() => confinedPullDir(link, hostRoots, tree.pullRoot, tree.home))
-        expect(error.exitCode).toBe(EXIT.usage)
-        expect(error.message).toContain(join(tree.home, '.claude'))
-      }
-    } finally {
-      tree.cleanup()
-    }
-  })
-
-  test('refuses a --to on the deny list even when a host root contains it, and names the denied path', () => {
-    const tree = makeTree()
-    try {
-      const denied = ['.config', '.bun/bin', 'Library/LaunchAgents', '.local/bin', '.cache/pr-review/vm-leases', 'tools/vm/src']
-      for (const path of denied) {
-        mkdirSync(join(tree.home, path), {recursive: true})
-        const error = vmErrorFrom(() => confinedPullDir(join(tree.home, path), ['~'], tree.pullRoot, tree.home))
-        expect({path, code: error.exitCode}).toEqual({path, code: EXIT.usage})
-        expect(error.message).toContain('vm pull never writes there')
-      }
-    } finally {
-      tree.cleanup()
-    }
-  })
-
-  test('refuses a --to symlink under a host root that resolves into a denied directory', () => {
-    const tree = makeTree()
-    try {
-      mkdirSync(join(tree.home, '.bun', 'bin'), {recursive: true})
-      const link = join(tree.home, 'projects', 'bin')
-      symlinkSync(join(tree.home, '.bun', 'bin'), link)
-      const error = vmErrorFrom(() => confinedPullDir(link, ['~/projects', '~/.bun'], tree.pullRoot, tree.home))
-      expect(error.exitCode).toBe(EXIT.usage)
-      expect(error.message).toContain(join(tree.home, '.bun'))
-    } finally {
-      tree.cleanup()
-    }
-  })
-
-  test('refuses a --to inside a denied directory that is a symlink to somewhere else', () => {
-    const tree = makeTree()
-    try {
-      const real = join(tree.home, 'dotfiles', 'config')
-      mkdirSync(join(real, 'vm'), {recursive: true})
-      symlinkSync(real, join(tree.home, '.config'))
-      const error = vmErrorFrom(() => confinedPullDir(join(real, 'vm'), ['~/dotfiles'], tree.pullRoot, tree.home))
-      expect(error.exitCode).toBe(EXIT.usage)
-      expect(error.message).toContain('vm pull never writes there')
-    } finally {
-      tree.cleanup()
-    }
-  })
-
-  test('refuses a pull file that is a shell rc file, and accepts another name in the same directory', () => {
-    const tree = makeTree()
-    try {
-      const home = confinedPullDir(tree.home, ['~'], tree.pullRoot, tree.home)
-      for (const name of ['.zshrc', '.zprofile', '.bashrc', '.bash_profile', '.profile', '.ZSHRC']) {
-        const error = vmErrorFrom(() => refuseDeniedPullFile(home, requireFileName(name), tree.home))
-        expect({name, code: error.exitCode}).toEqual({name, code: EXIT.usage})
-      }
-      expect(() => refuseDeniedPullFile(home, requireFileName('shot.png'), tree.home)).not.toThrow()
-    } finally {
-      tree.cleanup()
-    }
-  })
-
-  test('refuses a .. path that climbs out of the pull directory', () => {
-    const tree = makeTree()
-    try {
-      const error = vmErrorFrom(() => confinedPullDir(join(tree.pullRoot, '..', 'outside'), [], tree.pullRoot, tree.home))
-      expect(error.exitCode).toBe(EXIT.usage)
-      expect(error.message).toContain(tree.outside)
-    } finally {
-      tree.cleanup()
-    }
-  })
-
-  test('refuses a --to directory that does not exist, and creates nothing', () => {
-    const tree = makeTree()
-    try {
-      const missing = join(tree.pullRoot, 'missing')
-      const error = vmErrorFrom(() => confinedPullDir(missing, [], tree.pullRoot, tree.home))
-      expect(error.exitCode).toBe(EXIT.usage)
-      expect(error.message).toContain('does not exist')
-    } finally {
-      tree.cleanup()
-    }
-  })
-
-  test('refuses a pull directory that is a symlink, with and without --to', () => {
-    const tree = makeTree()
-    try {
-      const root = join(tree.base, 'linked-pull')
-      symlinkSync(tree.outside, root)
-      for (const to of [undefined, root]) {
-        const error = vmErrorFrom(() => confinedPullDir(to, [], root, tree.home))
-        expect(error.exitCode).toBe(EXIT.usage)
-        expect(error.message).toContain('symlink')
-      }
-    } finally {
-      tree.cleanup()
-    }
-  })
-
-  test('refuses a --to that is a file', () => {
-    const tree = makeTree()
-    try {
-      const file = join(tree.pullRoot, 'file.txt')
-      writeFileSync(file, 'x')
-      expect(vmErrorFrom(() => confinedPullDir(file, [], tree.pullRoot, tree.home)).message).toContain('not a directory')
-    } finally {
-      tree.cleanup()
-    }
-  })
-})
-
 const tempFilesIn = (dir: string) => readdirSync(dir).filter(entry => entry.includes('.vm-'))
 
 const writing = (bytes: string) => (fd: number): CopyComplete => {
@@ -173,7 +31,7 @@ describe('writeNoFollow', () => {
   test('writes a new file through a temp file, mode 0600, and leaves no temp file behind', () => {
     const tree = makeTree()
     try {
-      const target = writeNoFollow(confinedPullDir(undefined, [], tree.pullRoot), requireFileName('shot.png'), writing('bytes'))
+      const target = writeNoFollow(pinnedPullRoot(tree.pullRoot), requireFileName('shot.png'), writing('bytes'))
       expect(target).toBe(join(tree.pullRoot, 'shot.png'))
       expect(readFileSync(target, 'utf8')).toBe('bytes')
       expect(lstatSync(target).mode & 0o777).toBe(0o600)
@@ -187,7 +45,7 @@ describe('writeNoFollow', () => {
     const tree = makeTree()
     const before = process.cwd()
     try {
-      const dir = confinedPullDir(undefined, [], tree.pullRoot)
+      const dir = pinnedPullRoot(tree.pullRoot)
       writeNoFollow(dir, requireFileName('shot.png'), writing('bytes'))
       expect(process.cwd()).toBe(before)
       mkdirSync(join(tree.pullRoot, 'taken'))
@@ -202,7 +60,7 @@ describe('writeNoFollow', () => {
     const tree = makeTree()
     try {
       writeFileSync(join(tree.pullRoot, 'shot.png'), 'old')
-      writeNoFollow(confinedPullDir(undefined, [], tree.pullRoot), requireFileName('shot.png'), writing('new'))
+      writeNoFollow(pinnedPullRoot(tree.pullRoot), requireFileName('shot.png'), writing('new'))
       expect(readFileSync(join(tree.pullRoot, 'shot.png'), 'utf8')).toBe('new')
     } finally {
       tree.cleanup()
@@ -217,7 +75,7 @@ describe('writeNoFollow', () => {
       symlinkSync(victim, join(tree.pullRoot, 'shot.png'))
       const filled: number[] = []
       const error = vmErrorFrom(() =>
-        writeNoFollow(confinedPullDir(undefined, [], tree.pullRoot), requireFileName('shot.png'), fd => {
+        writeNoFollow(pinnedPullRoot(tree.pullRoot), requireFileName('shot.png'), fd => {
           filled.push(fd)
           return COPY_COMPLETE
         })
@@ -234,7 +92,7 @@ describe('writeNoFollow', () => {
     const tree = makeTree()
     try {
       mkdirSync(join(tree.pullRoot, 'shot.png'))
-      expect(vmErrorFrom(() => writeNoFollow(confinedPullDir(undefined, [], tree.pullRoot), requireFileName('shot.png'), writing('x'))).exitCode).toBe(EXIT.usage)
+      expect(vmErrorFrom(() => writeNoFollow(pinnedPullRoot(tree.pullRoot), requireFileName('shot.png'), writing('x'))).exitCode).toBe(EXIT.usage)
     } finally {
       tree.cleanup()
     }
@@ -246,7 +104,7 @@ describe('writeNoFollow', () => {
       const victim = join(tree.outside, 'victim')
       writeFileSync(victim, 'keep')
       linkSync(victim, join(tree.pullRoot, 'shot.png'))
-      const error = vmErrorFrom(() => writeNoFollow(confinedPullDir(undefined, [], tree.pullRoot), requireFileName('shot.png'), writing('guest bytes')))
+      const error = vmErrorFrom(() => writeNoFollow(pinnedPullRoot(tree.pullRoot), requireFileName('shot.png'), writing('guest bytes')))
       expect(error.exitCode).toBe(EXIT.usage)
       expect(error.message).toContain('hard link')
       expect(readFileSync(victim, 'utf8')).toBe('keep')
@@ -260,7 +118,7 @@ describe('writeNoFollow', () => {
     const tree = makeTree()
     try {
       withFifo(join(tree.pullRoot, 'shot.png'), () => {
-        const error = vmErrorFrom(() => writeNoFollow(confinedPullDir(undefined, [], tree.pullRoot), requireFileName('shot.png'), writing('guest bytes')))
+        const error = vmErrorFrom(() => writeNoFollow(pinnedPullRoot(tree.pullRoot), requireFileName('shot.png'), writing('guest bytes')))
         expect(error.exitCode).toBe(EXIT.usage)
         expect(lstatSync(join(tree.pullRoot, 'shot.png')).isFIFO()).toBe(true)
       })
@@ -275,7 +133,7 @@ describe('writeNoFollow', () => {
       const victim = join(tree.outside, 'victim')
       writeFileSync(victim, 'keep')
       const error = vmErrorFrom(() =>
-        writeNoFollow(confinedPullDir(undefined, [], tree.pullRoot), requireFileName('shot.png'), fd => {
+        writeNoFollow(pinnedPullRoot(tree.pullRoot), requireFileName('shot.png'), fd => {
           const [temp] = tempFilesIn(tree.pullRoot)
           if (temp === undefined) throw new Error('no temp file to swap')
           unlinkSync(join(tree.pullRoot, temp))
@@ -291,33 +149,13 @@ describe('writeNoFollow', () => {
     }
   })
 
-  test('a pull directory swapped for a symlink during the fill is refused before the rename', () => {
-    const tree = makeTree()
-    try {
-      const dir = join(tree.pullRoot, 'unit')
-      mkdirSync(dir)
-      const canonical = confinedPullDir(dir, [], tree.pullRoot)
-      const error = vmErrorFrom(() =>
-        writeNoFollow(canonical, requireFileName('shot.png'), fd => {
-          renameSync(dir, join(tree.pullRoot, 'moved'))
-          symlinkSync(tree.outside, dir)
-          return writing('guest bytes')(fd)
-        })
-      )
-      expect(error.exitCode).toBe(EXIT.usage)
-      expect(readdirSync(tree.outside)).toEqual([])
-    } finally {
-      tree.cleanup()
-    }
-  })
-
   test('a pull directory swapped for a symlink before the create and back during the fill leaves nothing in the symlink target', () => {
     const tree = makeTree()
     try {
       const dir = join(tree.pullRoot, 'unit')
       const moved = join(tree.pullRoot, 'moved')
       mkdirSync(dir)
-      const canonical = confinedPullDir(dir, [], tree.pullRoot)
+      const canonical = pinnedPullRoot(dir)
       renameSync(dir, moved)
       symlinkSync(tree.outside, dir)
       const swapBack = () => {
@@ -352,7 +190,7 @@ describe('writeNoFollow', () => {
     process.chdir(gone)
     rmSync(gone, {recursive: true})
     try {
-      const target = writeNoFollow(confinedPullDir(undefined, [], tree.pullRoot), requireFileName('shot.png'), writing('bytes'))
+      const target = writeNoFollow(pinnedPullRoot(tree.pullRoot), requireFileName('shot.png'), writing('bytes'))
       expect(readFileSync(target, 'utf8')).toBe('bytes')
       expect(process.cwd()).toBe('/')
     } finally {
@@ -370,7 +208,7 @@ describe('writeNoFollow', () => {
     rmSync(gone, {recursive: true})
     try {
       expect(() =>
-        writeNoFollow(confinedPullDir(undefined, [], tree.pullRoot), requireFileName('shot.png'), () => {
+        writeNoFollow(pinnedPullRoot(tree.pullRoot), requireFileName('shot.png'), () => {
           throw new Error('guest read failed')
         })
       ).toThrow('guest read failed')
@@ -384,7 +222,7 @@ describe('writeNoFollow', () => {
     const tree = makeTree()
     try {
       expect(() =>
-        writeNoFollow(confinedPullDir(undefined, [], tree.pullRoot), requireFileName('shot.png'), fd => {
+        writeNoFollow(pinnedPullRoot(tree.pullRoot), requireFileName('shot.png'), fd => {
           writeSync(fd, 'partial')
           throw new Error('guest read failed')
         })
@@ -402,7 +240,7 @@ describe('the copy contracts are synchronous and need proven inputs', () => {
     const asyncFill: Parameters<typeof writeNoFollow>[2] = async () => COPY_COMPLETE
     // @ts-expect-error an async guest pull would let writeNoFollow rename and close before the copy ends
     const asyncPull: IGuest['pull'] = async () => COPY_COMPLETE
-    // @ts-expect-error a plain string has not passed confinedPullDir
+    // @ts-expect-error a plain string has not passed pullTargetDecision
     const uncheckedDir: Parameters<typeof writeNoFollow>[0] = '/tmp'
     // @ts-expect-error a plain string has not passed fileNameDecision
     const uncheckedName: Parameters<IGuest['push']>[1]['name'] = 'shot.png'

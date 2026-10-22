@@ -22,7 +22,8 @@ describe('loadProfile', () => {
   test('uses the defaults when no profile file exists', () => {
     expect(loadProfile('/nonexistent/profile.json')).toEqual({
       profile: DEFAULT_PROFILE,
-      source: {kind: 'defaults', path: '/nonexistent/profile.json'}
+      source: {kind: 'defaults', path: '/nonexistent/profile.json'},
+      warnings: []
     })
   })
 
@@ -33,21 +34,12 @@ describe('loadProfile', () => {
     expect(loaded.profile.worktree.paths).toEqual(['app', '.claude'])
   })
 
-  test('fails with the configuration exit code when a hostRoot overlaps a path that vm pull never writes', () => {
+  test('loads a profile that still has hostRoots and returns the removed-field warning', () => {
     const path = file(JSON.stringify({version: 1, hostRoots: ['~/.claude']}))
-    const error = (() => {
-      try {
-        loadProfile(path, '/Users/qa')
-      } catch (thrown) {
-        return thrown
-      }
-      return undefined
-    })()
-    expect(error).toBeInstanceOf(VmError)
-    if (error instanceof VmError) {
-      expect(error.exitCode).toBe(EXIT.config)
-      expect(error.message).toBe(`the vm profile ${path} is invalid: hostRoots.0: the host root ~/.claude overlaps /Users/qa/.claude, which vm pull never writes`)
-    }
+    const loaded = loadProfile(path)
+    expect(loaded.profile).toEqual(DEFAULT_PROFILE)
+    expect(loaded.warnings).toEqual(['hostRoots was removed: vm pull now writes only under ~/Library/Caches/vm/drop/<vm>/. Delete hostRoots from the profile'])
+    expect(enabledPlatformsFor(path).warnings).toEqual(loaded.warnings)
   })
 
   test('fails with the configuration exit code and the path when the file is invalid', () => {
@@ -76,17 +68,17 @@ describe('enabledPlatformsFor', () => {
   }
 
   test('enables only mac when no profile file exists', () => {
-    expect(enabledPlatformsFor('/nonexistent/profile.json')).toEqual({enabled: ['mac']})
+    expect(enabledPlatformsFor('/nonexistent/profile.json')).toEqual({enabled: ['mac'], warnings: []})
   })
 
   test('reads the platforms the profile file enables', () => {
-    expect(enabledPlatformsFor(file(JSON.stringify({version: 1, platforms: {mac: {}, win: {}}})))).toEqual({enabled: ['mac', 'win']})
-    expect(enabledPlatformsFor(file(JSON.stringify({version: 1, platforms: {win: {}}})))).toEqual({enabled: ['win']})
+    expect(enabledPlatformsFor(file(JSON.stringify({version: 1, platforms: {mac: {}, win: {}}})))).toEqual({enabled: ['mac', 'win'], warnings: []})
+    expect(enabledPlatformsFor(file(JSON.stringify({version: 1, platforms: {win: {}}})))).toEqual({enabled: ['win'], warnings: []})
   })
 
   test('keeps mac enabled when the profile is invalid, so commands that never read it still run', () => {
     const path = file('{not json')
-    expect(enabledPlatformsFor(path)).toEqual({enabled: ['mac'], invalid: {path, reason: 'not JSON'}})
+    expect(enabledPlatformsFor(path)).toEqual({enabled: ['mac'], invalid: {path, reason: 'not JSON'}, warnings: []})
   })
 
   test('a profile that enables only win and a build with only a mac factory refuse win commands through platformFor', () => {

@@ -1,8 +1,6 @@
 import {isAbsolute, join} from 'node:path'
 import {z} from 'zod'
 import type {Command} from './args'
-import {hostRootOverlapDecision} from './host-paths'
-import type {Parsed} from './image/session'
 import {PLATFORM_NAMES, type PlatformName} from './naming'
 
 const InsidePath = z
@@ -17,8 +15,6 @@ const PlatformList = z.array(z.enum(PLATFORM_NAMES)).min(1)
 const Install = z
   .object({dir: InsidePath, command: z.string().min(1), lockfile: InsidePath, required: z.boolean().default(true), platforms: PlatformList.optional()})
   .strict()
-
-const HostRoot = z.string().refine(path => isAbsolute(path) || path.startsWith('~/'), 'must be an absolute path or start with ~/')
 
 const Platforms = z
   .object({mac: z.object({}).strict().optional(), win: z.object({licenses: z.number().int().min(0).default(0)}).strict().optional()})
@@ -35,7 +31,6 @@ export const Profile = z
     worktree: z.object({paths: z.array(InsidePath).min(1)}).strict().default({paths: ['.']}),
     fonts: z.object({ui: InsidePath, uiBold: InsidePath, mono: InsidePath}).strict().optional(),
     platforms: Platforms.default({mac: {}}),
-    hostRoots: z.array(HostRoot).default([]),
     inputShims: z.array(InputShim).default([]),
     provision: z
       .object({files: z.array(ProvisionFile).default([])})
@@ -68,29 +63,30 @@ export type KeepCookie = Profile['session']['keepCookies'][number]
 
 export const DEFAULT_PROFILE: Profile = Profile.parse({version: 1})
 
-// vm pull runs outside the agent sandbox, so a hostRoot that reaches a path on the deny list would let the agent write there.
-export type HostRootGuard = {home: string; denied: readonly string[]}
+export type ParsedProfile = {ok: true; value: Profile; warnings: string[]} | {ok: false; reason: string}
 
-export function parseProfile(text: string, guard: HostRootGuard): Parsed<Profile> {
-  const parsed = parseProfileShape(text)
-  if (!parsed.ok) return parsed
-  const overlaps = parsed.value.hostRoots.flatMap((root, index) => {
-    const decision = hostRootOverlapDecision(expandHome(root, guard.home), guard.denied)
-    return decision.ok ? [] : [`hostRoots.${index}: the host root ${root} overlaps ${decision.overlap}, which vm pull never writes`]
-  })
-  const [first] = overlaps
-  return first === undefined ? parsed : {ok: false, reason: first}
+const REMOVED_FIELDS: Record<string, string> = {
+  hostRoots: 'hostRoots was removed: vm pull now writes only under ~/Library/Caches/vm/drop/<vm>/. Delete hostRoots from the profile'
 }
 
-function parseProfileShape(text: string): Parsed<Profile> {
-  let json: unknown
+// A removed field warns instead of failing, because a profile error must not break a running QA session.
+function withoutRemovedFields(json: unknown): {json: unknown; warnings: string[]} {
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) return {json, warnings: []}
+  const removed = Object.keys(REMOVED_FIELDS).filter(field => Object.hasOwn(json, field))
+  const kept = Object.fromEntries(Object.entries(json).filter(([field]) => !removed.includes(field)))
+  return {json: kept, warnings: removed.flatMap(field => REMOVED_FIELDS[field] ?? [])}
+}
+
+export function parseProfile(text: string): ParsedProfile {
+  let raw: unknown
   try {
-    json = JSON.parse(text)
+    raw = JSON.parse(text)
   } catch {
     return {ok: false, reason: 'not JSON'}
   }
+  const {json, warnings} = withoutRemovedFields(raw)
   const parsed = Profile.safeParse(json)
-  if (parsed.success) return {ok: true, value: parsed.data}
+  if (parsed.success) return {ok: true, value: parsed.data, warnings}
   const issue = parsed.error.issues[0]
   if (issue === undefined) return {ok: false, reason: 'invalid profile'}
   if (issue.code === 'custom') return {ok: false, reason: `${issue.path.join('.')}: ${issue.message}`}
@@ -107,7 +103,7 @@ export function resolveProfilePath(env: Record<string, string | undefined>, home
 
 export type ProfileSource = {kind: 'file' | 'defaults'; path: string}
 export type ProfileStatus = ProfileSource | {kind: 'invalid'; path: string; reason: string}
-export type LoadedProfile = {profile: Profile; source: ProfileSource}
+export type LoadedProfile = {profile: Profile; source: ProfileSource; warnings: string[]}
 
 export const enabledPlatforms = (profile: Profile): PlatformName[] => PLATFORM_NAMES.filter(name => profile.platforms[name] !== undefined)
 
@@ -137,8 +133,8 @@ const UNSANDBOXED_KINDS: readonly CommandKind[] = ['exec', 'pull', 'record-start
 // The sandbox config runs vm exec, vm pull, and vm record outside the agent sandbox. Keep this list equal to that config.
 export const runsOutsideSandbox = (kind: CommandKind): boolean => UNSANDBOXED_KINDS.includes(kind)
 
-// An unsandboxed command inherits the agent's environment, and the agent can write a profile in /tmp. Such a profile
-// could add hostRoots, so an unsandboxed command reads only the default path, which the sandbox cannot write.
+// VM_PROFILE comes from the caller, and the agent can write a profile in /tmp, so an unsandboxed command reads only the
+// default path, which the sandbox cannot write.
 export function profilePathDecision(input: {kind: CommandKind; env: Record<string, string | undefined>; home: string}): ProfilePathDecision {
   const {kind, env, home} = input
   if (!runsOutsideSandbox(kind)) return {ok: true, path: resolveProfilePath(env, home)}
@@ -148,6 +144,6 @@ export function profilePathDecision(input: {kind: CommandKind; env: Record<strin
   const verb = kind.split('-')[0] ?? kind
   return {
     ok: false,
-    reason: `vm ${verb} runs outside the agent sandbox, so it reads only ${defaultPath} and refuses VM_PROFILE (set to ${named}): a profile the agent wrote could widen what vm pull writes. Unset VM_PROFILE`
+    reason: `vm ${verb} runs outside the agent sandbox, so it reads only ${defaultPath} and refuses VM_PROFILE (set to ${named}): a profile the agent wrote could change what an unsandboxed command does. Unset VM_PROFILE`
   }
 }

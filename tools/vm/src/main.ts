@@ -1,6 +1,6 @@
 import {hostMicRefusal, parseArgs} from './args'
 import {commandPlatform, execute, listVms} from './commands'
-import {EXIT} from './config'
+import {dropRootFor, EXIT} from './config'
 import {checkedPlatforms, doctor, printChecks} from './doctor'
 import {bunTooOld, MIN_BUN} from './doctor-core'
 import {createMacPlatform} from './platform/mac'
@@ -9,6 +9,7 @@ import {enabledPlatformsFor, explainRefusal, loadProfile} from './profile'
 import {profilePathDecision} from './profile-core'
 import {VmError} from './errors'
 import {hostFreeBytes} from './leases'
+import {warn} from './proc'
 import {HOME} from './host-home'
 
 async function main(argv: string[], env: Record<string, string | undefined>): Promise<number> {
@@ -16,7 +17,7 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
     console.error(`vm needs Bun ${MIN_BUN} or later, and this is ${Bun.version}. Run: bun upgrade`)
     return EXIT.unavailable
   }
-  const parsed = await parseArgs(argv, env)
+  const parsed = await parseArgs(argv, env, {dropRoot: dropRootFor(HOME)})
   if (parsed.kind === 'exit') {
     process.stdout.write(parsed.stdout)
     process.stderr.write(parsed.stderr)
@@ -32,7 +33,8 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
     console.error(profilePath.reason)
     return EXIT.config
   }
-  const {enabled, invalid} = enabledPlatformsFor(profilePath.path)
+  const {enabled, invalid, warnings} = enabledPlatformsFor(profilePath.path)
+  warnings.forEach(warning => warn(`the vm profile ${profilePath.path}: ${warning}`))
   const registry = buildRegistry(enabled, {mac: createMacPlatform})
   try {
     if (parsed.command.kind === 'doctor') return printChecks(doctor(env, registry, parsed.command.platform), checkedPlatforms(registry, parsed.command.platform))
@@ -45,7 +47,7 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
       console.error(explainRefusal(platform, invalid))
       return platform.code
     }
-    return await execute(parsed.command, env, () => loadProfile(profilePath.path).profile, platform, {hypervisors: enabledHypervisors(registry), freeBytes: hostFreeBytes})
+    return await execute(parsed.command, env, () => loadProfile(profilePath.path).profile, platform, {hypervisors: enabledHypervisors(registry), freeBytes: hostFreeBytes, home: HOME})
   } catch (error) {
     if (error instanceof VmError) {
       if (error.message !== '') console.error(error.message)

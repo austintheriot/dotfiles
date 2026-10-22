@@ -2,12 +2,13 @@ import {join} from 'node:path'
 
 export const PULL_DIR = '/tmp/pr-review-qa'
 export const leaseDirFor = (home: string): string => join(home, '.cache/pr-review/vm-leases')
-// vm's own root. vm pull never writes in it, because vm runs this code outside the agent sandbox.
-export const VM_ROOT = join(import.meta.dir, '..')
 export const VIDEO_DIR = join(import.meta.dir, '..', 'video')
 
 export const sessionFileFor = (home: string): string => join(home, '.config/vm/google-session.enc')
 export const SESSION_KEY_SERVICE = 'vm-qa-google-session-key'
+// The sandbox config runs vm exec, vm pull, and vm record outside the agent sandbox. Those commands write host files only
+// here. No sandbox allowWrite entry covers this path or a parent of it, so the agent cannot create, rename, or link anything in it.
+export const dropRootFor = (home: string): string => join(home, 'Library/Caches/vm/drop')
 export const imageStateFileFor = (home: string): string => join(home, '.cache/pr-review/vm-image-state.json')
 export const GUEST_TOOL_FILES = ['cdp-session.ts']
 export const ELECTRON_PORT = 9224

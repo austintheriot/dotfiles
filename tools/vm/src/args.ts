@@ -1,9 +1,10 @@
 import {Argument, Command as Program, CommanderError, InvalidArgumentError, Option} from '@commander-js/extra-typings'
+import {basename, join} from 'node:path'
 import manifest from '../package.json'
 import {ELECTRON_PORT} from './config'
 import {MAC_STEPS, stepNames} from './image/steps'
 import type {Audio} from './lease'
-import {isPlatformName, PLATFORM_NAMES, stepNameDecision, type PlatformName, type StepName, type VmId} from './naming'
+import {isPlatformName, PLATFORM_NAMES, stepNameDecision, vmName, type PlatformName, type StepName, type VmId} from './naming'
 import {NOTE_MAX, textLength} from '../video/core'
 
 export const VERSION = manifest.version
@@ -14,7 +15,7 @@ export type ExecTarget = {platform: 'mac'} | {platform: 'win'; token: 'standard'
 export type Command =
   | {kind: 'up'; id: VmId; worktree: string; window: boolean; audio: Audio}
   | {kind: 'exec'; id: VmId; commandLine: string; target: ExecTarget}
-  | {kind: 'pull'; id: VmId; path: string; to: string | undefined}
+  | {kind: 'pull'; id: VmId; path: string}
   | {kind: 'push'; id: VmId; name: string; to?: string}
   | {kind: 'record-start'; id: VmId; step: StepName; caption: string}
   | {kind: 'record-stop'; id: VmId}
@@ -91,7 +92,7 @@ function parseFileName(value: string): string {
   return value
 }
 
-// The file lands on the host as /tmp/pr-review-qa/<vm>-<name>, so the name must be plain.
+// The file lands on the host as <drop root>/<vm>/<name>, so the name must be plain.
 function parsePullPath(value: string): string {
   const name = value.split('/').at(-1) ?? ''
   if (!PLAIN_NAME.test(name)) throw new InvalidArgumentError(`refusing file name '${name}'`)
@@ -112,8 +113,11 @@ const vmId = (pr: number, platform: PlatformName): VmId => ({pr, platform})
 
 type Output = {writeOut: (text: string) => void; writeErr: (text: string) => void}
 
+// The host facts that a usage message names. Only main reads them from the host.
+export type ArgsHost = {dropRoot: string}
+
 // Subcommands copy exitOverride and the output settings from their parent when they are created.
-function buildProgram(env: Record<string, string | undefined>, output: Output, emit: (command: Command) => void) {
+function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, output: Output, emit: (command: Command) => void) {
   const refuse = (message: string): never => {
     output.writeErr(`error: ${message}\n`)
     throw new CommanderError(EX_USAGE, 'vm.usage', message)
@@ -178,12 +182,16 @@ function buildProgram(env: Record<string, string | undefined>, output: Output, e
 
   program
     .command('pull')
-    .description('copy one VM file to the host: /tmp/pr-review-qa/pr-qa-<pr>-<platform>-<name> by default')
+    .description(`copy one VM file to the host: ${host.dropRoot}/pr-qa-<pr>-<platform>/<name>`)
     .addArgument(prArgument())
     .addArgument(platformArgument())
     .argument('<vm-path>', 'the file in the VM', parsePullPath)
-    .option('--to <dir>', 'write <dir>/<name> instead, for example a QA unit directory')
-    .action((pr, platform, path, options) => emit({kind: 'pull', id: vmId(pr, platform), path, to: options.to}))
+    .addOption(new Option('--to <dir>').hideHelp())
+    .action((pr, platform, path, options) => {
+      const id = vmId(pr, platform)
+      if (options.to !== undefined) refuse(`vm pull has no --to. It writes the file to ${join(host.dropRoot, vmName(id), basename(path))}. Copy it from there`)
+      emit({kind: 'pull', id, path})
+    })
 
   program
     .command('push')
@@ -357,14 +365,14 @@ function buildProgram(env: Record<string, string | undefined>, output: Output, e
   return program
 }
 
-export async function parseArgs(argv: string[], env: Record<string, string | undefined>): Promise<Parsed> {
+export async function parseArgs(argv: string[], env: Record<string, string | undefined>, host: ArgsHost): Promise<Parsed> {
   let stdout = ''
   let stderr = ''
   let command: Command | undefined
   const output = {writeOut: (text: string) => void (stdout += text), writeErr: (text: string) => void (stderr += text)}
-  const program = buildProgram(env, output, parsed => (command = parsed))
+  const program = buildProgram(env, host, output, parsed => (command = parsed))
   const oldForm = preChangeForm(argv)
-  if (oldForm !== undefined && argv.some(word => word === '--help' || word === '-h')) return parseArgs([...argv.slice(0, oldForm.prIndex), '--help'], env)
+  if (oldForm !== undefined && argv.some(word => word === '--help' || word === '-h')) return parseArgs([...argv.slice(0, oldForm.prIndex), '--help'], env, host)
   if (oldForm !== undefined) {
     const message = `every VM command now names the platform (${PLATFORM_NAMES.join(' or ')}) after the PR number. Run: ${oldForm.hint}\n`
     return {kind: 'exit', code: EX_USAGE, stdout, stderr: `error: ${message}`}

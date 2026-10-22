@@ -1,17 +1,17 @@
 import {closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeSync, type Stats} from 'node:fs'
 import {randomBytes} from 'node:crypto'
-import {basename, dirname, join, resolve} from 'node:path'
-import {EXIT, fontsDir, PULL_DIR, VM_ROOT} from './config'
+import {basename, dirname, join} from 'node:path'
+import {dropRootFor, EXIT, fontsDir, PULL_DIR} from './config'
 import {VmError} from './errors'
-import {HOME} from './host-home'
 import {
-  deniedPathDecision,
+  dropChain,
+  dropChainDecision,
+  expiredDropEntries,
   fileNameDecision,
   fileTargetDecision,
   inboxDir,
   inboxFileDecision,
   placedFileDecision,
-  pullDenyList,
   pullTargetDecision,
   realDirectoryDecision,
   replaceTargetDecision,
@@ -19,11 +19,11 @@ import {
   type CanonicalDir,
   type Decision,
   type FileName,
+  type DirectoryFacts,
   type DirectoryKind,
   type FileKind
 } from './host-paths'
 import type {StepName} from './naming'
-import {expandHome} from './profile-core'
 import {COPY_COMPLETE, type CopyComplete, type InboxFile} from './vm-types'
 
 const errorCode = (error: unknown): string | undefined => (error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined)
@@ -67,41 +67,6 @@ function requireRealDirectory(path: string, missingCode: number = EXIT.usage): v
   enforce(decision, lstatOrUndefined(path) === undefined ? missingCode : EXIT.usage)
 }
 
-// The pull directory must be a real directory, because the agent can write under it. Profile roots come from the person, so they are canonicalized, and a missing one drops out.
-function allowedRoots(hostRoots: readonly string[], root: string, home: string): string[] {
-  const pullRoot = lstatOrUndefined(root) === undefined ? [] : [root]
-  pullRoot.forEach(path => requireRealDirectory(path))
-  return [...pullRoot, ...hostRoots.map(hostRoot => expandHome(hostRoot, home))].flatMap(path => canonicalOrUndefined(path) ?? [])
-}
-
-export function canonicalPullDir(to: string | undefined, root: string = PULL_DIR): string {
-  if (to === undefined) mkdirSync(root, {recursive: true})
-  const canonical = canonicalOrUndefined(to ?? root)
-  if (canonical === undefined) throw new VmError(`--to ${to ?? root} does not exist; create it first`, EXIT.usage)
-  return canonical
-}
-
-// The roots exist only so a test can point at a temp tree. Production always confines to PULL_DIR and the profile's hostRoots.
-export function confinedPullDir(to: string | undefined, hostRoots: readonly string[], root: string = PULL_DIR, home: string = HOME): CanonicalDir {
-  const canonicalDir = canonicalPullDir(to, root)
-  const denied = deniedPullPaths(home)
-  for (const path of to === undefined ? [canonicalDir] : [resolve(to), canonicalDir]) enforce(deniedPathDecision(path, denied))
-  const decision = pullTargetDecision({canonicalDir, isDirectory: statSync(canonicalDir).isDirectory(), allowedRoots: allowedRoots(hostRoots, root, home)})
-  if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
-  return decision.dir
-}
-
-// The shell rc files are files, so the directory check alone misses them: --to ~ with the guest name .zshrc names one.
-export function refuseDeniedPullFile(dir: CanonicalDir, name: FileName, home: string = HOME): void {
-  enforce(deniedPathDecision(join(dir, name), deniedPullPaths(home)))
-}
-
-// A denied path can be a symlink, so the list holds both the path and its real path.
-function deniedPullPaths(home: string): string[] {
-  const listed = pullDenyList({home, vmRoots: [VM_ROOT]})
-  return [...listed, ...listed.flatMap(path => canonicalOrUndefined(path) ?? [])]
-}
-
 type TargetRule = typeof fileTargetDecision
 
 const READ_NO_FOLLOW = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
@@ -134,8 +99,7 @@ function refuseMovedDirectory(dir: CanonicalDir): void {
 }
 
 function refuseMovedTemp(dir: CanonicalDir, temp: string, fd: number): void {
-  const decision = placedFileDecision({sameFile: sameInode(fstatSync(fd), lstatOrUndefined(temp)), resolvedDir: canonicalOrUndefined('.') ?? '', expectedDir: dir})
-  if (!decision.ok) throw new VmError(`refusing to write into ${dir}: ${decision.reason}`, EXIT.usage)
+  if (!sameInode(fstatSync(fd), lstatOrUndefined(temp))) throw new VmError(`refusing to write into ${dir}: the temp file changed while vm wrote it`, EXIT.usage)
 }
 
 function removeOwnTemp(temp: string, fd: number): void {
@@ -488,6 +452,62 @@ export function pinnedPullRoot(root: string = PULL_DIR): CanonicalDir {
   const decision = pullTargetDecision({canonicalDir: canonicalRoot, isDirectory: true, allowedRoots: [canonicalRoot]})
   if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
   return decision.dir
+}
+
+export const inspectDirectory = (path: string): DirectoryFacts => {
+  const stats = lstatOrUndefined(path)
+  return {path, kind: directoryKind(stats), uid: stats?.uid}
+}
+
+function refuseBrokenDropChain(home: string, dir: string, inspect: (path: string) => DirectoryFacts, existingOnly: boolean): void {
+  const facts = dropChain(home, dir).map(inspect)
+  const missing = facts.findIndex(entry => entry.kind === 'none')
+  const decision = dropChainDecision(existingOnly && missing !== -1 ? facts.slice(0, missing) : facts, process.getuid?.())
+  if (!decision.ok) throw new VmError(decision.reason, EXIT.ioErr)
+}
+
+// The sandbox cannot write the drop root or any parent of it, so this check only proves that the drop root is a real,
+// owned directory outside the sandbox. No agent can race it. The check before mkdir keeps mkdir from following a symlink.
+function dropDirectory(home: string, dir: string, inspect: (path: string) => DirectoryFacts): void {
+  refuseBrokenDropChain(home, dir, inspect, true)
+  try {
+    mkdirSync(dir, {recursive: true, mode: 0o700})
+  } catch (error) {
+    throw new VmError(`could not create ${dir}: ${error instanceof Error ? error.message : String(error)}`, EXIT.ioErr)
+  }
+  refuseBrokenDropChain(home, dir, inspect, false)
+}
+
+const pinnedIn = (root: string, path: string): CanonicalDir => {
+  const decision = pullTargetDecision({canonicalDir: path, isDirectory: true, allowedRoots: [root]})
+  if (!decision.ok) throw new VmError(decision.reason, EXIT.ioErr)
+  return decision.dir
+}
+
+export function dropDir(home: string, name: string, inspect: (path: string) => DirectoryFacts = inspectDirectory): CanonicalDir {
+  const root = dropRootFor(home)
+  const dir = join(root, requireFileName(name))
+  dropDirectory(home, dir, inspect)
+  return pinnedIn(root, dir)
+}
+
+// A failed delete must not stop the pull or the recording that asked for it, so it only warns.
+export function pruneDrop(home: string, now: Date, inspect: (path: string) => DirectoryFacts = inspectDirectory): void {
+  const root = dropRootFor(home)
+  dropDirectory(home, root, inspect)
+  const pinned = pinnedIn(root, root)
+  const entries = inDirectory(pinned, () => readdirSync('.').flatMap(name => {
+    const stats = lstatOrUndefined(name)
+    return stats === undefined ? [] : [{name, mtimeMs: stats.mtimeMs}]
+  }))
+  for (const name of expiredDropEntries(entries, now)) {
+    try {
+      removeTree(pinned, name)
+    } catch (error) {
+      if (!(error instanceof VmError)) throw error
+      console.error(`WARNING: ${error.message}`)
+    }
+  }
 }
 
 export function writeImageSummary(vm: string, line: string, root: string = PULL_DIR): string {

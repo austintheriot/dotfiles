@@ -1,7 +1,7 @@
 import {existsSync, readdirSync} from 'node:fs'
 import {basename, join, resolve} from 'node:path'
 import type {Command} from './args'
-import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
+import {dropRootFor, EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
 import {hardFloorDecision, parseCapacity, type WinCapacity} from './admission'
 import {baseName, LEGACY_BASE, legacyVmName, PLATFORM_NAMES, recordOutput, unavailableReason, vmName, type PlatformName, type StepName, type VmId} from './naming'
 import {baseMigration} from './base-migration'
@@ -34,14 +34,14 @@ import {FILE_SLOTS, type ISlotStore} from './slots'
 import {describeRelease, releaseSummary, teardownPlan, type Release} from './teardown'
 import {applyTeardown, releaseHeld, type TeardownFailure} from './teardown-shell'
 import {hypervisorOf} from './platform/registry'
-import {DEFAULT_PROFILE, profileFor, type PlatformProfile, type Profile} from './profile-core'
+import {profileFor, type PlatformProfile, type Profile} from './profile-core'
 import {errorText, VmError} from './errors'
 import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn, type Runner} from './proc'
 import {keptStepDecision} from './recording-core'
 import type {GuestSetup, HypervisorVm} from './vm-types'
-import type {CanonicalDir} from './host-paths'
+import {pullTarget, type CanonicalDir} from './host-paths'
 import {fontCopies} from './fonts'
-import {confinedPullDir, createFontsDir, createInbox, createRenderDir, existingVideoDir, installFontFiles, keptStepDir, placeRenderedOutput, refuseDeniedPullFile, removeRenderDir, freshSourcesDir, keepSources, pinnedVideoDir, readSource, requireFileName, withInboxFile, writeNoFollow} from './host-files'
+import {createFontsDir, createInbox, createRenderDir, dropDir, existingVideoDir, installFontFiles, keptStepDir, placeRenderedOutput, pruneDrop, removeRenderDir, freshSourcesDir, keepSources, pinnedVideoDir, readSource, requireFileName, withInboxFile, writeNoFollow} from './host-files'
 
 type Env = Record<string, string | undefined>
 
@@ -258,31 +258,18 @@ export function down(hypervisor: IHypervisor, id: VmId, env: Env, shell: DownShe
   })
 }
 
-// A bad profile must not break a pull, so it falls back to the default roots: only PULL_DIR, which fails closed.
-function hostRootsOf(loadProfile: () => Profile, pullDir: string): readonly string[] {
-  try {
-    return loadProfile().hostRoots
-  } catch (error) {
-    if (!(error instanceof VmError)) throw error
-    warn(`${error.message}; vm pull --to accepts only ${pullDir} until the profile is fixed`)
-    return DEFAULT_PROFILE.hostRoots
-  }
-}
-
-type PullRequest = {path: string; to: string | undefined; loadProfile: () => Profile; pullDir: string}
+type PullRequest = {path: string; home: string; now: Date}
 
 const vmOf = (platform: IPlatform, id: VmId): string => (id.platform === 'mac' ? resolveVm(id, platform.hypervisor.listVms()) : vmName(id))
 
 function pull(platform: IPlatform, id: VmId, request: PullRequest): void {
-  const {path, to, loadProfile, pullDir} = request
-  const named = to === undefined ? undefined : requireFileName(basename(path))
-  const dir = confinedPullDir(to, to === undefined ? [] : hostRootsOf(loadProfile, pullDir), pullDir)
+  const {path, home, now} = request
+  const name = requireFileName(basename(path))
   const vm = vmOf(platform, id)
-  const name = named ?? requireFileName(`${vm}-${basename(path)}`)
-  refuseDeniedPullFile(dir, name)
-  writeNoFollow(dir, name, hostFd => platform.guest.pull(vm, path, hostFd))
-  // stdout keeps the path the caller named, not the canonical one (/tmp, not /private/tmp), so callers can match it.
-  console.log(join(to ?? pullDir, name))
+  const target = pullTarget({dropRoot: dropRootFor(home), vm, name})
+  pruneDrop(home, now)
+  writeNoFollow(dropDir(home, vm), target.name, hostFd => platform.guest.pull(vm, path, hostFd))
+  console.log(target.path)
 }
 
 function push(platform: IPlatform, id: VmId, name: string, to: string | undefined, pullDir: string): void {
@@ -520,12 +507,12 @@ function requireHardFloor(freeBytes: () => number, command: string): void {
   if (!decision.ok) throw new VmError(decision.reason, decision.code)
 }
 
-// Test seam. freeBytes has no default, so a test cannot reach the real statfs and fail on a nearly full host.
-export type ExecuteOptions = {freeBytes: () => number; guard?: (id: VmId) => void; hypervisors?: Hypervisors; pullDir?: string; upShell?: UpShell; runner?: Runner}
+// Test seam. freeBytes and home have no default, so a test cannot reach the real statfs or write under the real home.
+export type ExecuteOptions = {freeBytes: () => number; home: string; now?: () => Date; guard?: (id: VmId) => void; hypervisors?: Hypervisors; pullDir?: string; upShell?: UpShell; runner?: Runner}
 
 // Only the commands that set up a VM or the image read the profile, so a bad profile never breaks exec or record.
 export async function execute(command: VmCommand, env: Env, loadProfile: () => Profile, platform: IPlatform, options: ExecuteOptions): Promise<number> {
-  const {guard = (id: VmId) => guardOwner(id, env), hypervisors = hypervisorOf(platform), pullDir = PULL_DIR, freeBytes, runner = run} = options
+  const {guard = (id: VmId) => guardOwner(id, env), hypervisors = hypervisorOf(platform), pullDir = PULL_DIR, freeBytes, home, now = () => new Date(), runner = run} = options
   const upShell = options.upShell ?? {...FILE_UP_SHELL, pullDir, freeBytes}
   const readProfile = () => profileFor(loadProfile(), platform.name)
   const owned = ownedVm(command)
@@ -547,7 +534,7 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
           return command.target satisfies never
       }
     case 'pull':
-      pull(platform, command.id, {path: command.path, to: command.to, loadProfile, pullDir})
+      pull(platform, command.id, {path: command.path, home, now: now()})
       return 0
     case 'push':
       requireHardFloor(freeBytes, 'vm push')

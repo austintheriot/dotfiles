@@ -2,7 +2,7 @@ import {describe, expect, test} from 'bun:test'
 import {mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {confinedPullDir, requireFileName, writeNoFollow} from '../../host-files'
+import {pinnedPullRoot, requireFileName, writeNoFollow} from '../../host-files'
 import type {RunResult} from '../../proc'
 import {COPY_COMPLETE} from '../../vm-types'
 import {brokenPipeSink, collectingSink} from '../../test-support/sinks'
@@ -169,7 +169,7 @@ describe('a pull through writeNoFollow with the truncating retry', () => {
   test('a transient guest error after a partial write leaves only the retried bytes', () => {
     const tree = makeTree()
     try {
-      const target = writeNoFollow(confinedPullDir(undefined, [], tree.pullRoot), requireFileName('shot.png'), fd => {
+      const target = writeNoFollow(pinnedPullRoot(tree.pullRoot), requireFileName('shot.png'), fd => {
         const attempts = [
           () => {
             writeSync(fd, 'stale partial bytes')

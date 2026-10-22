@@ -1,8 +1,7 @@
 import {describe, expect, test} from 'bun:test'
 import {DEFAULT_PROFILE, enabledPlatforms, expandHome, parseProfile, profileFor, profilePathDecision, resolveProfilePath, runsOutsideSandbox, type PlatformProfile, type Profile, type WarmConfig} from './profile-core'
 
-const GUARD = {home: '/Users/qa', denied: ['/Users/qa/.cache/pr-review/vm-leases', '/Users/qa/.claude', '/Users/qa/.config', '/Users/qa/.zshrc']}
-const parsed = (json: unknown) => parseProfile(JSON.stringify(json), GUARD)
+const parsed = (json: unknown) => parseProfile(JSON.stringify(json))
 
 const FULL = {
   version: 1,
@@ -24,7 +23,7 @@ const FULL = {
 
 describe('parseProfile', () => {
   test('fills every section with its default when only the version is given', () => {
-    expect(parsed({version: 1})).toEqual({ok: true, value: DEFAULT_PROFILE})
+    expect(parsed({version: 1})).toEqual({ok: true, value: DEFAULT_PROFILE, warnings: []})
   })
 
   test('copies the whole checkout and adds nothing project-specific by default', () => {
@@ -47,7 +46,7 @@ describe('parseProfile', () => {
   })
 
   test('refuses text that is not JSON', () => {
-    expect(parseProfile('{', GUARD)).toEqual({ok: false, reason: 'not JSON'})
+    expect(parseProfile('{')).toEqual({ok: false, reason: 'not JSON'})
   })
 
   test('refuses a version it does not know', () => {
@@ -107,7 +106,7 @@ describe('profilePathDecision', () => {
     test(`${kind} refuses a set VM_PROFILE, names it, and says why`, () => {
       expect(profilePathDecision({kind, env: {VM_PROFILE: '/tmp/agent.json'}, home: HOME})).toEqual({
         ok: false,
-        reason: `vm ${kind.split('-')[0]} runs outside the agent sandbox, so it reads only ${DEFAULT_PATH} and refuses VM_PROFILE (set to /tmp/agent.json): a profile the agent wrote could widen what vm pull writes. Unset VM_PROFILE`
+        reason: `vm ${kind.split('-')[0]} runs outside the agent sandbox, so it reads only ${DEFAULT_PATH} and refuses VM_PROFILE (set to /tmp/agent.json): a profile the agent wrote could change what an unsandboxed command does. Unset VM_PROFILE`
       })
     })
   }
@@ -144,7 +143,6 @@ const keysAtAnyDepth = (value: unknown): string[] =>
 const MIXED = {
   version: 1,
   platforms: {mac: {}, win: {licenses: 2}},
-  hostRoots: ['~/projects', '/srv/shared'],
   inputShims: ['shim/everywhere.mjs', {path: 'shim/win-only.mjs', platforms: ['win']}, {path: 'shim/mac-only.mjs', platforms: ['mac']}],
   provision: {
     files: [
@@ -163,10 +161,9 @@ const MIXED = {
 }
 
 describe('platforms', () => {
-  test('the default profile enables only mac, with no hostRoots', () => {
+  test('the default profile enables only mac', () => {
     expect(DEFAULT_PROFILE.platforms).toEqual({mac: {}})
     expect(enabledPlatforms(DEFAULT_PROFILE)).toEqual(['mac'])
-    expect(DEFAULT_PROFILE.hostRoots).toEqual([])
   })
 
   test('win defaults to zero licenses', () => {
@@ -184,28 +181,14 @@ describe('platforms', () => {
     expect(parsed({version: 1, platforms: {linux: {}}}).ok).toBe(false)
   })
 
-  test('refuses a hostRoot that is neither absolute nor under ~/, and says why', () => {
-    expect(parsed({version: 1, hostRoots: ['relative/dir']})).toEqual({ok: false, reason: 'hostRoots.0: must be an absolute path or start with ~/'})
-    expect(parsed({version: 1, hostRoots: ['relative/dir']}).ok).toBe(false)
-    expect(parsed({version: 1, hostRoots: ['~other']}).ok).toBe(false)
-    expect(parsed({version: 1, hostRoots: ['~/ok', '/ok']}).ok).toBe(true)
-  })
-
-  const OVERLAPPING: [string, string, string][] = [
-    ['equals a denied directory', '~/.config', '/Users/qa/.config'],
-    ['sits inside a denied directory', '/Users/qa/.claude/local', '/Users/qa/.claude'],
-    ['contains the lease directory', '~/.cache/pr-review', '/Users/qa/.cache/pr-review/vm-leases'],
-    ['is the home directory, which holds every denied path', '~/', '/Users/qa/.cache/pr-review/vm-leases'],
-    ['contains every denied path', '/', '/Users/qa/.cache/pr-review/vm-leases']
-  ]
-  for (const [label, root, match] of OVERLAPPING) {
-    test(`refuses a hostRoot that ${label}, and names the overlap`, () => {
-      expect(parsed({version: 1, hostRoots: ['~/projects', root]})).toEqual({ok: false, reason: `hostRoots.1: the host root ${root} overlaps ${match}, which vm pull never writes`})
-    })
-  }
-
-  test('accepts a hostRoot next to a denied path', () => {
-    expect(parsed({version: 1, hostRoots: ['~/.cache/pr-review/shots', '~/.configs', '/srv/shared']}).ok).toBe(true)
+  test('a profile with hostRoots loads, without the field, and warns that the field is removed', () => {
+    for (const hostRoots of [['~/projects'], ['relative/dir'], [], 'not a list']) {
+      const result = parsed({version: 1, hostRoots, worktree: {paths: ['app']}})
+      expect(result.ok ? {value: result.value, warnings: result.warnings} : result.reason).toEqual({
+        value: {...DEFAULT_PROFILE, worktree: {paths: ['app']}},
+        warnings: ['hostRoots was removed: vm pull now writes only under ~/Library/Caches/vm/drop/<vm>/. Delete hostRoots from the profile']
+      })
+    }
   })
 
   test('lists the enabled platforms in a fixed order', () => {
@@ -247,7 +230,6 @@ describe('profileFor', () => {
 
   test('keeps the lists that do not vary by platform', () => {
     const projected = profileFor(mixed, 'win')
-    expect(projected.hostRoots).toEqual(['~/projects', '/srv/shared'])
     expect(projected.warm?.secretEnv).toEqual(['TOKEN'])
     expect(projected.worktree).toEqual(mixed.worktree)
   })

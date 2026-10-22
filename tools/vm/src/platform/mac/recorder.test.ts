@@ -2,7 +2,8 @@ import {describe, expect, test} from 'bun:test'
 import {RECORDER_REFUSED_EXIT} from '../../../video/recording-state'
 import {EXIT} from '../../config'
 import {vmErrorFrom} from '../../test-support/vm-error'
-import {createMacRecorder, stopFailure, stopPaths} from './recorder'
+import {COPY_COMPLETE} from '../../vm-types'
+import {copySource, createMacRecorder, stopFailure, stopPaths} from './recorder'
 
 describe('stopFailure', () => {
   test('adds no message when the recorder refused and printed its reason', () => {
@@ -50,5 +51,18 @@ describe('segmentIndex', () => {
       expect(error.exitCode).toBe(EXIT.ioErr)
       expect(error.message).toBe(`${name} looks like a kept segment but has no segment number`)
     }
+  })
+})
+
+describe('copySource', () => {
+  test('fills the descriptor and reports the copy complete', () => {
+    const filled: number[] = []
+    expect(copySource('pr-qa-1', '/guest/a.mov', fd => (filled.push(fd), {code: 0, stdout: '', stderr: ''}))(7)).toBe(COPY_COMPLETE)
+    expect(filled).toEqual([7])
+  })
+
+  test('exits 74 when the transfer fails, because the guest file exists and the IO failed', () => {
+    const error = vmErrorFrom(() => copySource('pr-qa-1', '/guest/a.mov', () => ({code: 1, stdout: '', stderr: 'agent gone'}))(7))
+    expect({code: error.exitCode, message: error.message}).toEqual({code: EXIT.ioErr, message: 'could not copy /guest/a.mov from pr-qa-1: agent gone'})
   })
 })

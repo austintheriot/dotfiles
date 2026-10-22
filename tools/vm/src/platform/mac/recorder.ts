@@ -1,10 +1,10 @@
 import {z} from 'zod'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
-import {warn} from '../../proc'
+import {warn, type RunResult} from '../../proc'
 import {JsonText} from '../../recording-core'
 import {RECORDER_REFUSED_EXIT} from '../../../video/recording-state'
-import {COPY_COMPLETE} from '../../vm-types'
+import {COPY_COMPLETE, type CopyComplete} from '../../vm-types'
 import type {IRecorder, SaveSource, StoppedRecording} from '../types'
 import {VM_BUN, VM_VIDEO_TOOLS} from './constants'
 import {tartCopyToFd, tartRun} from './agent-retry'
@@ -27,6 +27,14 @@ export function stopPaths(vm: string, stdout: string): z.infer<typeof RecorderPa
   return paths.data
 }
 
+export const copySource =
+  (vm: string, from: string, copy: (fd: number) => RunResult) =>
+  (fd: number): CopyComplete => {
+    const copied = copy(fd)
+    if (copied.code !== 0) throw new VmError(`could not copy ${from} from ${vm}: ${copied.stderr.trim()}`, EXIT.ioErr)
+    return COPY_COMPLETE
+  }
+
 const CLI = [VM_BUN, `${VM_VIDEO_TOOLS}/cli.ts`]
 const inherit = {stdout: 'inherit', stderr: 'inherit'} as const
 
@@ -36,12 +44,7 @@ function stop(vm: string, save: SaveSource): StoppedRecording {
   const stopped = tartRun(['tart', 'exec', vm, ...CLI, 'stop'], {stderr: 'inherit'})
   if (stopped.code !== 0) throw stopFailure(vm, stopped.code)
   const paths = stopPaths(vm, stopped.stdout)
-  const fetch = (from: string, to: string) =>
-    save(to, fd => {
-      const copied = tartCopyToFd(['tart', 'exec', vm, 'cat', from], fd)
-      if (copied.code !== 0) throw new VmError(`could not copy ${from} from ${vm}`, EXIT.noInput)
-      return COPY_COMPLETE
-    })
+  const fetch = (from: string, to: string) => save(to, copySource(vm, from, fd => tartCopyToFd(['tart', 'exec', vm, 'cat', from], fd)))
   fetch(paths.recording, 'recording.json')
   fetch(paths.timeline, 'timeline.jsonl')
   paths.movies.forEach((movie, index) => fetch(movie, `segment-${index + 1}.mov`))

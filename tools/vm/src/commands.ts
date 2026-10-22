@@ -19,7 +19,6 @@ import {
   holdingFonts,
   holdingInbox,
   holdingsOf,
-  hostFreeBytes,
   type Holdings,
   prepareLease,
   processTable,
@@ -91,7 +90,7 @@ export async function up(
   options: UpOptions,
   env: Env,
   profile: PlatformProfile,
-  shell: UpShell = FILE_UP_SHELL,
+  shell: UpShell,
   winCapacity: WinCapacity = {kind: 'unlicensed'},
   hypervisors: Hypervisors = hypervisorOf(platform)
 ): Promise<void> {
@@ -206,7 +205,7 @@ export async function restart(
   options: RestartOptions,
   env: Env,
   profile: PlatformProfile,
-  shell: UpShell = FILE_UP_SHELL,
+  shell: UpShell,
   hypervisors: Hypervisors = hypervisorOf(platform)
 ): Promise<void> {
   requireMac(id, 'restart')
@@ -506,13 +505,13 @@ function requireHardFloor(freeBytes: () => number, command: string): void {
   if (!decision.ok) throw new VmError(decision.reason, decision.code)
 }
 
-// Test seams. Production passes only hypervisors and takes the defaults for the rest.
-export type ExecuteOptions = {guard?: (id: VmId) => void; hypervisors?: Hypervisors; pullDir?: string; upShell?: UpShell; freeBytes?: () => number; runner?: Runner}
+// Test seams. freeBytes has no default, so a test cannot reach the real statfs and fail on a nearly full host.
+export type ExecuteOptions = {freeBytes: () => number; guard?: (id: VmId) => void; hypervisors?: Hypervisors; pullDir?: string; upShell?: UpShell; runner?: Runner}
 
 // Only the commands that set up a VM or the image read the profile, so a bad profile never breaks exec or record.
-export async function execute(command: VmCommand, env: Env, loadProfile: () => Profile, platform: IPlatform, options: ExecuteOptions = {}): Promise<number> {
-  const {guard = (id: VmId) => guardOwner(id, env), hypervisors = hypervisorOf(platform), pullDir = PULL_DIR, freeBytes = hostFreeBytes, runner = run} = options
-  const upShell = options.upShell ?? {...FILE_UP_SHELL, pullDir}
+export async function execute(command: VmCommand, env: Env, loadProfile: () => Profile, platform: IPlatform, options: ExecuteOptions): Promise<number> {
+  const {guard = (id: VmId) => guardOwner(id, env), hypervisors = hypervisorOf(platform), pullDir = PULL_DIR, freeBytes, runner = run} = options
+  const upShell = options.upShell ?? {...FILE_UP_SHELL, pullDir, freeBytes}
   const readProfile = () => profileFor(loadProfile(), platform.name)
   const owned = ownedVm(command)
   if (owned !== undefined) guard(owned)

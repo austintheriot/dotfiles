@@ -59,7 +59,7 @@ function diskFacts(shell: DoctorShell): DoctorFacts['disk'] {
   }
 }
 
-export function gatherFacts(env: Record<string, string | undefined>, registry: Registry, requested: PlatformName | undefined, shell: DoctorShell = HOST_SHELL): DoctorFacts {
+export function gatherFacts(env: Record<string, string | undefined>, registry: Registry, requested: PlatformName | undefined, shell: DoctorShell): DoctorFacts {
   const wanted = PLATFORM_NAMES.filter(name => registry.enabled.includes(name))
   const perPlatform = Object.fromEntries(wanted.flatMap(name => {
     const facts = platformFacts(registry, name)
@@ -77,7 +77,7 @@ export function gatherFacts(env: Record<string, string | undefined>, registry: R
 }
 
 export const doctor = (env: Record<string, string | undefined>, registry: Registry, requested: PlatformName | undefined): Check[] =>
-  diagnose(gatherFacts(env, registry, requested), new Date())
+  diagnose(gatherFacts(env, registry, requested, HOST_SHELL), new Date())
 
 export const checkedPlatforms = (registry: Registry, requested: PlatformName | undefined): readonly PlatformName[] => requested === undefined ? registry.enabled : [requested]
 

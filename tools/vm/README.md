@@ -1,6 +1,8 @@
 # vm
 
-`vm` runs QA for one pull request in its own macOS virtual machine (VM). Each VM is a Tart clone of the `pr-qa-base-mac` image. It holds a signed-in Chrome for web QA, a copy of the PR's checkout for desktop QA, and a screen recorder that edits each QA step into a short MP4 with the cursor, clicks, and keys marked.
+`vm` runs QA for one pull request in its own virtual machine (VM). Each VM is a Tart clone of a base image. On macOS, the base is `pr-qa-base-mac`. The VM holds a signed-in Chrome for web QA, a copy of the PR's checkout for desktop QA, and a screen recorder that edits each QA step into a short MP4 with the cursor, clicks, and keys marked.
+
+Every command that acts on a VM names the VM by pull request (PR) number and platform: `<pr> <platform>`. The platforms are `mac` and `win`. This build runs `mac` only. See [Platforms](#platforms).
 
 The tool is project-neutral. A project profile, a JSON file that lives outside this repository, says which checkout paths to copy, which files the image needs, and how to fill its package caches. See [Project profile](#project-profile).
 
@@ -19,70 +21,149 @@ You need a Mac with Apple silicon, [Bun](https://bun.sh), and [Homebrew](https:/
 ## Quick start
 
 ```sh
-vm up 1234 ~/code/project/pr-1234          # boot pr-qa-1234 with that checkout
-vm exec 1234 'cd app && bun install'       # run a command in ~/wt inside the VM
-vm record start 1234 1 'Open a new file'   # start recording QA step 1
-vm record mark 1234 key Meta+n             # show a key press in the video
-vm record stop 1234                        # edit the step into /tmp/pr-review-qa/pr-qa-1234-step-1.mp4
-vm pull 1234 /tmp/shot.png                 # copy a VM file to /tmp/pr-review-qa/
-vm down 1234                               # delete the VM
+vm up 1234 mac ~/code/project/pr-1234          # boot pr-qa-1234-mac with that checkout
+vm exec 1234 mac 'cd app && bun install'       # run a command in ~/wt inside the VM
+vm record start 1234 mac 1 'Open a new file'   # start recording QA step 1
+vm record mark 1234 mac key Meta+n             # show a key press in the video
+vm record stop 1234 mac                        # edit the step into /tmp/pr-review-qa/pr-qa-1234-mac-step-1.mp4
+vm pull 1234 mac /tmp/shot.png                 # copy a VM file to /tmp/pr-review-qa/
+vm down 1234 mac                               # delete the VM
 ```
 
 In the VM, `cdp.mjs <port> open '<url>'` opens a URL in the current tab and shows an `Opened` chip.
 
-The editor already shows typing it sees through the CDP (Chrome DevTools Protocol) driver as a `Typed` chip, and it masks password fields. Use `vm record mark <pr> note <text>` only for input the editor cannot see.
+The editor already shows typing it sees through the CDP (Chrome DevTools Protocol) driver as a `Typed` chip, and it masks password fields. Use `vm record mark <pr> <platform> note <text>` only for input the editor cannot see.
 
-For web QA, add `vm browser <pr>` to an MCP config as a stdio server. It is a Playwright MCP server attached to the VM's Chrome. Its clicks, typing, and key presses are real macOS input, so the cursor shows in recordings.
+For web QA, add `vm browser <pr> <platform>` to an MCP (Model Context Protocol) config as a stdio server. It is a Playwright MCP server attached to the VM's Chrome. Its clicks, typing, and key presses are real macOS input, so the cursor shows in recordings.
+
+## Platforms
+
+| Platform | Hypervisor | Base image | Status |
+|---|---|---|---|
+| `mac` | Tart | `pr-qa-base-mac` | Available |
+| `win` | Parallels | none | Not available in this build |
+
+A VM name carries its platform: `pr-qa-<pr>-mac`. A macOS VM and a Windows VM of one PR have separate leases and separate owners.
+
+A command that names `win` fails in one of two ways:
+
+- When the profile does not enable `win`, the command exits 78 and prints `the profile does not enable win`. The default profile enables `mac` only.
+- When the profile enables `win`, the command exits 69 and prints `the win platform is not available in this build`.
+
+The old call form, with no platform, never runs. `vm exec 1234 'cd app'` exits 64 and prints the new form: `vm exec 1234 mac 'cd app'`. A default platform can act on the wrong VM.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `vm up <pr> <worktree> [--headless] [--mic none\|loopback] [--mic-access prompt\|granted]` | Clone `pr-qa-base-mac` as `pr-qa-<pr>-mac`, boot it, and copy the tracked files under the profile's `worktree.paths` into `~/wt`. By default the VM has no microphone: no input device, and the microphone and camera permissions at their fresh-user defaults. `--mic loopback` connects the BlackHole 2ch loopback input that `vm image audio` parks in the base. `--mic-access granted` grants the microphone to the guest agent, Chrome, and the desktop app in this clone only. The lease records both |
-| `vm exec <pr> <command-line...>` | Run one zsh command line in `~/wt` inside the VM. The exit code is the command's. When the host reader of its stdout closes (for example `vm exec ... \| head`), it stops the command and exits 141. When the guest agent is not ready yet, it retries once, unless stdin carries data or the command already printed output. When the command fails, `vm exec` checks the VM network and can print a diagnosis line on stderr |
-| `vm pull <pr> <platform> <vm-path> [--to <dir>]` | Copy one VM file to `/tmp/pr-review-qa/pr-qa-<pr>-<platform>-<name>`, or to `<dir>/<name>` with `--to`. `<dir>` must already exist, and its real path (after `realpath`) must be under `/tmp/pr-review-qa/` or a root that the profile lists in `hostRoots`. `vm pull` refuses a directory under any `.git` or `.claude` directory, a file named `.git` or `.claude` (in any letter case), an existing symlink or non-regular file at the target name, and a `/tmp/pr-review-qa` that is a symlink. It changes into the target directory once and checks that directory with `realpath`. It then writes the bytes through a temp file that it creates itself in that directory (mode 0600, never through a symlink), and renames that file into place, so a later swap of the directory path changes nothing. When the guest agent is not ready, it retries the copy once from byte 0 |
-| `vm push <pr> <platform> <name> [--to <vm-dir>]` | Copy one file from the VM's host inbox, `/tmp/pr-review-qa/pr-qa-<pr>-<platform>/inbox/<name>`, into the VM. Put the file in the inbox first. `vm push` reads no other host path. It refuses a symlink, a hard link, a non-regular file, and an inbox or `/tmp/pr-review-qa` that is a symlink. It opens the file once and copies from that open file, so a later swap of the name changes nothing. Without `--to`, the file goes to `~/xfer` in the VM. stdout is exactly one line: the guest path |
-| `vm record start <pr> <step> <caption>` | Start a full-screen recording of one QA step. It returns after the first frame is captured. When the recorder refuses (for example, a step is still recording), it prints the reason and exits 65 |
-| `vm record stop <pr>` | Stop it and edit it into `/tmp/pr-review-qa/pr-qa-<pr>-mac-step-<step>.mp4`. After every file reaches the host, it deletes the guest movie files |
-| `vm record rerender <pr> <step>` | Edit a stopped step again from its kept sources |
-| `vm record mark <pr> key\|note <text>` | Show a key press or a described action in the video. The text is at most 40 characters |
-| `vm record pause <pr> [reason]` | Stop capturing until `resume`. Optional: use it only for a step that shows a secret in plain text. The reason (default `human sign-in`, at most 40 characters) shows on a dark card in the video |
-| `vm record resume <pr>` | Start capturing again after `pause`. It returns after the first frame is captured, so the next action is in the video |
-| `vm browser <pr>` | Stdio Playwright MCP server attached to the VM's Chrome |
-| `vm restart <pr> [--headless] [--mic none\|loopback]` | Stop the VM and boot it again. Without `--mic`, it keeps the device the lease records. `--mic` changes the device and keeps the microphone permission. `~/wt` and its builds stay, and the lease stays. Use it when the network breaks after the host sleeps (Softnet), and after any guest reboot. It runs the same guest setup as `vm up`, without the worktree copy. It applies the same ownership rule as `vm up`: it refuses a VM that another live session owns, or a running VM with no lease |
-| `vm image build [--checkout <path>]` | Run only the image steps that are due: `provision`, `grant`, `audio`, `approve`, `warm`, `signin`. Needs a terminal. Without `--checkout`, it skips `warm`. When only the old base name `pr-qa-base` exists, it first renames that base to `pr-qa-base-mac` (it refuses with 73 while `pr-qa-base` runs). The host keeps the step markers and the Google session state of each base under its own name in `~/.cache/pr-review/vm-image-state.json` |
-| `vm image provision` | Install the toolchain and the profile's `provision.files` in `pr-qa-base-mac` |
-| `vm image grant` | Grant every macOS permission QA needs in `pr-qa-base-mac`, except the microphone and the camera: it removes their grants from the base, so a clone starts at the fresh-user defaults. `vm up --mic-access granted` grants the microphone per clone. Nothing grants the camera. `vm up` warns when the base was granted before this change. Needs SIP off in the guest |
-| `vm image audio` | Install BlackHole 2ch in `pr-qa-base-mac` and park its plug-in in `/Library/Audio/Plug-Ins/HAL.disabled/`, so a clone has no input device until `vm up --mic loopback` connects it |
-| `vm image approve` | Show the macOS prompts that no script can answer, in the VM window, and wait for you to click Allow. Then ask for confirmation. `vm up` warns when the approval is older than 28 days. Needs a terminal |
-| `vm image signin` | Restore or capture the Google session in `pr-qa-base-mac`'s Chrome, then store it sealed on the host. Needs a terminal for the guided sign-in |
-| `vm image warm <checkout>` | Fill the package caches in `pr-qa-base-mac` with the profile's `warm.installs`, run on a copy of the checkout |
-| `vm session inject-electron <pr> [--port <port>] [--url <substring>]` | Write the stored Google cookies into an Electron app in the PR VM, so an OAuth2 Proxy page passes without a password |
-| `vm down <pr>` | Stop and delete the VM, then delete its inbox, its Windows slot, its lease, and its fonts. Then delete `/tmp/pr-review-qa/<vm>/` when it is empty. `<vm>-image.txt` and `<vm>-video/` stay |
-| `vm list [--json]` (alias `vm ls`) | List the QA VMs with platform, slot, audio, and the session that owns each one. `--json` prints one object, `{"data": [...]}`, to stdout. Rows are sorted by `pr`, then `platform`. Each row has `name`, `platform`, `pr`, `state`, and `lease` (`none`, `owned`, `ownerless`, or `unknown` for a lease version this `vm` cannot read). A row also has `slot` and `audio` (`mic`, `access`) when known. It has `owner` (`pid`, `alive`) only when `lease` is `owned`. It lists every enabled platform. A platform whose `tart list` fails prints a `WARNING:` line to stderr and is skipped |
-| `vm doctor` | Check that this Mac can run QA VMs, and show which profile `vm` reads |
+| `vm up [--headless] [--mic none\|loopback\|host] [--mic-access prompt\|granted] <pr> <platform> <worktree>` | Clone `pr-qa-base-mac` as `pr-qa-<pr>-mac`, boot it, and copy the tracked files under the profile's `worktree.paths` into `~/wt`. The VM has no microphone by default. See [Audio](#audio). `--mic host` is for `win` only, so `vm up <pr> mac --mic host` exits 64. The lease records the audio options |
+| `vm exec [--elevated] [--script <name>] <pr> <platform> <command-line...>` | Run one zsh command line in `~/wt` inside the VM. The exit code is the command's. `--elevated` and `--script` are for `win` only, so with `mac` they exit 64. Put every option before `<pr>`: `vm exec` treats each word after `<platform>` as guest text. When `~/wt` does not exist in the guest, the command exits 66. A guest command that exits 66 looks the same. When the host reader of its stdout closes (for example `vm exec ... \| head`), it stops the command and exits 141. When the guest agent is not ready yet, it retries once, unless stdin carries data or the command already printed output. When the command fails, `vm exec` checks the VM network and can print a diagnosis line on stderr |
+| `vm pull <pr> <platform> <vm-path> [--to <dir>]` | Copy one VM file to `/tmp/pr-review-qa/pr-qa-<pr>-<platform>-<name>`, or to `<dir>/<name>` with `--to`. stdout is one line: the host path. See [Host file rules](#host-file-rules) for the paths that `vm pull` accepts and refuses. When the guest agent is not ready, it retries the copy once from byte 0 |
+| `vm push <pr> <platform> <name> [--to <vm-dir>]` | Copy one file from the VM's host inbox, `/tmp/pr-review-qa/pr-qa-<pr>-<platform>/inbox/<name>`, into the VM. Put the file in the inbox first. `vm push` reads no other host path. Without `--to`, the file goes to `~/xfer` in the VM. stdout is exactly one line: the guest path. See [Host file rules](#host-file-rules) |
+| `vm record start <pr> <platform> <step> <caption>` | Start a full-screen recording of one QA step. It returns after the first frame is captured. When the recorder refuses (for example, a step is still recording), it prints the reason and exits 65 |
+| `vm record stop <pr> <platform>` | Stop the recording and edit it into `/tmp/pr-review-qa/pr-qa-<pr>-<platform>-step-<step>.mp4`. stdout is the output path and nothing else. Status lines go to stderr. After every file reaches the host, it deletes the guest movie files |
+| `vm record rerender <pr> <platform> <step>` | Edit a stopped step again from its kept sources |
+| `vm record mark <pr> <platform> key\|note <text>` | Show a key press or a described action in the video. The text is at most 40 characters |
+| `vm record pause <pr> <platform> [reason]` | Stop capturing until `resume`. Use it only for a step that shows a secret in plain text. The reason (default `human sign-in`, at most 40 characters) shows on a dark card in the video |
+| `vm record resume <pr> <platform>` | Start capturing again after `pause`. It returns after the first frame is captured, so the next action is in the video |
+| `vm browser <pr> <platform>` | Stdio Playwright MCP server attached to the VM's Chrome |
+| `vm restart [--headless] [--mic none\|loopback\|host] <pr> <platform>` | Stop the VM and boot it again. Without `--mic`, it keeps the device the lease records. `--mic` changes the device and keeps the microphone permission. `--mic-access` exits 64, because only a fresh clone can be trusted as "not granted". `~/wt` and its builds stay, and the lease stays. Use it when the network breaks after the host sleeps (Softnet), and after any guest reboot. It runs the same guest setup as `vm up`, without the worktree copy. It applies the same ownership rule as `vm up`: it refuses a VM that another live session owns, or a running VM with no lease |
+| `vm image build <platform> [--checkout <path>]` | Run only the image steps that are due: `provision`, `grant`, `audio`, `approve`, `warm`, `signin`. Needs a terminal. Without `--checkout`, it skips `warm`. When only the old base name `pr-qa-base` exists, it first renames that base to `pr-qa-base-mac` (it refuses with 73 while `pr-qa-base` runs). See [Migration](#migration). The host keeps the step markers and the Google session state of each base under its own name in `~/.cache/pr-review/vm-image-state.json` |
+| `vm image provision <platform>` | Install the toolchain and the profile's `provision.files` in `pr-qa-base-mac` |
+| `vm image grant <platform>` | Grant every macOS permission QA needs in `pr-qa-base-mac`, except the microphone and the camera: it removes their grants from the base, so a clone starts at the fresh-user defaults. Nothing grants the camera. `vm up` warns when the base was granted before this change. Needs SIP off in the guest |
+| `vm image audio <platform>` | Install BlackHole 2ch in `pr-qa-base-mac` and park its plug-in in `/Library/Audio/Plug-Ins/HAL.disabled/`, so a clone has no input device until `vm up --mic loopback` connects it |
+| `vm image approve <platform>` | Show the macOS prompts that no script can answer, in the VM window, and wait for you to click Allow. Then ask for confirmation. `vm up` warns when the approval is older than 28 days. Needs a terminal |
+| `vm image signin <platform>` | Restore or capture the Google session in `pr-qa-base-mac`'s Chrome, then store it sealed on the host. Needs a terminal for the guided sign-in |
+| `vm image warm <platform> <checkout>` | Fill the package caches in `pr-qa-base-mac` with the profile's `warm.installs`, run on a copy of the checkout |
+| `vm session inject-electron <pr> <platform> [--port <port>] [--url <substring>]` | Write the stored Google cookies into an Electron app in the PR VM, so an OAuth2 Proxy page passes without a password |
+| `vm down <pr> <platform>` | Stop and delete the VM, then delete its inbox, its Windows slot, its lease, and its fonts. Then delete `/tmp/pr-review-qa/<vm>/` when it is empty. `<vm>-image.txt` and `<vm>-video/` stay |
+| `vm list [--json]` (alias `vm ls`) | List the QA VMs of every enabled platform with platform, state, slot, audio, and the session that owns each one. See [vm list](#vm-list) |
+| `vm doctor [<platform>]` | Check that this Mac can run QA VMs, and show which profile `vm` reads. See [vm doctor](#vm-doctor) |
 
-`vm up` warns when the Google session in the new VM is signed out or expired. When it does, run `vm image signin`.
+`vm up` warns when the Google session in the new VM is signed out or expired. When it does, run `vm image signin mac`.
 
 `vm <command> --help` shows the arguments for each command.
+
+### vm list
+
+`vm list` reads the VM list of every enabled platform's hypervisor. In this build, that is `tart list` for `mac`.
+
+When one platform fails, `vm list` prints `WARNING: <platform> VMs are not listed: <reason>` to stderr, skips that platform, and lists the others. When every enabled platform fails, it exits 69, because an empty list reads as "no VMs". With no VMs, the text output is `no QA VMs`.
+
+`--json` prints one line to stdout, `{"data": [...]}`. The rows are sorted by `pr`, then `platform`. The text output has the same order. Each row has these fields:
+
+| Field | Value |
+|---|---|
+| `name` | The VM name |
+| `platform` | `mac` or `win` |
+| `pr` | The PR number |
+| `state` | `stopped`, `running`, `suspended`, `paused`, `transitioning`, or `missing` |
+| `lease` | `none`, `owned`, `ownerless`, or `unknown` for a lease version that this `vm` cannot read |
+| `slot` | The Windows slot, when the VM holds one |
+| `audio` | `{mic, access}`, when a lease records it |
+| `owner` | `{pid, alive}`, only when `lease` is `owned` |
+
+### vm doctor
+
+`vm doctor` prints one row for each check to stdout, not to stderr. A passing row starts with `ok`. A failing row starts with `MISSING` and is followed by a `fix:` line. The last line says that the host is ready, or counts the missing pieces.
+
+Without a platform, `vm doctor` checks the profile, each platform that the profile enables, the free disk, and any bare names left from before the rename (see [Migration](#migration)). With a platform, it checks that platform in full.
+
+If no row fails, the exit code is 0. If a row fails, the exit code is the code of the first failing row that carries one. A failing row with no code gives 1.
+
+| Case | Exit |
+|---|---|
+| `vm doctor <platform>` names a platform that the profile does not enable | 78 |
+| An enabled platform is not available in this build (`win`) | 69 |
+| Any other missing row | 1 |
+
+## Machine-readable output
+
+These lines are a contract, because scripts parse them.
+
+| Output | Where | Form |
+|---|---|---|
+| `image: <versions>` | stdout of `vm up` and `vm restart` | One line: `image: macOS <version>, Chrome <version>, node <version>, bun <version>, cliclick <version>, image provisioned <date or unknown>`. When the version query fails, the line is `image: unknown: the version query failed`. The same text, without `image: `, goes to `/tmp/pr-review-qa/<vm>-image.txt` |
+| `WARNING: <reason>` | stderr | One line for each unexpected case. Examples: the Google session is signed out, the base image needs `vm image grant mac`, a render has an input warning, and `vm list` skipped a platform. One line has a different form: `<vm> ready. WARNING: Chrome did not open port <port>, so qa-browser will fail` |
+| `vm record stop` | stdout | The path of the MP4, and nothing else. When the render fails, stdout is empty |
+| `vm push` | stdout | One line: the guest path |
+| `vm pull` | stdout | One line: the host path, as you named the directory (`/tmp/...`, not `/private/tmp/...`) |
+| `vm list --json` | stdout | `{"data": [...]}`. See [vm list](#vm-list) |
+
+Status lines of `vm record start`, `mark`, `pause`, and `resume` go to stdout and are not a contract.
+
+When the guest agent is not ready, `vm exec` prints `vm: guest agent not ready, retrying once` to stderr. On a terminal, the line is dim. When stderr is not a terminal, the line has no escape codes.
 
 ## Exit codes
 
 | Code | Meaning | What to do |
 |---|---|---|
 | 0 | Success | |
-| 64 | Bad arguments, or a host path that `pull` or `push` refuses (see `vm pull` and `vm push` in [Commands](#commands)) | Read the usage line or the reason it prints |
-| 66 | A file to read is missing (`pull`, `push`, `rerender`), the VM does not exist (`restart`), `pr-qa-base-mac` is missing (image steps), only the old base name `pr-qa-base` exists (`up` and every image step except `vm image build`, and the message prints `tart rename pr-qa-base pr-qa-base-mac`), a provision file is missing (`vm image provision`), a required warm lockfile is missing (`vm image warm`), the clone has no BlackHole driver (`vm up --mic loopback`, fix: `vm image audio`), or the stored Google session is missing or invalid (`vm session inject-electron`) | Check the path. For `restart`, run `vm up`. For the image steps, follow [setup/README.md](setup/README.md). For the old base name, run `vm image build mac` or the printed `tart rename` command. For the session, run `vm image signin` |
-| 69 | The VM did not boot, a `tart` command ran longer than its time bound (see [Admission](#admission)), `restart` could not stop it, `up` could not delete the old clone of that PR (it releases the lease), `up`, `restart`, `list`, or `down` could not read the VM list (`tart list` failed, could not start, or printed an unexpected shape), a command that acts on a PR's VM could not read the process table or a lease file (so ownership is unproven and the VM is left alone), Bun is missing or too old, a guest step of `vm image provision` failed, `vm image approve` or `vm image signin` has no terminal, SIP is on in the guest (`vm image grant`), `vm image approve` was not confirmed, or the Keychain read failed (`vm image signin`) | Read the reason it prints, then run `vm doctor`. For a missing terminal, run the command yourself in a terminal |
+| 1 | `vm doctor` found a missing row that carries no code, `tart delete` failed (`vm down`), or the recorder in the guest printed an unexpected result | Read the reason it prints |
+| 64 | Bad arguments, the old call form with no platform, an option that the platform does not take (`--elevated`, `--script`, or `--mic host` with `mac`, `--mic-access` on `restart`), or a host path that `pull` or `push` refuses (see [Host file rules](#host-file-rules)) | Read the usage line or the reason it prints |
+| 65 | The recorder refused (`record start`, `record stop`, and the other `record` commands) | Read the reason it prints |
+| 66 | A file to read is missing (`pull`, `push`, `rerender`), `~/wt` is missing in the guest (`exec`), the VM does not exist (`restart`), `pr-qa-base-mac` is missing (image steps), only the old base name `pr-qa-base` exists (`up` and every image step except `vm image build`, and the message prints `tart rename pr-qa-base pr-qa-base-mac`), a provision file is missing (`vm image provision`), a required warm lockfile is missing (`vm image warm`), the clone has no BlackHole driver (`vm up --mic loopback`, fix: `vm image audio mac`), or the stored Google session is missing or invalid (`vm session inject-electron`) | Check the path. For `restart`, run `vm up`. For the image steps, follow [setup/README.md](setup/README.md). For the old base name, run `vm image build mac` or the printed `tart rename` command. For the session, run `vm image signin mac` |
+| 69 | The VM did not boot, a `tart` command ran longer than its time bound (see [Admission](#admission)), `restart` could not stop it, `up` could not delete the old clone of that PR (it releases the lease), `up`, `restart`, or `down` could not read the VM list (`tart list` failed, could not start, or printed an unexpected shape), `vm list` could not read the list of any enabled platform, a command that acts on a PR's VM could not read the process table or a lease file (so ownership is unproven and the VM is left alone), a command named `win` while the profile enables it (not available in this build), Bun is missing or too old, a guest step of `vm image provision` failed, `vm image approve` or `vm image signin` has no terminal, `--mic host` has no terminal on stdin, SIP is on in the guest (`vm image grant`), `vm image approve` was not confirmed, or the Keychain read failed (`vm image signin`) | Read the reason it prints, then run `vm doctor`. For a missing terminal, run the command yourself in a terminal |
 | 73 | Another live session owns that PR's VM (`up`, `restart`, `exec`, `pull`, `push`, `record`, `browser`, `session inject-electron`, `down`), `up` or `restart` found the VM in any state except stopped (running, suspended, or transitioning) with no lease, a lease has a newer version than this `vm` reads, another `vm` command held the lock of that VM for 30 s, `pr-qa-base-mac` is running (every image step and `vm up`), or the old `pr-qa-base` is running (`vm image build`) | Wait for it, or ask its owner (`vm list`) |
-| 74 | `vm up` (mac and win), or `restart` of a stopped VM, found 10 GB or less of spare disk. Spare disk is free disk minus 5 GB for each running Windows clone. `up` reclaims abandoned VMs first, so their space counts as free. Or `record stop` or `rerender` found a file named like a kept segment (`segment-<n>.mov`) with no segment number, so the render cannot order it | For `up` and `restart`: free disk space, then retry. For `record`: delete or rename that file in the step directory, then run `vm record rerender` |
-| 75 | The host already runs two macOS VMs, the most macOS allows (`up`, or `restart` of a stopped VM), or `up` or `restart` waited 1201 s for the admission lock (see [Admission](#admission)) | Retry later. Never stop another session's VM |
-| 78 | The profile is invalid (`up`, `restart`, every image step), or it has no `warm` section (`vm image warm`) | Read the reason it prints, then fix the profile. `vm doctor` shows the same reason |
-| 141 | `exec`: the host reader of stdout closed (for example `vm exec ... \| head`); the guest command was stopped | Nothing; this is the shell's closed-pipe code |
+| 74 | `vm up`, or `restart` of a stopped VM, found 10 GB or less of spare disk. `up` reclaims abandoned VMs first, so their space counts as free. Or `record stop` or `rerender` found a file named like a kept segment (`segment-<n>.mov`) with no segment number, so the render cannot order it | For `up` and `restart`: free disk space, then retry. For `record`: delete or rename that file in the step directory, then run `vm record rerender` |
+| 75 | The host already runs two macOS VMs, the most macOS allows (`up`, or `restart` of a stopped VM), `up` found a VM of that PR that is not stopped and whose lease owner exited, or `up` or `restart` waited 1201 s for the admission lock (see [Admission](#admission)) | Retry later. Never stop another session's VM. A full host can also follow a spent reclaim credit (see [VM ownership](#vm-ownership)): retry, and the next `up` reclaims the VM that this `up` left |
+| 78 | The profile is invalid (`up`, `restart`, every image step), the profile has no `warm` section (`vm image warm`), or a command names a platform that the profile does not enable | Read the reason it prints, then fix the profile. `vm doctor` shows the same reason |
+| 125 | Reserved for Windows. This build never returns it | |
+| 141 | `exec`: the host reader of stdout closed (for example `vm exec ... \| head`), and `vm` stopped the guest command | Nothing. This is the shell's closed-pipe code |
+
+When `vm up` gets SIGHUP, SIGINT, or SIGTERM, it ends by that signal, so the shell shows exit 129, 130, or 143. See [Interrupting `vm up`](#interrupting-vm-up).
 
 ## VM ownership
 
-macOS runs at most two macOS VMs at a time, so an abandoned VM blocks everyone. `vm up` writes a lease to `~/.cache/pr-review/vm-leases/` that names the owner: the nearest `claude` session above the caller, or the process in `QA_VM_OWNER_PID`. Before it clones, `up` deletes stopped VMs whose owner has exited and stopped VMs with no lease. It also deletes a VM in any state, running included, when its lease is a reservation of a `vm up` process that exited and the lease names no live owner. It deletes no other running VM. One `up` tries at most 2 reclaims. Each candidate that `up` checks again under the lock of that VM counts as one, also when the VM is already gone or the reclaim fails. It leaves the rest for the next `up`. When `up` cannot stop or delete a VM, it prints one line that names the VM and the cause, counts the VM as occupied, and continues. Apart from the reclaims, `up` deletes only VMs of its own PR: the old clone before it clones, and the new clone when a later step of `up` fails or `up` gets SIGINT, SIGTERM, or SIGHUP. Every command that acts on a PR's VM refuses with exit 73 when a different live session holds its lease. A lease whose owner exited blocks nobody, because a resumed session gets a new pid. Leases are schema v2 files named `pr-qa-<pr>-<platform>.json`. `vm` also reads the v1 files (`pr-qa-<pr>.json`) that older installs write, as mac leases, and never deletes them. For one release, `exec`, `pull`, `push`, `record`, `browser`, `restart`, and `down` reach a running mac VM that the older `vm` started as `pr-qa-<pr>`, when `pr-qa-<pr>-mac` does not exist. `up` never creates a bare name. `down` on such a VM deletes the VM and then deletes its v1 lease file when the holder is the caller or has exited, and keeps it while another live process holds it. A stopped bare VM is not reached: `down` and `restart` print `tart delete pr-qa-<pr>` as the way to remove it. `up`, `restart`, and `down` hold a lock directory per VM in `~/.cache/pr-review/vm-leases.locks/` while they check and change a lease. The installed older `vm` takes no lock, so a race between it and this `vm` on one VM cannot be closed.
+macOS runs at most two macOS VMs at a time, so an abandoned VM blocks everyone. `vm up` writes a lease to `~/.cache/pr-review/vm-leases/` that names the owner: the nearest `claude` session above the caller, or the process in `QA_VM_OWNER_PID`. Before it clones, `up` deletes stopped VMs whose owner has exited and stopped VMs with no lease. It also deletes a VM in any state, running included, when its lease is a reservation of a `vm up` process that exited and the lease names no live owner. It deletes no other running VM.
+
+One `up` tries at most 2 reclaims. Each candidate that `up` checks again under the lock of that VM counts as one, also when the VM is already gone or the reclaim fails. It leaves the rest for the next `up`. A spent credit can end in exit 75 on a full host. Suppose both credits go to candidates that are already gone or that fail to delete. A third abandoned VM then stays in place. If the host runs two macOS VMs, `up` refuses with 75, although a reclaimable VM waits. Retry. The next `up` has its own 2 credits and reclaims that VM.
+
+When `up` cannot stop or delete a VM, it prints one line that names the VM and the cause, counts the VM as occupied, and continues. Apart from the reclaims, `up` deletes only VMs of its own PR: the old clone before it clones, and the new clone when a later step of `up` fails or `up` gets SIGINT, SIGTERM, or SIGHUP.
+
+Every command that acts on a PR's VM refuses with exit 73 when a different live session holds its lease. A lease whose owner exited blocks nobody, because a resumed session gets a new pid. The one exception is `vm up`: when the VM of its own PR is not stopped and its owner exited, `up` leaves the VM alone and exits 75. The message names `vm down <pr> <platform>` as the way to remove it.
+
+Leases are schema v2 files named `pr-qa-<pr>-<platform>.json`. `up`, `restart`, and `down` hold a lock directory per VM in `~/.cache/pr-review/vm-leases.locks/` while they check and change a lease. The installed older `vm` takes no lock, so a race between it and this `vm` on one VM cannot be closed. For the older names and files, see [Migration](#migration).
 
 ## Admission
 
@@ -90,7 +171,7 @@ macOS runs at most two macOS VMs at a time, so an abandoned VM blocks everyone. 
 
 `vm up` and `vm restart` wait for the lock. The wait limit is the longest time one `up` can hold the lock under the bounds below, plus 60 s: 1201 s. That worst case counts every `tart list` with both platforms enabled, 2 reclaims, the delete of the old clone, the clone, the launch, the cleanup of a failed launch, and two 30 s waits for the lock of its VM. After that, the waiting command exits 75.
 
-The disk check refuses with 74 when spare disk is 10 GB or less. A lower floor of 3 GB is for `exec`, `push`, and `record`. This build does not check that floor yet.
+The disk check refuses with 74 when spare disk is 10 GB or less. Spare disk is free disk minus 5 GB for each running Windows clone. A lower floor of 3 GB is for `exec`, `push`, and `record`. This build does not check that floor yet.
 
 A hung `tart` command under the lock blocks every other `vm up` and `vm restart`. So `vm` gives each one a time bound:
 
@@ -104,7 +185,87 @@ A hung `tart` command under the lock blocks every other `vm up` and `vm restart`
 
 When a command runs past its bound, `vm` kills it and exits 69. The message names the command, the bound, and the VM. The lease and the slot of a failed `up` name that `up` process. When `up` cannot delete the clone, the next `vm up` sees that process gone and deletes the clone, the lease, and the slot. The same cleanup runs when `vm up` crashes while it holds the lock, from the slot take until the launch reports the VM running, unless the lease names a live owner. A crash after the lock is released (during the guest agent wait or the worktree copy) leaves a normal lease. That VM stays until `vm down`.
 
-`vm down`, a reclaim, and a failed or interrupted `vm up` release a VM with one plan, in this order: the clone (stop, then delete), the inbox, the fonts, the VM directory `/tmp/pr-review-qa/<vm>/` (only when it is empty), the Windows slot, and the lease. `<vm>-image.txt` and `<vm>-video/` are run results, so they stay. When the clone cannot be deleted, the fonts, the VM directory, the slot, and the lease stay, so admission still counts the VM, a recording of it still renders, and `vm down` can still find it. When a signal ends `tart stop` or `tart delete` early, `vm` runs it once more, within what is left of its bound. The other steps run after a failed step, and the command exits with the code of the first failure. After the admission, `vm up` creates the inbox `/tmp/pr-review-qa/<vm>/inbox/` as a real directory with mode 0700. It refuses with 64 when a symlink is at that path, and it deletes the inbox without following a symlink. On SIGINT, SIGTERM, or SIGHUP, `up` releases what it holds and then ends by the same signal, so the exit status shows the signal. When it holds something, it first prints one line to stderr that names what it releases and `vm down`. `vm` ignores a second signal until the release ends. A second terminal Ctrl-C also reaches the running `tart stop` or `tart delete`, and `vm` runs that command once more. A third Ctrl-C during that retry can stop it, and the release then leaves the VM and prints a warning that names `vm down`. `up` acts on a signal while it waits for the admission lock, during the guest agent wait (each probe of the agent has a 10 s bound), and between its other steps: after the admission, after the worktree copy, and after the guest setup. A signal during another step waits until that step ends, and the admission is the longest of them. A terminal Ctrl-C also stops the tart command of the current step. That step then fails, and `up` still ends by SIGINT, not with the exit code of the step. A signal during the release after a failed step also ends `up` by that signal.
+### Teardown
+
+`vm down`, a reclaim, and a failed or interrupted `vm up` release a VM with one plan, in this order: the clone (stop, then delete), the inbox, the fonts, the VM directory `/tmp/pr-review-qa/<vm>/` (only when it is empty), the Windows slot, and the lease. `<vm>-image.txt` and `<vm>-video/` are run results, so they stay. When the clone cannot be deleted, the fonts, the VM directory, the slot, and the lease stay, so admission still counts the VM, a recording of it still renders, and `vm down` can still find it. The other steps run after a failed step, and the command exits with the code of the first failure.
+
+When a signal ends `tart stop` or `tart delete` early, `vm` runs that command once more, in what is left of its bound. A command that ran past its bound is not run again. When the retry also ends by a signal, two cases follow:
+
+- For `tart stop`, the release goes on to `tart delete`.
+- For `tart delete`, the release leaves the VM when it is still listed. `vm down` then exits with the failure. A failed `up` prints a warning that names `vm down <pr> <platform>`. A reclaim prints a note and leaves the VM for the next `up`.
+
+After the admission, `vm up` creates the inbox `/tmp/pr-review-qa/<vm>/inbox/` as a real directory with mode 0700. It refuses with 64 when a symlink is at that path, and it deletes the inbox without following a symlink.
+
+### Interrupting `vm up`
+
+On SIGINT, SIGTERM, or SIGHUP, `up` releases what it holds and then ends by the same signal, so the exit status shows the signal. When it holds something, it first prints one line to stderr that names what it releases and `vm down`. `vm` ignores a second signal until the release ends.
+
+A second terminal Ctrl-C also reaches the running `tart stop` or `tart delete`, because the terminal sends it to the whole process group. `vm` then runs that command once more, as described under [Teardown](#teardown). A third Ctrl-C can end the retry.
+
+`up` acts on a signal while it waits for the admission lock, during the guest agent wait (each probe of the agent has a 10 s bound), and between its other steps: after the admission, after the worktree copy, and after the guest setup. A signal during another step waits until that step ends, and the admission is the longest of them. A terminal Ctrl-C also stops the tart command of the current step. That step then fails, and `up` still ends by SIGINT, not with the exit code of the step. A signal during the release after a failed step also ends `up` by that signal.
+
+## Migration
+
+The platform change renamed the base image, the VM names, and the lease files. `vm` reads the old forms for a transition. Nothing in this section needs a manual step, except the base rename when you do not run `vm image build mac`.
+
+### Base rename
+
+The base `pr-qa-base` is now `pr-qa-base-mac`.
+
+- `vm image build mac` renames `pr-qa-base` to `pr-qa-base-mac` once, when the old name exists and the new name does not. It prints `renamed pr-qa-base to pr-qa-base-mac`. It exits 73 while `pr-qa-base` runs.
+- Every other command that needs the base (`vm up` and each image step) exits 66 when only the old name exists. The message prints `tart rename pr-qa-base pr-qa-base-mac`. Run that command, or run `vm image build mac`.
+- The host image state file, `~/.cache/pr-review/vm-image-state.json`, is now keyed by base name. `vm` reads the old file, which holds one base, as the state of `pr-qa-base-mac`.
+
+### Bare VM names
+
+A VM that an older `vm` started is named `pr-qa-<pr>`, with no platform. For one release, `exec`, `pull`, `push`, `record`, `browser`, `session inject-electron`, `restart`, and `down` reach a running bare VM for `<pr> mac`, when `pr-qa-<pr>-mac` does not exist. `up` never creates a bare name.
+
+- `down` on a bare VM deletes the VM. It then deletes the v1 lease file if the holder is the caller or the holder exited. It keeps the file while another live process holds it.
+- A stopped bare VM is not reached. `down` and `restart` print `tart delete pr-qa-<pr>` as the way to remove it.
+
+### Version 1 leases
+
+An older `vm` writes v1 lease files, named `pr-qa-<pr>.json`. `vm` reads each one as a `mac` lease. It writes only v2 files, and it deletes a v1 file only as `down` does above. A lease with a version that this `vm` cannot read blocks the VM with exit 73, and `vm list` shows `lease` as `unknown`.
+
+### When the compatibility code goes
+
+A later change deletes the bare-name and v1 code. It goes only when `vm doctor` reports no bare VMs and no bare leases. While any remain, `vm doctor` prints a `bare names left` row that names them. When the row is absent, none remain.
+
+## Host file rules
+
+`vm pull` and `vm push` can run outside the agent sandbox, so `vm` enforces these rules itself. Every refusal exits 64, except a missing file, which exits 66.
+
+### vm push
+
+- `vm push` reads only the inbox of the VM, `/tmp/pr-review-qa/<vm>/inbox/<name>`. Fill the inbox with a sandboxed `cp`, so the sandbox's read rules apply.
+- `<name>` has no directory part. It holds no slash, NUL, or line break, and it is not `.git` or `.claude` in any letter case.
+- `/tmp/pr-review-qa`, the VM directory, and the inbox must be real directories that you own. A symlink at any of them is refused.
+- `vm push` refuses a symlink, a hard link (a file made with `cp` has one link), and a non-regular file. It opens the file once, without following a symlink. It copies from that open file, so a swap of the name after the checks changes nothing.
+
+### vm pull
+
+- Without `--to`, the file goes to `/tmp/pr-review-qa/<vm>-<name>`. `<name>` is the last segment of the VM path, and it must be a plain name.
+- With `--to <dir>`, `<dir>` must already exist. Its real path (after `realpath`) must be under `/tmp/pr-review-qa/` or under a root that the profile lists in [`hostRoots`](#project-profile). A root that does not exist is ignored. When the profile is invalid, `vm pull` warns and accepts only `/tmp/pr-review-qa/`.
+- `vm pull` refuses four targets. The first is a directory under any `.git` or `.claude` directory. The second is a file named `.git` or `.claude` (in any letter case). The third is an existing symlink or non-regular file at the target name. The fourth is a `/tmp/pr-review-qa` that is a symlink.
+- `vm pull` changes into the target directory once and checks that directory with `realpath`. It writes the bytes through a temp file that it creates itself in that directory (mode 0600, never through a symlink), and it renames the file into place.
+
+The pull rules have one limit. A process that can write the parent of the target directory can rename that directory during a pull. It can then create a new directory at the old path. `vm` keeps its working directory, so it keeps writing into the moved directory. Before the rename, `vm` compares the real path of its working directory with the expected path. When they differ, it refuses and deletes its temp file. A move after that check is not detected. The bytes land in the moved directory, and the agent moved that directory itself. So the moved directory is still inside the agent-writable area. A later swap of the directory path does not change where `vm` writes, but a rename during the pull does. For that reason, do not list a root in `hostRoots` whose parent an agent can write.
+
+## Audio
+
+The default on every platform is no microphone: no device connected, and the OS microphone and camera permissions at their fresh-user defaults.
+
+| Option | Values | Effect |
+|---|---|---|
+| `--mic` | `none` (default), `loopback`, `host` | The device that the VM connects. `loopback` connects the BlackHole 2ch loopback input that `vm image audio` parks in the base, so capture works with no room audio. `host` connects the real microphone and is for `win` only |
+| `--mic-access` | `prompt` (default), `granted` | The OS microphone permission. `granted` grants the microphone to the guest agent, Chrome, and the desktop app in this clone only |
+
+- `vm up` and `vm restart` take `--mic`. Only `vm up` takes `--mic-access`.
+- A permission-upgrade check uses `--mic loopback --mic-access prompt`: a device is present and the permission is not granted.
+- `--mic host` is for a person who does manual QA. Without a terminal on stdin, `vm up` and `vm restart` exit 69 for `--mic host`. With `mac`, the option exits 64 first.
+- `vm image grant mac` removes the microphone and camera grants from the base, and `vm up` warns about a base that was granted before this change. Nothing grants the camera.
+- `vm image audio <platform>` installs the loopback driver in the base and leaves it disconnected. `vm image build` runs it as a step. `vm up --mic loopback` only connects the driver. When the clone has no driver, the command exits 66.
+- The lease records `mic` and `access`. `vm list` shows them in the `audio` column as `<mic>/<access>`. `vm doctor mac` shows one row, `loopback driver in base`, with the fix `vm image audio mac`.
 
 ## Environment
 
@@ -116,7 +277,7 @@ When a command runs past its bound, `vm` kills it and exits 69. The message name
 
 ## Project profile
 
-`vm up`, `vm restart`, and the image steps read a project profile. `vm pull --to` reads only its `hostRoots`, and when the profile is invalid it warns and accepts only `/tmp/pr-review-qa/`. Other commands never read it, so a bad profile cannot break a running QA session. `vm` reads the file that `VM_PROFILE` names, or `~/.claude/local/vm/profile.json`. Keep the profile outside this repository: it names private paths, hosts, and secret names.
+`vm up`, `vm restart`, and the image steps read a project profile. `vm pull --to` reads only its `hostRoots`. If the profile is invalid, `vm pull --to` warns and accepts only `/tmp/pr-review-qa/`. Other commands never read it, so a bad profile cannot break a running QA session. `vm` reads the file that `VM_PROFILE` names, or `~/.claude/local/vm/profile.json`. Keep the profile outside this repository: it names private paths, hosts, and secret names.
 
 When no profile exists, `vm` copies the whole checkout into `~/wt` and adds no project setup. When the profile is invalid, those commands exit 78 and name the bad field. An unknown key is an error, so a typo cannot fall back to a default without a message.
 
@@ -125,12 +286,13 @@ Every section is optional.
 | Key | Default | What it does |
 |---|---|---|
 | `version` | required, `1` | The profile format |
+| `platforms` | `{"mac": {}}` | The platforms that the project uses, as an object. A key enables its platform, and at least one key must exist. `mac` takes `{}`. `win` takes `{"licenses": <number>}`, a whole number of 0 or more that defaults to 0. A command for a platform that the profile does not enable exits 78. This build does not run `win`, so a command for an enabled `win` exits 69 |
 | `worktree.paths` | `["."]` | Git pathspecs, relative to the checkout. `vm up` copies only the tracked files under them into `~/wt`. `vm image warm` copies the same paths into `~/warm` |
 | `fonts.ui`, `fonts.uiBold`, `fonts.mono` | none | `.woff2` files in the checkout. The video editor draws its captions and chips with them. Without them, it uses the system fonts |
-| `hostRoots` | `[]` | Absolute or `~/` host directories where `vm pull --to` can write, in addition to `/tmp/pr-review-qa/`. A root that does not exist is ignored. `vm` resolves each root with `realpath`, so do not list a root that an agent can replace with a symlink (a root whose parent the agent can write) |
-| `inputShims` | `[]` | CDP driver scripts in the checkout that take the `cdp.mjs` command line (`<port> <command> ...`). `vm up` keeps each driver as `cdp.real.mjs` and puts a shim in its place, so desktop clicks and keys become real macOS input and show in videos |
-| `provision.files` | `[]` | `{host, guest}` pairs. `vm image provision` copies each host file (a leading `~` is your home) to `guest`, relative to the guest home, readable only by its owner |
-| `warm.installs` | none | `{dir, command, lockfile, required}` entries. `vm image warm` runs `command` in `~/warm/<dir>`. The hash of each `lockfile` decides when warm is due again. A missing lockfile stops warm when `required` is `true` (the default) and skips the install when it is `false` |
+| `hostRoots` | `[]` | Absolute or `~/` host directories where `vm pull --to` can write, in addition to `/tmp/pr-review-qa/`. A root that does not exist is ignored. `vm` resolves each root with `realpath`, so do not list a root that an agent can replace with a symlink (a root whose parent the agent can write). See [Host file rules](#host-file-rules) |
+| `inputShims` | `[]` | CDP driver scripts in the checkout that take the `cdp.mjs` command line (`<port> <command> ...`). An entry is a path, or `{"path": <path>, "platforms": [...]}` with a non-empty platform list. A path applies to every enabled platform. `vm up` keeps each driver as `cdp.real.mjs` and puts a shim in its place, so desktop clicks and keys become real macOS input and show in videos |
+| `provision.files` | `[]` | `{host, guest}` pairs, with an optional `platforms` list. `vm image provision` copies each host file (a leading `~` is your home) to `guest`, relative to the guest home, readable only by its owner |
+| `warm.installs` | none | `{dir, command, lockfile, required}` entries, with an optional `platforms` list. An entry with no list applies to `mac` only, because its `command` is zsh text. `vm image warm` runs `command` in `~/warm/<dir>`. The hash of each `lockfile` decides when warm is due again. A missing lockfile stops warm when `required` is `true` (the default) and skips the install when it is `false` |
 | `warm.secretEnv` | `[]` | Environment variable names. `vm image warm` reads each one from an interactive zsh on the host and sends it to the guest on stdin for that one install only |
 | `signin.tabs`, `signin.steps` | `[]` | Extra tabs that `vm image signin` opens after the Google tab, and the extra instructions it prints |
 | `session.keepCookies` | `[]` | `{namePrefix, domain}` rules. The sealed session keeps the Google account cookies plus each cookie whose name starts with `namePrefix` on `domain` or one of its subdomains |
@@ -141,7 +303,9 @@ An example for a project with a web app under `app/`:
 ```json
 {
   "version": 1,
+  "platforms": {"mac": {}},
   "worktree": {"paths": ["app", ".claude"]},
+  "hostRoots": ["~/code/project/qa-units"],
   "inputShims": [".claude/skills/drive-desktop/cdp.mjs"],
   "provision": {"files": [{"host": "~/.config/example/login.json", "guest": ".config/example/login.json"}]},
   "warm": {
@@ -162,6 +326,8 @@ bun test
 bun run check
 ```
 
+`bun run contract` runs the contract suite against a real VM, with the reserved PR number 990001. `bun test` does not run it.
+
 ### How recording works
 
 In the VM, `video/proxy.ts` sits in front of Playwright MCP. It logs each browser input with its screen position, and it sends clicks, typing, and key presses as real macOS input through `cliclick`. `vm up` replaces the VM copy of the desktop driver `cdp.mjs` with `video/cdp-shim.mjs`, which does the same for desktop input. `video/cli.ts` runs `screencapture`. macOS stops a running capture when another app starts a media capture (Chrome joining a Meet call), so `cli.ts` supervises it and starts a new segment each time.
@@ -170,4 +336,4 @@ On the host, `video/render.ts` joins the segments and holds the last frame acros
 
 ### Layout
 
-`src/` is the CLI. `src/args.ts` declares the commands with Commander, and `src/profile.ts` parses the project profile. The pure modules (`args.ts`, `profile.ts`, `lease.ts`, `doctor-core.ts`) have tests beside them. `video/` is the recorder, the input proxy, and the video editor. `vm up` copies the files listed in `src/config.ts` into the VM, where they run on the image's Bun.
+`src/` is the CLI. `src/args.ts` declares the commands with Commander, and `src/profile-core.ts` parses the project profile. The platform contract is `src/platform/types.ts`. `src/platform/mac/` holds the Tart and macOS code, and `src/platform/registry.ts` picks the platform for a command. `src/core-imports.test.ts` lists the pure core files and fails when one of them imports platform code. The pure modules, such as `args.ts`, `lease.ts`, `admission.ts`, `teardown.ts`, and `doctor-core.ts`, have tests beside them. `video/` is the recorder, the input proxy, and the video editor. `vm up` copies the video tools into the VM, where they run on the image's Bun.

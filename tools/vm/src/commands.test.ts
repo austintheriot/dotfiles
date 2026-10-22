@@ -1028,25 +1028,34 @@ describe('execute', () => {
 
 describe('collectVms', () => {
   const failing: IHypervisor = {...fakeHypervisor(new Map()), listVms: () => { throw new VmError('tart list failed: no hypervisor', EXIT.unavailable) }}
+  const collect = (hypervisors: Parameters<typeof collectVms>[0]) => {
+    const warnings: string[] = []
+    return {...collectVms(hypervisors, message => warnings.push(message)), warnings}
+  }
 
   test('joins the VMs of every enabled platform', () => {
-    const warnings: string[] = []
-    const vms = collectVms({mac: fakeHypervisor(new Map([['pr-qa-1-mac', 'running']])), win: fakeHypervisor(new Map([['pr-qa-1-win', 'stopped']]))}, message => warnings.push(message))
-    expect(vms.map(vm => vm.name)).toEqual(['pr-qa-1-mac', 'pr-qa-1-win'])
-    expect(warnings).toEqual([])
+    const result = collect({mac: fakeHypervisor(new Map([['pr-qa-1-mac', 'running']])), win: fakeHypervisor(new Map([['pr-qa-1-win', 'stopped']]))})
+    expect(result.vms.map(vm => vm.name)).toEqual(['pr-qa-1-mac', 'pr-qa-1-win'])
+    expect(result.warnings).toEqual([])
+    expect(result.allFailed).toBe(false)
   })
 
   test('skips a platform whose list fails and warns with its name and the reason', () => {
-    const warnings: string[] = []
-    const vms = collectVms({mac: fakeHypervisor(new Map([['pr-qa-1-mac', 'running']])), win: failing}, message => warnings.push(message))
-    expect(vms.map(vm => vm.name)).toEqual(['pr-qa-1-mac'])
-    expect(warnings).toEqual(['win VMs are not listed: tart list failed: no hypervisor'])
+    const result = collect({mac: fakeHypervisor(new Map([['pr-qa-1-mac', 'running']])), win: failing})
+    expect(result.vms.map(vm => vm.name)).toEqual(['pr-qa-1-mac'])
+    expect(result.warnings).toEqual(['win VMs are not listed: tart list failed: no hypervisor'])
+    expect(result.allFailed).toBe(false)
   })
 
-  test('lists nothing and warns when every platform fails', () => {
-    const warnings: string[] = []
-    expect(collectVms({mac: failing}, message => warnings.push(message))).toEqual([])
-    expect(warnings.length).toBe(1)
+  test('reports that every platform failed, and keeps the warnings', () => {
+    const result = collect({mac: failing, win: failing})
+    expect(result.vms).toEqual([])
+    expect(result.warnings.length).toBe(2)
+    expect(result.allFailed).toBe(true)
+  })
+
+  test('does not call a list with no enabled platform a failure', () => {
+    expect(collect({}).allFailed).toBe(false)
   })
 })
 

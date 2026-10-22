@@ -291,22 +291,31 @@ function renderStep(platform: IPlatform, id: VmId, dir: string, vm: string): num
   return rendered.code
 }
 
+export type CollectedVms = {vms: HypervisorVm[]; allFailed: boolean}
+
 // A platform whose list fails is skipped, so one broken hypervisor does not hide the VMs of the others.
-export function collectVms(hypervisors: Hypervisors, warn: (message: string) => void): HypervisorVm[] {
-  return PLATFORM_NAMES.flatMap(platform => {
+// When every enabled platform fails, the caller reports an error, because an empty list would read as "no VMs".
+export function collectVms(hypervisors: Hypervisors, warn: (message: string) => void): CollectedVms {
+  let enabled = 0
+  let failed = 0
+  const vms = PLATFORM_NAMES.flatMap(platform => {
     const hypervisor = hypervisors[platform]
     if (hypervisor === undefined) return []
+    enabled += 1
     try {
       return hypervisor.listVms()
     } catch (error) {
+      failed += 1
       warn(`${platform} VMs are not listed: ${errorText(error)}`)
       return []
     }
   })
+  return {vms, allFailed: enabled > 0 && failed === enabled}
 }
 
 function list(hypervisors: Hypervisors, json: boolean): void {
-  const vms = collectVms(hypervisors, message => console.error(`WARNING: ${message}`))
+  const {vms, allFailed} = collectVms(hypervisors, message => console.error(`WARNING: ${message}`))
+  if (allFailed) throw new VmError('vm list could not read the VM list of any platform', EXIT.unavailable)
   renderList(vms, FILE_LEASES.read(), FILE_SLOTS.read(), processTable(), json).forEach(line => console.log(line))
 }
 

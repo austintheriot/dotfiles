@@ -157,10 +157,11 @@ export async function withVm<Result>(target: Target, body: () => Promise<Result>
   }
 }
 
-export type InterruptedUp = {cloneSeen: boolean; exitCode: number; stderr: string; vmLeft: boolean; leaseLeft: boolean}
+export type InterruptedUp = {cloneSeen: boolean; exited: boolean; exitCode: number | undefined; stderr: string; vmLeft: boolean; leaseLeft: boolean}
 
 const CLONE_POLLS = 480
 const CLONE_POLL_MS = 250
+const INTERRUPT_BOUND_MS = 60_000
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 // The record of what remains is taken the moment vm up ends, before any cleanup, so the cleanup cannot hide a leak.
@@ -182,15 +183,18 @@ export async function interruptUpAfterClone(target: Target): Promise<Interrupted
     }
     if (cloneSeen && finished === undefined) up.signal('SIGINT')
     else up.signal('SIGKILL')
-    const result = await ended
-    return {cloneSeen, exitCode: result.code, stderr: result.stderr, vmLeft: tartHasVm(RESERVED_VM), leaseLeft: leaseFileExists()}
+    const result = await Promise.race([ended, sleep(INTERRUPT_BOUND_MS).then(() => undefined)])
+    return {cloneSeen, exited: result !== undefined, exitCode: result?.code, stderr: result?.stderr ?? '', vmLeft: tartHasVm(RESERVED_VM), leaseLeft: leaseFileExists()}
   } finally {
-    up.signal('SIGKILL')
-    await ended
-    trackedUp = undefined
-    if (tartHasVm(RESERVED_VM) || leaseFileExists()) await runVm(vmArgs('down', target, []))
-    upCount -= 1
-    rmSync(join(PULL_DIR, `${RESERVED_VM}-image.txt`), {force: true})
-    rmSync(worktree, {recursive: true, force: true})
+    try {
+      up.signal('SIGKILL')
+      await ended
+      trackedUp = undefined
+      if (tartHasVm(RESERVED_VM) || leaseFileExists()) await runVm(vmArgs('down', target, []))
+    } finally {
+      upCount -= 1
+      rmSync(join(PULL_DIR, `${RESERVED_VM}-image.txt`), {force: true})
+      rmSync(worktree, {recursive: true, force: true})
+    }
   }
 }

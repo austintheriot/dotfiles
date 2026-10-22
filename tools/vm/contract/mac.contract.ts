@@ -60,9 +60,11 @@ describe.skipIf(skipReason !== undefined)('mac contract: lifecycle', () => {
 
   test('SIGINT to vm up after the clone exists exits 130 and leaves no VM and no lease', async () => {
     const outcome = await interruptUpAfterClone(target)
-    expect(outcome.cloneSeen).toBe(true)
-    expect(outcome.exitCode).toBe(SIGNAL_EXIT.SIGINT)
-    expect({vmLeft: outcome.vmLeft, leaseLeft: outcome.leaseLeft}).toEqual({vmLeft: false, leaseLeft: false})
+    const detail = `vm up stderr: ${outcome.stderr}`
+    expect([outcome.cloneSeen, detail]).toEqual([true, detail])
+    expect([outcome.exited, detail]).toEqual([true, detail])
+    expect([outcome.exitCode, detail]).toEqual([SIGNAL_EXIT.SIGINT, detail])
+    expect([{vmLeft: outcome.vmLeft, leaseLeft: outcome.leaseLeft}, detail]).toEqual([{vmLeft: false, leaseLeft: false}, detail])
   })
 })
 

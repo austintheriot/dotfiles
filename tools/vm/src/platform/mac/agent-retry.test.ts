@@ -109,12 +109,13 @@ describe('shouldRetryExec', () => {
 })
 
 describe('runExecWithRetry', () => {
-  test('retries once after the transient error and says so on stderr', async () => {
+  test('retries once after the transient error and says so on a terminal stderr', async () => {
     const marker = join(mkdtempSync(join(tmpdir(), 'vm-retry-')), 'seen')
     const script = `if [ -f "${marker}" ]; then echo ok; else touch "${marker}"; echo GRPCConnectionPoolError >&2; exit 1; fi`
     const out = collectingSink()
     const err = collectingSink()
-    const result = await runExecWithRetry(['/bin/sh', '-c', script], false, {stdout: out.sink, stderr: err.sink})
+    const terminal = Object.assign(err.sink, {isTTY: true})
+    const result = await runExecWithRetry(['/bin/sh', '-c', script], false, {stdout: out.sink, stderr: terminal})
     expect(result).toEqual({code: 0, stdoutClosed: false})
     expect(out.text()).toBe('ok\n')
     expect(err.text()).toContain('guest agent not ready, retrying once')
@@ -134,21 +135,21 @@ describe('runExecWithRetry', () => {
 })
 
 describe('retryNote', () => {
-  test('carries no escape sequence when stderr is not a TTY', () => {
-    const note = retryNote(false)
-    expect(note).not.toContain('\x1b')
-    expect(note).toBe('vm: guest agent not ready, retrying once\n')
+  test('is nothing when stderr is not a TTY, because the note is decoration for a person', () => {
+    expect(retryNote(false)).toBeUndefined()
   })
 
   test('dims the note on a TTY', () => {
-    expect(retryNote(true)).toContain('\x1b[2m')
+    expect(retryNote(true)).toBe('\x1b[2mvm: guest agent not ready, retrying once\x1b[0m\n')
   })
 
-  test('writes the plain note to a sink that is not a TTY', async () => {
+  test('writes no note to a sink that is not a TTY, and still retries', async () => {
     const marker = join(mkdtempSync(join(tmpdir(), 'vm-retry-')), 'seen')
     const script = `if [ -f "${marker}" ]; then echo ok; else touch "${marker}"; echo GRPCConnectionPoolError >&2; exit 1; fi`
+    const out = collectingSink()
     const err = collectingSink()
-    await runExecWithRetry(['/bin/sh', '-c', script], false, {stdout: collectingSink().sink, stderr: err.sink})
-    expect(err.text()).not.toContain('\x1b')
+    await runExecWithRetry(['/bin/sh', '-c', script], false, {stdout: out.sink, stderr: err.sink})
+    expect(out.text()).toBe('ok\n')
+    expect(err.text()).toBe('GRPCConnectionPoolError\n')
   })
 })

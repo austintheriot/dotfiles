@@ -135,7 +135,7 @@ These lines are a contract, because scripts parse them.
 
 Status lines of `vm record start`, `mark`, `pause`, and `resume` go to stdout and are not a contract.
 
-When the guest agent is not ready, `vm exec` prints `vm: guest agent not ready, retrying once` to stderr. On a terminal, the line is dim. When stderr is not a terminal, the line has no escape codes.
+When the guest agent is not ready and stderr is a terminal, `vm exec` prints a dim `vm: guest agent not ready, retrying once` line to stderr. When stderr is not a terminal, it prints no note. The retry happens in both cases.
 
 ## Exit codes
 

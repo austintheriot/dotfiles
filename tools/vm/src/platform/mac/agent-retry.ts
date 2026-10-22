@@ -23,13 +23,14 @@ const execResult = (attempt: {code: number; stdoutClosed: boolean}): ExecResult 
 
 const isTty = (sink: Writable) => 'isTTY' in sink && sink.isTTY === true
 
-export const retryNote = (stderrIsTty: boolean): string =>
-  stderrIsTty ? '\x1b[2mvm: guest agent not ready, retrying once\x1b[0m\n' : 'vm: guest agent not ready, retrying once\n'
+// The spec prints person-facing decoration only on a terminal, so logs that scripts capture get no extra line.
+export const retryNote = (stderrIsTty: boolean): string | undefined => (stderrIsTty ? '\x1b[2mvm: guest agent not ready, retrying once\x1b[0m\n' : undefined)
 
 export async function runExecWithRetry(command: string[], stdinPiped: boolean, sinks: Sinks = processSinks()): Promise<ExecResult> {
   const first = await runStreaming(command, stdinPiped, sinks)
   if (first.stdoutClosed || !shouldRetryExec({...first, stdinPiped, attemptNumber: 1})) return execResult(first)
-  sinks.stderr.write(retryNote(isTty(sinks.stderr)))
+  const note = retryNote(isTty(sinks.stderr))
+  if (note !== undefined) sinks.stderr.write(note)
   await Bun.sleep(1000)
   return execResult(await runStreaming(command, stdinPiped, sinks))
 }

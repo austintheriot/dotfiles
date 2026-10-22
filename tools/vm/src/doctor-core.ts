@@ -28,7 +28,7 @@ export type DoctorFacts = {
   requested?: PlatformName
   perPlatform: Partial<Record<PlatformName, PlatformFacts>>
   profile: ProfileStatus
-  disk: {freeBytes: number}
+  disk: {freeBytes: number} | {error: string}
   legacy: {bareVms: readonly string[]; bareLeases: readonly string[]}
 }
 
@@ -59,7 +59,18 @@ function stepCheck(policy: StepPolicy, image: BaseImageState, now: Date, name: s
 const GIGABYTE = 1024 ** 3
 const gigabytes = (bytes: number): string => `${(bytes / GIGABYTE).toFixed(1)} GB`
 
-const AUDIO_POLICY: StepPolicy = MAC_STEPS.find(policy => policy.step === 'audio') ?? {step: 'audio', rerun: 'when-due'}
+function macStepPolicy(step: string): StepPolicy {
+  const policy = MAC_STEPS.find(candidate => candidate.step === step)
+  if (policy === undefined) throw new Error(`MAC_STEPS has no ${step} step, and vm doctor reads its marker`)
+  return policy
+}
+
+const AUDIO_POLICY = macStepPolicy('audio')
+
+function diskCheck(disk: DoctorFacts['disk']): Check {
+  if ('error' in disk) return check('free disk', false, `could not read the free disk space: ${disk.error}`, 'make the home volume readable, then run vm doctor again')
+  return check('free disk', disk.freeBytes > DISK.thresholdBytes, `${gigabytes(disk.freeBytes)} free (vm up needs more than ${gigabytes(DISK.thresholdBytes)})`, 'free disk space')
+}
 
 function macChecks(facts: MacHostFacts, now: Date): Check[] {
   const softnetReady = facts.softnet?.owner === 'root' && facts.softnet.setuid
@@ -105,7 +116,7 @@ export function diagnose(facts: DoctorFacts, now: Date): Check[] {
   return [
     profileCheck(facts.profile),
     ...checked.flatMap(name => platformChecks(name, facts.perPlatform[name], now)),
-    check('free disk', facts.disk.freeBytes > DISK.thresholdBytes, `${gigabytes(facts.disk.freeBytes)} free (vm up needs more than ${gigabytes(DISK.thresholdBytes)})`, 'free disk space'),
+    diskCheck(facts.disk),
     ...legacyChecks(facts.legacy)
   ]
 }

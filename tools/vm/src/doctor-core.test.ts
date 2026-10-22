@@ -8,6 +8,8 @@ const now = new Date('2026-10-14T12:00:00.000Z')
 const marker = (at = '2026-10-10T10:00:00.000Z') => ({at, inputs: {}})
 const GB = 1024 ** 3
 
+const macSteps = {provision: marker(), grant: marker(), audio: marker(), approve: marker(), signin: marker()}
+
 const macHealthy: MacHostFacts = {
   arch: 'arm64',
   bunVersion: '1.3.14',
@@ -18,19 +20,17 @@ const macHealthy: MacHostFacts = {
   chrome: true,
   baseImage: true,
   onPath: true,
-  image: {steps: {provision: marker(), grant: marker(), approve: marker(), signin: marker()}, google: {state: 'signed-in', at: '2026-10-10T10:00:00.000Z'}},
+  image: {steps: macSteps, google: {state: 'signed-in', at: '2026-10-10T10:00:00.000Z'}},
   sessionStored: true
 }
 
-const macSteps = {provision: marker(), grant: marker(), audio: marker(), approve: marker(), signin: marker()}
-macHealthy.image = {...macHealthy.image, steps: macSteps}
 
 const profile: ProfileStatus = {kind: 'file', path: '/home/me/.claude/local/vm/profile.json'}
 
-type HostFacts = MacHostFacts & {profile: ProfileStatus}
-const healthy: HostFacts = {...macHealthy, profile}
+type HostFactsWithProfile = MacHostFacts & {profile: ProfileStatus}
+const healthy: HostFactsWithProfile = {...macHealthy, profile}
 
-const factsFor = (host: HostFacts, extra: Partial<DoctorFacts> = {}): DoctorFacts => {
+const factsFor = (host: HostFactsWithProfile, extra: Partial<DoctorFacts> = {}): DoctorFacts => {
   const {profile: hostProfile, ...mac} = host
   return {
     enabled: ['mac'],
@@ -41,9 +41,9 @@ const factsFor = (host: HostFacts, extra: Partial<DoctorFacts> = {}): DoctorFact
     ...extra
   }
 }
-const diagnose = (host: HostFacts, extra: Partial<DoctorFacts> = {}) => diagnoseAt(factsFor(host, extra), now)
+const diagnose = (host: HostFactsWithProfile, extra: Partial<DoctorFacts> = {}) => diagnoseAt(factsFor(host, extra), now)
 
-const profileCheck = (facts: HostFacts) => diagnose(facts).find(check => check.name === 'profile')
+const profileCheck = (facts: HostFactsWithProfile) => diagnose(facts).find(check => check.name === 'profile')
 
 describe('bunTooOld', () => {
   test('compares versions number by number', () => {
@@ -192,6 +192,12 @@ describe('diagnose per platform', () => {
     expect(low.find(check => check.name === 'free disk')?.ok).toBe(false)
     const roomy = diagnose(healthy, {disk: {freeBytes: DISK.thresholdBytes + 1}})
     expect(roomy.find(check => check.name === 'free disk')?.ok).toBe(true)
+  })
+
+  test('reports an unreadable disk as a failed free disk row, and keeps the other rows', () => {
+    const checks = diagnose(healthy, {disk: {error: 'EACCES'}})
+    expect(checks.find(check => check.name === 'free disk')).toMatchObject({ok: false, detail: expect.stringContaining('EACCES')})
+    expect(names(checks)).toContain('tart')
   })
 
   test('adds no bare names row when there are no bare VMs and no bare leases', () => {

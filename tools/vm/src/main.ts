@@ -1,7 +1,7 @@
 import {hostMicRefusal, parseArgs} from './args'
 import {commandPlatform, execute} from './commands'
 import {EXIT} from './config'
-import {doctor, printChecks} from './doctor'
+import {checkedPlatforms, doctor, printChecks} from './doctor'
 import {bunTooOld, MIN_BUN} from './doctor-core'
 import {createMacPlatform} from './platform/mac'
 import {buildRegistry, enabledHypervisors, platformFor} from './platform/registry'
@@ -26,13 +26,13 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
   }
   const {enabled, invalid} = enabledPlatformsFor(env)
   const registry = buildRegistry(enabled, {mac: createMacPlatform})
-  if (parsed.command.kind === 'doctor') return printChecks(doctor(env, registry, parsed.command.platform))
-  const platform = platformFor(registry, commandPlatform(parsed.command) ?? 'mac')
-  if ('refuse' in platform) {
-    console.error(explainRefusal(platform, invalid))
-    return platform.code
-  }
   try {
+    if (parsed.command.kind === 'doctor') return printChecks(doctor(env, registry, parsed.command.platform), checkedPlatforms(registry, parsed.command.platform))
+    const platform = platformFor(registry, commandPlatform(parsed.command) ?? 'mac')
+    if ('refuse' in platform) {
+      console.error(explainRefusal(platform, invalid))
+      return platform.code
+    }
     return await execute(parsed.command, env, () => loadProfile(env).profile, platform, {hypervisors: enabledHypervisors(registry)})
   } catch (error) {
     if (error instanceof VmError) {

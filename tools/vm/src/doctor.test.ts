@@ -1,0 +1,159 @@
+import {afterEach, beforeEach, describe, expect, spyOn, test} from 'bun:test'
+import {chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import type {Check, MacHostFacts} from './doctor-core'
+import {VmError} from './errors'
+import {checkedPlatforms, exitCodeOf, gatherFacts, type DoctorShell} from './doctor'
+import {buildRegistry} from './platform/registry'
+import type {IPlatform} from './platform/types'
+import type {HypervisorVm} from './vm-types'
+
+const unused = (member: string) => (): never => {
+  throw new Error(`the doctor test does not use ${member}`)
+}
+
+const macFacts: MacHostFacts = {
+  arch: 'arm64',
+  bunVersion: '1.3.14',
+  tartVersion: '2.32.1',
+  softnet: {owner: 'root', setuid: true},
+  ffmpeg: true,
+  ffprobe: true,
+  chrome: true,
+  baseImage: true,
+  onPath: true,
+  image: {steps: {}},
+  sessionStored: true
+}
+
+function fakeMac(listVms: () => HypervisorVm[]): IPlatform {
+  return {
+    name: 'mac',
+    capacity: {kind: 'guests', max: 2},
+    hypervisor: {listVms, clone: unused('clone'), launch: unused('launch'), waitForAgent: unused('waitForAgent'), stop: unused('stop'), destroy: unused('destroy'), rename: unused('rename')},
+    guest: {
+      exec: unused('exec'),
+      push: unused('push'),
+      pull: unused('pull'),
+      copyCheckout: unused('copyCheckout'),
+      prepare: unused('prepare'),
+      sync: unused('sync'),
+      explainExecFailure: unused('explainExecFailure'),
+      injectSession: unused('injectSession'),
+      performOs: unused('performOs'),
+      browser: unused('browser')
+    },
+    recorder: {start: unused('start'), stop: unused('stop'), pause: unused('pause'), resume: unused('resume'), mark: unused('mark'), segmentIndex: unused('segmentIndex')},
+    image: {steps: [], session: unused('session'), runStep: unused('runStep')},
+    doctorFacts: () => ({platform: 'mac', facts: macFacts})
+  }
+}
+
+let leaseDir: string
+let errors: string[]
+
+beforeEach(() => {
+  leaseDir = mkdtempSync(join(tmpdir(), 'vm-doctor-'))
+  errors = []
+  spyOn(console, 'error').mockImplementation((message: string) => {
+    errors.push(message)
+  })
+})
+
+afterEach(() => {
+  chmodSync(leaseDir, 0o700)
+  rmSync(leaseDir, {recursive: true, force: true})
+})
+
+const shell = (overrides: Partial<DoctorShell> = {}): DoctorShell => ({freeBytes: () => 50 * 1024 ** 3, leaseDir, ...overrides})
+const env = {VM_PROFILE: '/nonexistent/profile.json'}
+const macRegistry = (vms: HypervisorVm[] = []) => buildRegistry(['mac'], {mac: () => fakeMac(() => vms)})
+
+describe('gatherFacts', () => {
+  test('lists bare VMs and bare lease files, and ignores current names', () => {
+    for (const file of ['pr-qa-34.json', 'pr-qa-35-mac.json', 'notes.txt']) writeFileSync(join(leaseDir, file), '{}')
+    const vms: HypervisorVm[] = [
+      {name: 'pr-qa-12', state: 'stopped'},
+      {name: 'pr-qa-13-mac', state: 'running'},
+      {name: 'pr-qa-base-mac', state: 'stopped'}
+    ]
+    const facts = gatherFacts(env, macRegistry(vms), undefined, shell())
+    expect(facts.legacy).toEqual({bareVms: ['pr-qa-12'], bareLeases: ['pr-qa-34.json']})
+  })
+
+  test('treats a missing lease directory as empty without a warning', () => {
+    const facts = gatherFacts(env, macRegistry(), undefined, shell({leaseDir: join(leaseDir, 'absent')}))
+    expect(facts.legacy.bareLeases).toEqual([])
+    expect(errors).toEqual([])
+  })
+
+  test('warns on a lease directory error other than ENOENT', () => {
+    const notADirectory = join(leaseDir, 'file')
+    writeFileSync(notADirectory, '')
+    const facts = gatherFacts(env, macRegistry(), undefined, shell({leaseDir: notADirectory}))
+    expect(facts.legacy.bareLeases).toEqual([])
+    expect(errors.some(line => line.startsWith('WARNING: could not read the lease directory'))).toBe(true)
+  })
+
+  test('warns when the hypervisor cannot list VMs', () => {
+    const registry = buildRegistry(['mac'], {
+      mac: () =>
+        fakeMac(() => {
+          throw new Error('tart list failed')
+        })
+    })
+    expect(gatherFacts(env, registry, undefined, shell()).legacy.bareVms).toEqual([])
+    expect(errors.some(line => line.startsWith('WARNING: could not list the mac VMs') && line.includes('tart list failed'))).toBe(true)
+  })
+
+  test('turns a disk read failure into data instead of throwing', () => {
+    const failing = shell({
+      freeBytes: () => {
+        throw new VmError('could not read the free disk space under /home: EACCES', 69)
+      }
+    })
+    expect(gatherFacts(env, macRegistry(), undefined, failing).disk).toEqual({error: 'could not read the free disk space under /home: EACCES'})
+  })
+
+  test('passes the requested platform through and gathers facts for enabled platforms only', () => {
+    mkdirSync(join(leaseDir, 'sub'))
+    const facts = gatherFacts(env, macRegistry(), 'win', shell())
+    expect(facts.requested).toBe('win')
+    expect(facts.enabled).toEqual(['mac'])
+    expect(Object.keys(facts.perPlatform)).toEqual(['mac'])
+  })
+
+  test('reports an enabled win platform as unavailable', () => {
+    const registry = buildRegistry(['mac', 'win'], {mac: () => fakeMac(() => [])})
+    expect(gatherFacts(env, registry, undefined, shell()).perPlatform.win).toEqual({platform: 'win', available: false})
+  })
+})
+
+describe('checkedPlatforms', () => {
+  test('is the enabled platforms without a request, and the request alone with one', () => {
+    const registry = buildRegistry(['mac', 'win'], {mac: () => fakeMac(() => [])})
+    expect(checkedPlatforms(registry, undefined)).toEqual(['mac', 'win'])
+    expect(checkedPlatforms(registry, 'win')).toEqual(['win'])
+  })
+})
+
+describe('exitCodeOf', () => {
+  const row = (ok: boolean, exit?: number): Check => ({name: 'row', ok, detail: '', fix: '', ...(exit === undefined ? {} : {exit})})
+
+  test('is 0 when no row failed, even when a passing row carries an exit', () => {
+    expect(exitCodeOf([row(true), row(true, 69)])).toBe(0)
+  })
+
+  test('is the exit of the one failed row that has one', () => {
+    expect(exitCodeOf([row(true), row(false, 78)])).toBe(78)
+  })
+
+  test('is 1 for a failed row without an exit', () => {
+    expect(exitCodeOf([row(false)])).toBe(1)
+  })
+
+  test('is the first exit among several failed rows, skipping rows without one', () => {
+    expect(exitCodeOf([row(false), row(false, 69), row(false, 78)])).toBe(69)
+  })
+})

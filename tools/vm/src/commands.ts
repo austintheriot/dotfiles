@@ -52,15 +52,14 @@ export type RestartOptions = {window: boolean; mic?: Audio['mic']}
 const guestSetup = (profile: PlatformProfile, freshClone: boolean, audio: Audio): GuestSetup => ({freshClone, mediaOrigins: profile.chrome.mediaOrigins, inputShims: profile.inputShims, audio})
 
 // The editor runs on the host, which has ffmpeg, Chrome, and the fonts the profile names.
-function installFonts(vm: string, worktree: string, fonts: PlatformProfile['fonts'], root: string): string {
+function installFonts(vm: string, worktree: string, fonts: PlatformProfile['fonts'], root: string): void {
   const dir = createFontsDir(vm, root)
-  if (fonts === undefined) return dir
+  if (fonts === undefined) return
   try {
     fontCopies(worktree, dir, fonts).forEach(copy => copyFileSync(copy.from, copy.to, constants.COPYFILE_EXCL))
   } catch {
     console.error(`the fonts the vm profile names are not in ${worktree}; QA videos fall back to system fonts`)
   }
-  return dir
 }
 
 // A VM with no lease left behind no record of its audio, so restart gives it the vm up default.
@@ -118,8 +117,9 @@ export async function up(
     await hypervisor.waitForAgent(vm)
     await checkpoint()
     platform.guest.copyCheckout(vm, worktree, profile.worktree.paths)
-    const fonts = installFonts(vm, worktree, profile.fonts, shell.pullDir)
+    const fonts = fontsDir(vm, shell.pullDir)
     ledger.record(held => holdingFonts(held, fonts))
+    installFonts(vm, worktree, profile.fonts, shell.pullDir)
     await checkpoint()
     console.log(`${vm} up, worktree copied to ~/wt`)
     platform.guest.prepare(vm, guestSetup(profile, true, options.audio))

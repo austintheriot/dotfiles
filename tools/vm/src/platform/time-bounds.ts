@@ -14,6 +14,8 @@ export const LAUNCH_POLL_MS = 500
 // A guest agent that takes the connection and never finishes the exec would hold the agent wait without a limit,
 // and a signal to the vm pid waits for the probe to end.
 export const AGENT_PROBE_TIMEOUT_MS = 10_000
+// The wait starts no new probe after this bound, so a guest whose probes all hang still ends within it plus one probe.
+export const AGENT_WAIT_MS = 180_000
 
 // Not measured: moving one plug-in directory and restarting coreaudiod.
 export const MIC_DEVICE_TIMEOUT_MS = 30_000

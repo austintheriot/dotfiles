@@ -3,10 +3,9 @@ import {existsSync, openSync, readFileSync} from 'node:fs'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
 import {run, sleep, succeeds} from '../../proc'
-import {AGENT_PROBE_TIMEOUT_MS, LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS} from '../time-bounds'
+import {AGENT_PROBE_TIMEOUT_MS, AGENT_WAIT_MS, LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS} from '../time-bounds'
 import {readTartList} from './tart'
 
-export const AGENT_ATTEMPTS = 90
 export const AGENT_POLL_MS = 2000
 
 export type TartRun = {isAlive(): boolean; kill(): void; logText(): string}
@@ -44,12 +43,13 @@ export function watchLaunch(vm: string, run: TartRun, isRunning: () => boolean, 
 }
 
 export async function watchAgent(vm: string, answers: () => boolean, run: TartRun | undefined, clock: Clock): Promise<void> {
-  for (let attempt = 0; attempt < AGENT_ATTEMPTS; attempt++) {
+  const started = clock.now()
+  while (clock.now() - started < AGENT_WAIT_MS) {
     if (answers()) return
     if (run !== undefined && !run.isAlive()) throw runnerExitError(vm, run.logText())
     await clock.wait(AGENT_POLL_MS)
   }
-  throw new VmError(`guest agent in ${vm} never answered`, EXIT.unavailable)
+  throw new VmError(`guest agent in ${vm} never answered within ${AGENT_WAIT_MS / 1000} s`, EXIT.unavailable)
 }
 
 function isAlive(pid: number): boolean {

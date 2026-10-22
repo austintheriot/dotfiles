@@ -142,8 +142,17 @@ describe('waitForAgent', () => {
     const error = await agentWaitError(hypervisor.waitForAgent('pr-qa-1-mac'))
     expect(error.message).toContain('never answered')
     const probes = tart.bounds.filter(call => call.verb === 'exec')
-    expect(probes.length).toBe(90)
+    expect(probes.length).toBeGreaterThan(1)
     expect(new Set(probes.map(call => call.timeoutMs))).toEqual(new Set([AGENT_PROBE_TIMEOUT_MS]))
+  })
+
+  test('ends the wait within 180 s plus one probe, even when every probe hangs to its bound', async () => {
+    const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {agent: 'hangs'})
+    const hypervisor = createMacHypervisor(tart.runner, tart)
+    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated'})
+    const error = await agentWaitError(hypervisor.waitForAgent('pr-qa-1-mac'))
+    expect(error.message).toBe('guest agent in pr-qa-1-mac never answered within 180 s')
+    expect(tart.clock.now()).toBeLessThanOrEqual(180_000 + AGENT_PROBE_TIMEOUT_MS)
   })
 
   test('exits 69 when the agent never answers', async () => {

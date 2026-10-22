@@ -1,5 +1,5 @@
 import {describe, expect, spyOn, test} from 'bun:test'
-import {existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync} from 'node:fs'
+import {chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync} from 'node:fs'
 import {spawn} from 'node:child_process'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -377,6 +377,29 @@ describe('up', () => {
         expect([...vms.keys()]).toEqual([])
         expect([...world.files.keys()]).toEqual([])
         expect(existsSync(inboxDir('pr-qa-12-mac', pullDir))).toBe(false)
+      })
+    )
+  })
+
+  test('names the fonts in the release when the fonts directory cannot be replaced', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        const vms: FakeVms = new Map()
+        const world = upShell([], pullDir)
+        const locked = join(fontsDir('pr-qa-12-mac', pullDir), 'locked')
+        mkdirSync(locked, {recursive: true})
+        writeFileSync(join(locked, 'old.ttf'), '')
+        chmodSync(locked, 0o555)
+        try {
+          let failure: unknown
+          const warnings = await captured('error', () => up(quietPlatform(fakeHypervisor(vms)), MAC_12, worktree, HEADLESS, AS_SELF, MAC_DEFAULT, world.shell).catch(error => (failure = error)))
+          expect(failure).toBeInstanceOf(Error)
+          expect(warnings.some(line => line.startsWith('WARNING:') && line.includes(fontsDir('pr-qa-12-mac', pullDir)))).toBe(true)
+          expect([...vms.keys()]).toEqual([])
+          expect([...world.files.keys()]).toEqual([])
+        } finally {
+          chmodSync(locked, 0o755)
+        }
       })
     )
   })

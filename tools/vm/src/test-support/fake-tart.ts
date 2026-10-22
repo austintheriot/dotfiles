@@ -37,8 +37,9 @@ const LOGS: Record<TartFailures['launch'], string> = {
 const exited = (code: number, stdout = '', stderr = ''): RunResult => ({code, stdout, stderr})
 
 // A hung command ends only through the bound the caller gives, the way Bun.spawnSync kills it at its timeout.
-function hangUntilBound(command: string[], options: RunOptions | undefined): RunResult {
+function hangUntilBound(command: string[], options: RunOptions | undefined, time: {elapsedMs: number}): RunResult {
   if (options?.timeoutMs === undefined) throw new Error(`the fake tart hangs forever on ${command.join(' ')}: the caller gave no time bound`)
+  time.elapsedMs += options.timeoutMs
   return {code: 1, stdout: '', stderr: '', timedOut: true}
 }
 
@@ -127,7 +128,7 @@ export function createFakeTart(vms: Record<string, string>, failures: Partial<Ta
     if (program === 'tart' && (verb === 'list' || verb === 'clone' || verb === 'stop' || verb === 'delete' || verb === 'exec' || verb === 'rename')) {
       bounds.push({verb, timeoutMs: options?.timeoutMs})
       if (killedOnce(verb)) return {code: 1, stdout: '', stderr: '', signal: 'SIGINT'}
-      if (hangs(verb)) return hangUntilBound(command, options)
+      if (hangs(verb)) return hangUntilBound(command, options, time)
     }
     if (program === 'tart' && verb === 'list' && rest.join(' ') === '--format json') return list()
     if (program === 'tart' && verb === 'stop' && rest.length === 1 && rest[0] !== undefined) return stop(rest[0])

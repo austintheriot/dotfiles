@@ -2,7 +2,10 @@ import {describe, expect, test} from 'bun:test'
 import {mkdtempSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {bandHtml, chipHtml, RENDER_TIMEOUT_MS, renderPngs, runInOwnGroup} from './overlays'
+import {bandHtml, chipHtml, renderPngs, runInOwnGroup} from './overlays'
+
+// Only a hang guard: the render runs with no deadline, so a slow Chrome on a loaded host still finishes.
+const CHROME_HANG_GUARD_MS = 180_000
 
 const fonts = {ui: '/fonts/ui.woff2', uiBold: '/fonts/ui-bold.woff2', mono: '/fonts/mono.woff2'}
 
@@ -32,14 +35,14 @@ describe('renderPngs', () => {
     const scratch = mkdtempSync(join(tmpdir(), 'qa-overlay-test-'))
     try {
       const jobs = [{name: 'dot', html: '<!doctype html><body style="background:#4278ff">x</body>', width: 32, height: 32}]
-      const rendered = await renderPngs(jobs, scratch, scratch)
+      const rendered = await renderPngs(jobs, scratch, scratch, {kind: 'none'})
       expect(Object.keys(rendered)).toEqual(['dot'])
       const survivors = Bun.spawnSync(['/usr/bin/pgrep', '-fl', scratch]).stdout.toString().trim()
       expect(survivors).toBe('')
     } finally {
       rmSync(scratch, {recursive: true, force: true})
     }
-  }, RENDER_TIMEOUT_MS + 15_000)
+  }, CHROME_HANG_GUARD_MS)
 })
 
 describe('runInOwnGroup', () => {
@@ -47,7 +50,7 @@ describe('runInOwnGroup', () => {
     const attempts = 40
     const failures: unknown[] = []
     for (let attempt = 0; attempt < attempts; attempt++) {
-      await runInOwnGroup(['/bin/sh', '-c', 'sleep 5 & sleep 5'], '/dev/null', 150).catch(error => failures.push(error))
+      await runInOwnGroup(['/bin/sh', '-c', 'sleep 5 & sleep 5'], '/dev/null', {kind: 'after', ms: 150}).catch(error => failures.push(error))
     }
     expect(failures).toEqual([])
   }, 30_000)

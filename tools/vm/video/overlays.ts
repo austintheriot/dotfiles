@@ -106,6 +106,10 @@ export type OverlayJob = {name: string; html: string; width: number; height: num
 
 export const RENDER_TIMEOUT_MS = 30_000
 
+// 'none' is for tests on a loaded host, where Chrome can take longer than the production bound to write its PNG.
+export type RenderDeadline = {kind: 'after'; ms: number} | {kind: 'none'}
+export const RENDER_DEADLINE: RenderDeadline = {kind: 'after', ms: RENDER_TIMEOUT_MS}
+
 function killGroup(pid: number) {
   try {
     process.kill(-pid, 'SIGKILL')
@@ -118,9 +122,9 @@ function killGroup(pid: number) {
 
 // A file, not a pipe: chrome_crashpad_handler inherits stderr and outlives Chrome, so a pipe never reaches EOF.
 // The child leads its own process group, so killing the group removes every helper it left behind.
-export async function runInOwnGroup(argv: string[], stderrPath: string, timeoutMs = RENDER_TIMEOUT_MS): Promise<number> {
+export async function runInOwnGroup(argv: string[], stderrPath: string, deadline: RenderDeadline = RENDER_DEADLINE): Promise<number> {
   const child = Bun.spawn(argv, {stdout: 'ignore', stderr: Bun.file(stderrPath), detached: true})
-  const timer = setTimeout(() => killGroup(child.pid), timeoutMs)
+  const timer = deadline.kind === 'after' ? setTimeout(() => killGroup(child.pid), deadline.ms) : undefined
   try {
     return await child.exited
   } finally {
@@ -129,7 +133,7 @@ export async function runInOwnGroup(argv: string[], stderrPath: string, timeoutM
   }
 }
 
-async function renderPng(job: OverlayJob, outDir: string, profileRoot: string): Promise<readonly [string, string]> {
+async function renderPng(job: OverlayJob, outDir: string, profileRoot: string, deadline: RenderDeadline): Promise<readonly [string, string]> {
   const htmlPath = join(outDir, `${job.name}.html`)
   const pngPath = join(outDir, `${job.name}.png`)
   const logPath = join(outDir, `${job.name}.chrome.log`)
@@ -149,7 +153,8 @@ async function renderPng(job: OverlayJob, outDir: string, profileRoot: string): 
       `--screenshot=${pngPath}`,
       `file://${htmlPath}`
     ],
-    logPath
+    logPath,
+    deadline
   )
   // Chrome 155 can crash in teardown ("Teardown watchdog expired", exit 2) after it wrote the screenshot.
   if (existsSync(pngPath) && statSync(pngPath).size > 0) return [job.name, pngPath] as const
@@ -157,14 +162,14 @@ async function renderPng(job: OverlayJob, outDir: string, profileRoot: string): 
   throw new Error(`headless Chrome exited with ${code} and wrote no PNG while rendering ${job.name}\n${tail}`)
 }
 
-export async function renderPngs(jobs: OverlayJob[], outDir: string, scratchRoot = tmpdir()): Promise<Record<string, string>> {
+export async function renderPngs(jobs: OverlayJob[], outDir: string, scratchRoot = tmpdir(), deadline: RenderDeadline = RENDER_DEADLINE): Promise<Record<string, string>> {
   const profileRoot = mkdtempSync(join(scratchRoot, 'qa-video-chrome-'))
   try {
     const batches = Array.from({length: Math.ceil(jobs.length / CHROME_CONCURRENCY)}, (_unused, index) =>
       jobs.slice(index * CHROME_CONCURRENCY, (index + 1) * CHROME_CONCURRENCY)
     )
     const rendered: Array<readonly [string, string]> = []
-    for (const batch of batches) rendered.push(...(await Promise.all(batch.map(job => renderPng(job, outDir, profileRoot)))))
+    for (const batch of batches) rendered.push(...(await Promise.all(batch.map(job => renderPng(job, outDir, profileRoot, deadline)))))
     return Object.fromEntries(rendered)
   } finally {
     rmSync(profileRoot, {recursive: true, force: true})

@@ -6,7 +6,7 @@ import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {buildSegments, filterGraph, holdPad, holdsBetween, inputWarnings, mapTime, outputCanvas, overlayPlan, screenOf, type Layout, type Size, type TimelineEvent} from './core'
-import {bandHtml, chipHtml, FONT_FILES, OVERLAY_SIZES, renderPngs, ringHtml, speedHtml, type Fonts, type OverlayJob} from './overlays'
+import {bandHtml, chipHtml, FONT_FILES, OVERLAY_SIZES, RENDER_DEADLINE, renderPngs, ringHtml, speedHtml, type Fonts, type OverlayJob, type RenderDeadline} from './overlays'
 
 export type Recording = {step: number | string; caption: string; startedAt: number; captureLag?: number; segments?: {startedAt: number; resumed?: boolean}[]; screen?: Size}
 
@@ -72,6 +72,7 @@ export async function renderVideo(options: {
   events: TimelineEvent[]
   fonts: Fonts
   out: string
+  renderDeadline?: RenderDeadline
 }): Promise<{duration: number}> {
   const sourceDuration = await durationOf(options.movie)
   const events = relativeEvents(options.events, options.recording, sourceDuration)
@@ -90,7 +91,7 @@ export async function renderVideo(options: {
       ...plan.chips.map(chip => ({name: `chip-${chip.id}`, html: chipHtml(chip, options.fonts), ...OVERLAY_SIZES.chip})),
       ...speeds.map(speed => ({name: `speed-${speed}`, html: speedHtml(speed, options.fonts), ...OVERLAY_SIZES.speed}))
     ]
-    const pngs = await renderPngs(jobs, workDir)
+    const pngs = await renderPngs(jobs, workDir, tmpdir(), options.renderDeadline ?? RENDER_DEADLINE)
     const order = jobs.map(job => job.name)
     const inputIndex = (name: string) => order.indexOf(name) + 1
     const graph = filterGraph({

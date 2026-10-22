@@ -15,8 +15,11 @@ export const LAUNCH_POLL_MS = 500
 // and a signal to the vm pid waits for the probe to end.
 export const AGENT_PROBE_TIMEOUT_MS = 10_000
 
-// Not measured: moving one plug-in directory and restarting coreaudiod. The device check polls for up to 10 s itself.
+// Not measured: moving one plug-in directory and restarting coreaudiod.
 export const MIC_DEVICE_TIMEOUT_MS = 30_000
+// The device check starts no new system_profiler call after MIC_POLL_SECONDS. One call can take a few seconds
+// (not measured), so the bound leaves 15 s for the last call and the tart exec around it.
+export const MIC_POLL_SECONDS = 15
 export const MIC_CHECK_TIMEOUT_MS = 30_000
 // Not measured: one sqlite3 write to a TCC database, or one lookup of the guest agent path.
 export const MIC_GRANT_TIMEOUT_MS = 30_000

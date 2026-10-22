@@ -3,6 +3,7 @@ import {homedir, tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {z} from 'zod'
 import {LEASE_DIR, PULL_DIR} from '../src/config'
+import {grantsMicPerClone} from '../src/image/grants'
 import {readBaseImageState} from '../src/image/host-state'
 import {MAC_BASE, vmName} from '../src/naming'
 
@@ -86,12 +87,14 @@ export function skipUnless(target: Target): string | undefined {
   return reportSkip(target, 'contract suite', skipReason(target))
 }
 
-// The audio cases need BlackHole parked in the base, which only vm image audio puts there. suiteReason is what
+// The audio cases need BlackHole parked in the base (vm image audio) and no microphone rows in it (vm image grant
+// after microphone access moved to the clone). suiteReason is what
 // skipUnless returned, so a skipped suite skips these cases without a second report.
 export function skipUnlessAudio(target: Target, suiteReason: string | undefined): string | undefined {
   if (suiteReason !== undefined) return suiteReason
-  const audioStep = readBaseImageState(BASE_VM).steps['audio']
-  return reportSkip(target, 'contract audio cases', audioStep === undefined ? 'base missing audio step' : undefined)
+  const {steps} = readBaseImageState(BASE_VM)
+  if (steps['audio'] === undefined) return reportSkip(target, 'contract audio cases', 'base missing audio step')
+  return reportSkip(target, 'contract audio cases', grantsMicPerClone(steps) ? undefined : 'base missing per-clone microphone grant')
 }
 
 export function makeWorktree(): string {

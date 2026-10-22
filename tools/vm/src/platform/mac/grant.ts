@@ -8,7 +8,8 @@ import {
   chromePolicy,
   chromePolicyDigest,
   grantTable,
-  MIC_REVOKE_SQL,
+  GRANT_MIC_INPUT,
+  REVOKE_MIC_AND_CAMERA_SQL,
   micGrantTable,
   plistXml,
   PROMPTS_OFF_SCRIPT,
@@ -24,8 +25,6 @@ import {
 export const REPLAYD_SCRIPTED = false
 export const LOCAL_NETWORK_SCRIPTED = false
 export const LOCAL_NETWORK_CIDRS: readonly string[] = []
-// A marker without this input comes from a base that still granted the microphone, so grant is due there.
-const MICROPHONE_ACCESS = 'per-clone'
 
 const sqliteCommand = (db: TccDb) => `sudo sqlite3 "${TCC_DB_PATHS[db]}"`
 
@@ -65,7 +64,7 @@ export const grantInputs = (agent: string, mediaOrigins: readonly string[]): Rec
   agent,
   localNetwork: String(LOCAL_NETWORK_SCRIPTED),
   policy: chromePolicyDigest(mediaOrigins),
-  microphone: MICROPHONE_ACCESS
+  [GRANT_MIC_INPUT.key]: GRANT_MIC_INPUT.value
 })
 
 export function grantMicAccess(vm: string): void {
@@ -83,7 +82,7 @@ export function rewriteReplaydApproval(vm: string): void {
 export function grantStep(vm: string, mediaOrigins: readonly string[]): void {
   if (!tartExec(vm, 'csrutil status').stdout.includes('disabled')) throw new VmError(`SIP is on in ${vm}; the TCC grants need it off`, EXIT.unavailable)
   const agent = agentPath(vm)
-  for (const db of ['system', 'user'] as const) must(vm, `removing microphone grants from the ${db} TCC database`, tartExec(vm, sqliteCommand(db), {stdin: MIC_REVOKE_SQL}))
+  for (const db of ['system', 'user'] as const) must(vm, `removing microphone and camera grants from the ${db} TCC database`, tartExec(vm, sqliteCommand(db), {stdin: REVOKE_MIC_AND_CAMERA_SQL}))
   const counts = writeTccGrants(vm, grantTable(agent))
   if (REPLAYD_SCRIPTED) must(vm, 'writing the screen-capture approval', tartExec(vm, replaydScript(agent)))
   must(
@@ -98,6 +97,6 @@ export function grantStep(vm: string, mediaOrigins: readonly string[]): void {
       'allowing local network addresses',
       tartExec(vm, `sudo defaults write /Library/Preferences/com.apple.network.local-network AllowedEthernetLocalNetworkAddresses -array ${LOCAL_NETWORK_CIDRS.join(' ')}`)
     )
-  console.log(`granted to ${agent}, Chrome, the desktop app, and Terminal, with no microphone access (checked grants, system ${counts.system}, user ${counts.user})`)
+  console.log(`granted to ${agent}, Chrome, the desktop app, and Terminal, with no microphone or camera access (checked grants, system ${counts.system}, user ${counts.user})`)
   writeMarker(vm, 'grant', grantInputs(agent, mediaOrigins))
 }

@@ -737,6 +737,14 @@ describe('the microphone options', () => {
     expect(prepared.setups.map(setup => setup.audio)).toEqual([{mic: 'none', access: 'granted'}])
   })
 
+  test('vm restart of a VM with no lease records and prepares no microphone, because only a v1 lease means loopback', async () => {
+    const world = upShell([])
+    const prepared = preparingPlatform(fakeHypervisor(new Map([['pr-qa-12-mac', 'stopped']])))
+    await restart(prepared.platform, MAC_12, {window: false}, AS_SELF, MAC_DEFAULT, world.shell)
+    expect(world.files.get('pr-qa-12-mac.json')).toEqual(stored(macLease(12, SELF, NO_MIC)))
+    expect(prepared.setups.map(setup => setup.audio)).toEqual([NO_MIC])
+  })
+
   test('execute passes the microphone options of vm up and vm restart through', async () => {
     await withWorktree(async worktree => {
       const vms: FakeVms = new Map()

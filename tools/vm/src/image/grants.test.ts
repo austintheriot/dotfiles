@@ -1,6 +1,6 @@
 import {describe, expect, test} from 'bun:test'
 import {Database} from 'bun:sqlite'
-import {chromePolicy, chromePolicyDigest, grantTable, micGrantTable, MIC_REVOKE_SQL, lastAlertedScript, policyDigest, PROMPTS_OFF_SCRIPT, plistXml, plutilKeyPath, REPLAYD_FIELDS, replaydScript, shellQuote, sqlString, tccCheckSql, tccSql, WRITE_CHROME_POLICY_COMMAND, CHROME_POLICY_PATH} from './grants'
+import {chromePolicy, chromePolicyDigest, grantsMicPerClone, grantTable, micGrantWarning, micGrantTable, REVOKE_MIC_AND_CAMERA_SQL, lastAlertedScript, policyDigest, PROMPTS_OFF_SCRIPT, plistXml, plutilKeyPath, REPLAYD_FIELDS, replaydScript, shellQuote, sqlString, tccCheckSql, tccSql, WRITE_CHROME_POLICY_COMMAND, CHROME_POLICY_PATH} from './grants'
 import type {TccGrant} from './grants'
 
 const AGENT = '/opt/homebrew/Cellar/tart-guest-agent/0.15.0/bin/tart-guest-agent'
@@ -20,15 +20,17 @@ describe('grantTable', () => {
       expect(has('kTCCServiceAppleEvents', AGENT, target)).toBe(true)
   })
 
-  test('gives Chrome and the desktop app camera and screen capture as bundle clients', () => {
-    for (const id of ['com.google.Chrome', 'com.github.Electron']) {
-      for (const service of ['kTCCServiceCamera', 'kTCCServiceScreenCapture']) expect(has(service, id)).toBe(true)
-    }
+  test('gives Chrome and the desktop app screen capture as bundle clients', () => {
+    for (const id of ['com.google.Chrome', 'com.github.Electron']) expect(has('kTCCServiceScreenCapture', id)).toBe(true)
     expect(grants.filter(grant => grant.client.kind === 'bundle').every(grant => grant.client.kind === 'bundle' && grant.client.id.includes('.'))).toBe(true)
   })
 
   test('grants the microphone to nobody, because microphone access is per clone', () => {
     expect(grants.filter(grant => grant.service === 'kTCCServiceMicrophone')).toEqual([])
+  })
+
+  test('grants the camera to nobody, so a clone starts at the fresh-user camera default', () => {
+    expect(grants.filter(grant => grant.service === 'kTCCServiceCamera')).toEqual([])
   })
 
   test('has no duplicate rows', () => {
@@ -76,13 +78,32 @@ describe('the microphone SQL against a TCC access table', () => {
     expect(grantedCount(database, tccCheckSql(micGrantTable(AGENT)).user)).toBe(rows.length)
   })
 
-  test('the revoke removes the microphone rows an older base granted and keeps the others', () => {
+  test('the revoke removes the microphone and camera rows an older base granted and keeps the others', () => {
     const database = new Database(':memory:')
     database.exec(ACCESS_TABLE)
-    runSession(database, tccSql([...grantTable(AGENT), ...micGrantTable(AGENT)]).user)
-    runSession(database, MIC_REVOKE_SQL)
+    const camera = ['com.google.Chrome', 'com.github.Electron'].map((id): TccGrant => ({db: 'user', service: 'kTCCServiceCamera', client: {kind: 'bundle', id}}))
+    runSession(database, tccSql([...grantTable(AGENT), ...micGrantTable(AGENT), ...camera]).user)
+    runSession(database, REVOKE_MIC_AND_CAMERA_SQL)
     expect(grantedCount(database, tccCheckSql(micGrantTable(AGENT)).user)).toBe(0)
+    expect(grantedCount(database, tccCheckSql(camera).user)).toBe(0)
     expect(grantedCount(database, tccCheckSql(grantTable(AGENT)).user)).toBe(grantTable(AGENT).filter(grant => grant.db === 'user').length)
+  })
+})
+
+describe('grantsMicPerClone', () => {
+  const marker = (inputs: Record<string, string>) => ({at: '2026-10-22T10:00:00.000Z', inputs})
+
+  test('is true only for a grant marker that records per-clone microphone access', () => {
+    expect(grantsMicPerClone({grant: marker({agent: '/a', microphone: 'per-clone'})})).toBe(true)
+    expect(grantsMicPerClone({grant: marker({agent: '/a'})})).toBe(false)
+    expect(grantsMicPerClone({})).toBe(false)
+  })
+
+  test('the warning for a base that still grants the microphone names the step that fixes it', () => {
+    expect(micGrantWarning({grant: marker({agent: '/a'})}, 'pr-qa-base-mac')).toBe(
+      'pr-qa-base-mac was granted before microphone and camera access moved to the clone, so this VM can have both. Run vm image grant mac'
+    )
+    expect(micGrantWarning({grant: marker({microphone: 'per-clone'})}, 'pr-qa-base-mac')).toBeUndefined()
   })
 })
 

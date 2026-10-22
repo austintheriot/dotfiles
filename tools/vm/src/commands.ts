@@ -8,7 +8,7 @@ import {baseMigration} from './base-migration'
 import {planImageBuild} from './image/plan'
 import type {StepPolicy} from './image/steps'
 import {loadSession} from './image/session-store'
-import {BOOTED_MAC_AUDIO, bareVmHint, bareVmLeftBehind, baseState, confirmStopped, describeVms, formatVmList, legacyLeasesToRelease, planRestart, resolveVm, restartLease, withMic, type Audio, type LeaseRequest, type Owner, type StoredLease} from './lease'
+import {DEFAULT_AUDIO, bareVmHint, bareVmLeftBehind, baseState, confirmStopped, describeVms, formatVmList, legacyLeasesToRelease, planRestart, resolveVm, restartLease, withMic, type Audio, type LeaseRequest, type Owner, type StoredLease} from './lease'
 import {
   admitRelaunch,
   createLedger,
@@ -64,7 +64,8 @@ function installFonts(vm: string, worktree: string, fonts: PlatformProfile['font
   return dir
 }
 
-const macRequest = (pr: number): LeaseRequest => ({platform: 'mac', pr, audio: BOOTED_MAC_AUDIO})
+// A VM with no lease left behind no record of its audio, so restart gives it the vm up default.
+const macRequest = (pr: number): LeaseRequest => ({platform: 'mac', pr, audio: DEFAULT_AUDIO})
 
 const placementFor = (platform: IPlatform, winCapacity: WinCapacity): Placement => ({
   capacity: platform.capacity,

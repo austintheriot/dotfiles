@@ -19,6 +19,8 @@ export type Claim = {ok: true} | {ok: false; reason: string}
 
 // A VM booted by the code before lease v2 has the loopback mic and a granted microphone permission.
 export const BOOTED_MAC_AUDIO: Audio = {mic: 'loopback', access: 'granted'}
+// vm up boots a clone with this audio unless --mic or --mic-access says otherwise.
+export const DEFAULT_AUDIO: Audio = {mic: 'none', access: 'prompt'}
 
 const PS_LINE = /^\s*(\d+)\s+(\d+)\s+(\w{3} \w{3}\s+\d+ \d\d:\d\d:\d\d \d{4})\s+(.+)$/
 

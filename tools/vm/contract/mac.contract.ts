@@ -183,7 +183,7 @@ const grantedMicRows = async (agent: string, db: TccDb): Promise<string> => {
 const listsBlackHole = async (): Promise<boolean> => {
   const listed = await exec('system_profiler SPAudioDataType')
   expect(listed.code).toBe(0)
-  return decode(listed.stdout).includes('BlackHole')
+  return decode(listed.stdout).includes('BlackHole 2ch')
 }
 
 describe.skipIf(audioSkipReason !== undefined)('mac contract: audio', () => {

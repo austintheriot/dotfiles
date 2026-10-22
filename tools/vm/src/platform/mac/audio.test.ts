@@ -1,10 +1,11 @@
 import {describe, expect, test} from 'bun:test'
-import {existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs'
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT} from '../../config'
 import {vmErrorFrom} from '../../test-support/vm-error'
-import {audioSetup, BLACKHOLE_DRIVER, MISSING_DRIVER_EXIT, MOVE_DRIVER_SCRIPT, type DriverDir} from './audio'
+import {MIC_CHECK_TIMEOUT_MS, MIC_POLL_SECONDS} from '../time-bounds'
+import {audioSetup, BLACKHOLE_DRIVER, driverOutcome, MISSING_DRIVER_EXIT, MOVE_DRIVER_SCRIPT, moveDriverCommand, type DriverDir} from './audio'
 
 describe('audioSetup', () => {
   test('parks the loopback driver and grants nothing by default', () => {
@@ -45,9 +46,13 @@ function withPluginRoot(body: (root: string, move: (to: DriverDir) => Run) => vo
   }
 }
 
-const plantDriver = (root: string, dir: DriverDir): void => {
+const AGES = {old: new Date('2026-01-01T00:00:00Z'), new: new Date('2026-06-01T00:00:00Z')}
+
+const plantDriver = (root: string, dir: DriverDir, content = 'plist'): void => {
+  const plist = join(root, dir, BLACKHOLE_DRIVER, 'Contents', 'Info.plist')
   mkdirSync(join(root, dir, BLACKHOLE_DRIVER, 'Contents'), {recursive: true})
-  writeFileSync(join(root, dir, BLACKHOLE_DRIVER, 'Contents', 'Info.plist'), 'plist')
+  writeFileSync(plist, content)
+  if (content === 'old' || content === 'new') utimesSync(plist, AGES[content], AGES[content])
 }
 
 const driverIn = (root: string, dir: DriverDir): boolean => existsSync(join(root, dir, BLACKHOLE_DRIVER, 'Contents', 'Info.plist'))
@@ -74,14 +79,31 @@ describe('MOVE_DRIVER_SCRIPT', () => {
       expect(driverIn(root, 'HAL.disabled')).toBe(true)
     }))
 
-  test('replaces a stale parked copy when an upgrade put a new driver in HAL', () =>
+  for (const [to, newer, kept] of [
+    ['HAL', 'HAL', 'new'],
+    ['HAL', 'HAL.disabled', 'new'],
+    ['HAL.disabled', 'HAL', 'new'],
+    ['HAL.disabled', 'HAL.disabled', 'new']
+  ] as const) {
+    test(`with a copy in both directories, moving to ${to} keeps the newer copy, here the one in ${newer}`, () =>
+      withPluginRoot((root, move) => {
+        plantDriver(root, 'HAL', newer === 'HAL' ? 'new' : 'old')
+        plantDriver(root, 'HAL.disabled', newer === 'HAL.disabled' ? 'new' : 'old')
+        expect(move(to)).toEqual({code: 0, stdout: 'moved'})
+        const other: DriverDir = to === 'HAL' ? 'HAL.disabled' : 'HAL'
+        expect([driverIn(root, to), driverIn(root, other)]).toEqual([true, false])
+        expect(readFileSync(join(root, to, BLACKHOLE_DRIVER, 'Contents', 'Info.plist'), 'utf8')).toBe(kept)
+      }))
+  }
+
+  test('with two copies of the same age, keeps the copy in HAL, which brew wrote', () =>
     withPluginRoot((root, move) => {
-      plantDriver(root, 'HAL.disabled')
-      plantDriver(root, 'HAL')
-      writeFileSync(join(root, 'HAL', BLACKHOLE_DRIVER, 'Contents', 'Info.plist'), 'new')
-      expect(move('HAL.disabled')).toEqual({code: 0, stdout: 'moved'})
-      expect(driverIn(root, 'HAL')).toBe(false)
-      expect(Bun.file(join(root, 'HAL.disabled', BLACKHOLE_DRIVER, 'Contents', 'Info.plist')).size).toBe(3)
+      plantDriver(root, 'HAL', 'brew')
+      plantDriver(root, 'HAL.disabled', 'parked')
+      const sameTime = new Date('2026-10-01T00:00:00Z')
+      for (const dir of ['HAL', 'HAL.disabled'] as const) utimesSync(join(root, dir, BLACKHOLE_DRIVER, 'Contents', 'Info.plist'), sameTime, sameTime)
+      expect(move('HAL.disabled').code).toBe(0)
+      expect(readFileSync(join(root, 'HAL.disabled', BLACKHOLE_DRIVER, 'Contents', 'Info.plist'), 'utf8')).toBe('brew')
     }))
 
   test('exits with the missing-driver code when neither directory holds the driver', () =>
@@ -89,4 +111,47 @@ describe('MOVE_DRIVER_SCRIPT', () => {
       expect(move('HAL').code).toBe(MISSING_DRIVER_EXIT)
       expect(move('HAL.disabled').code).toBe(MISSING_DRIVER_EXIT)
     }))
+})
+
+describe('moveDriverCommand', () => {
+  test('passes the script and a hostile plug-in root through sudo zsh -c as single arguments', () =>
+    withPluginRoot(root => {
+      const bin = mkdtempSync(join(tmpdir(), 'vm-audio-bin-'))
+      try {
+        writeFileSync(join(bin, 'sudo'), '#!/bin/sh\nexec "$@"\n')
+        chmodSync(join(bin, 'sudo'), 0o755)
+        plantDriver(root, 'HAL.disabled')
+        const result = Bun.spawnSync(['zsh', '-c', moveDriverCommand('HAL', root)], {env: {...process.env, PATH: `${bin}:${process.env['PATH'] ?? ''}`}})
+        expect([result.exitCode, result.stdout.toString().trim()]).toEqual([0, 'moved'])
+        expect(driverIn(root, 'HAL')).toBe(true)
+      } finally {
+        rmSync(bin, {recursive: true, force: true})
+      }
+    }))
+})
+
+describe('driverOutcome', () => {
+  const ran = (code: number, stdout = '', timedOut = false) => ({code, stdout, stderr: '', timedOut})
+
+  for (const [to, result, expected] of [
+    ['HAL', ran(0, 'moved\n'), {kind: 'check', restartCoreAudio: true}],
+    ['HAL', ran(0, 'kept\n'), {kind: 'check', restartCoreAudio: false}],
+    ['HAL.disabled', ran(0, 'moved\n'), {kind: 'check', restartCoreAudio: true}],
+    ['HAL.disabled', ran(0, 'kept\n'), {kind: 'check', restartCoreAudio: false}],
+    ['HAL.disabled', ran(MISSING_DRIVER_EXIT), {kind: 'absent'}],
+    ['HAL', ran(MISSING_DRIVER_EXIT), {kind: 'fail', exitCode: EXIT.noInput, reason: 'missing-driver'}],
+    ['HAL', ran(1), {kind: 'fail', exitCode: EXIT.unavailable, reason: 'move-failed'}],
+    ['HAL.disabled', ran(1), {kind: 'fail', exitCode: EXIT.unavailable, reason: 'move-failed'}],
+    ['HAL', ran(MISSING_DRIVER_EXIT, '', true), {kind: 'fail', exitCode: EXIT.unavailable, reason: 'move-failed'}]
+  ] as const) {
+    test(`moving to ${to} with exit ${result.code}${result.timedOut ? ' after the time bound' : ''} and output ${JSON.stringify(result.stdout.trim())} gives ${expected.kind}`, () => {
+      expect(driverOutcome(to, result)).toEqual(expected)
+    })
+  }
+})
+
+describe('the device poll', () => {
+  test('ends at least 10 s before its time bound, so a slow last system_profiler call still reports the device state', () => {
+    expect(MIC_POLL_SECONDS * 1000 + 10_000).toBeLessThanOrEqual(MIC_CHECK_TIMEOUT_MS)
+  })
 })

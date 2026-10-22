@@ -1,3 +1,4 @@
+import type {Markers} from './steps'
 export type TccDb = 'system' | 'user'
 export type TccClient = {kind: 'path'; path: string} | {kind: 'bundle'; id: string}
 export type TccGrant = {db: TccDb; service: string; client: TccClient; target?: string}
@@ -14,10 +15,7 @@ export function grantTable(agentPath: string): TccGrant[] {
     ...AGENT_SYSTEM_SERVICES.map((service): TccGrant => ({db: 'system', service, client: agent})),
     ...(['system', 'user'] as const).map((db): TccGrant => ({db, service: 'kTCCServiceAudioCapture', client: agent})),
     ...APPLE_EVENT_TARGETS.map((target): TccGrant => ({db: 'user', service: 'kTCCServiceAppleEvents', client: agent, target})),
-    ...CAPTURE_APPS.flatMap((id): TccGrant[] => [
-      {db: 'user', service: 'kTCCServiceCamera', client: {kind: 'bundle', id}},
-      {db: 'system', service: 'kTCCServiceScreenCapture', client: {kind: 'bundle', id}}
-    ]),
+    ...CAPTURE_APPS.map((id): TccGrant => ({db: 'system', service: 'kTCCServiceScreenCapture', client: {kind: 'bundle', id}})),
     {db: 'system', service: 'kTCCServiceAccessibility', client: terminal},
     {db: 'system', service: 'kTCCServiceSystemPolicyAllFiles', client: terminal},
     {db: 'user', service: 'kTCCServiceAppleEvents', client: terminal, target: 'com.apple.systemevents'}
@@ -65,8 +63,18 @@ const grantMatch = (grant: TccGrant) => {
   return `(service = ${sqlString(grant.service)} AND client = ${sqlString(client)} AND indirect_object_identifier = ${sqlString(grant.target ?? 'UNUSED')})`
 }
 
-// A base granted before microphone access moved to the clone still holds these rows, so the grant step removes them.
-export const MIC_REVOKE_SQL = `DELETE FROM access WHERE service = ${sqlString(MICROPHONE)};`
+// A clone starts at the fresh-user microphone and camera defaults. A base granted before that still holds these rows,
+// so the grant step removes them.
+export const REVOKE_MIC_AND_CAMERA_SQL = `DELETE FROM access WHERE service IN (${sqlString(MICROPHONE)}, ${sqlString('kTCCServiceCamera')});`
+
+// The grant marker records this input once the grant step revokes the microphone and camera rows, so a marker
+// without it comes from a base that still grants both to every clone.
+export const GRANT_MIC_INPUT = {key: 'microphone', value: 'per-clone'} as const
+
+export const grantsMicPerClone = (markers: Markers): boolean => markers['grant']?.inputs[GRANT_MIC_INPUT.key] === GRANT_MIC_INPUT.value
+
+export const micGrantWarning = (markers: Markers, base: string): string | undefined =>
+  grantsMicPerClone(markers) ? undefined : `${base} was granted before microphone and camera access moved to the clone, so this VM can have both. Run vm image grant mac`
 
 export function tccCheckSql(grants: readonly TccGrant[]): Record<TccDb, string> {
   const forDb = (db: TccDb) => {

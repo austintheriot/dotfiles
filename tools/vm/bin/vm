@@ -1,19 +1,24 @@
-#!/bin/sh
+#!/bin/sh -p
 # Starts the vm CLI with Bun. install.sh links ~/.local/bin/vm here.
+# Some vm commands run outside the agent sandbox, and the caller sets the environment. -p stops bash from importing
+# SHELLOPTS, BASH_ENV, and exported functions, and the fixed PATH plus absolute paths keep caller commands out. A caller
+# CDPATH would move the cd that finds the vm root.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+unset CDPATH
 set -eu
 
 self=$0
 while [ -L "$self" ]; do
-  link=$(readlink "$self")
+  link=$(/usr/bin/readlink "$self")
   case $link in
     /*) self=$link ;;
-    *) self=$(dirname "$self")/$link ;;
+    *) self=$(/usr/bin/dirname "$self")/$link ;;
   esac
 done
-root=$(cd "$(dirname "$self")/.." && pwd -P)
+root=$(cd "$(/usr/bin/dirname "$self")/.." && pwd -P)
 
-# Some vm commands run outside the agent sandbox, and the sandbox can write ~/.bun and directories that PATH can name,
-# so vm uses Bun only from a fixed install path.
+# The sandbox can write ~/.bun and directories that a caller PATH can name, so vm uses Bun only from a fixed install path.
 bun=
 for candidate in /opt/homebrew/bin/bun /usr/local/bin/bun; do
   if [ -x "$candidate" ]; then
@@ -40,10 +45,12 @@ esac
 
 # tart is installed in ~/.local/bin on some hosts. No sandbox allowWrite entry covers that directory, and it comes last.
 path=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$home/.local/bin
+# The default Bun package cache is ~/.bun/install/cache, which the sandbox can write.
+cache=$home/Library/Caches/vm/bun-install
 
 if [ ! -d "$root/node_modules/commander" ] || [ ! -d "$root/node_modules/zod" ]; then
   echo "vm: installing its dependencies (first run only)..." >&2
-  (cd "$root" && /usr/bin/env -i "HOME=$home" "PATH=$path" "$bun" install --frozen-lockfile >/dev/null 2>&1) || {
+  (cd "$root" && /usr/bin/env -i "HOME=$home" "PATH=$path" "BUN_INSTALL_CACHE_DIR=$cache" "$bun" install --frozen-lockfile >/dev/null 2>&1) || {
     echo "vm: 'bun install' failed in $root. Run it there to see why." >&2
     exit 69
   }
@@ -63,4 +70,4 @@ for name in VM_PROFILE TERM NO_COLOR LANG LC_ALL VM_CONTRACT_REQUIRED QA_VM_OWNE
   fi
 done
 
-exec /usr/bin/env -i "HOME=$home" "PATH=$path" "$@"
+exec /usr/bin/env -i "HOME=$home" "PATH=$path" "BUN_INSTALL_CACHE_DIR=$cache" "$@"

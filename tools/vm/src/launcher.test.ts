@@ -1,5 +1,5 @@
 import {afterEach, expect, test} from 'bun:test'
-import {chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs'
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 
@@ -42,7 +42,7 @@ function plantedCaller() {
   return {caller, fakeHome, markers, env}
 }
 
-test('the launcher passes no caller variable outside its allowlist, so BUN_OPTIONS, PATH, and HOME from the caller do nothing', () => {
+test('Bun gets no caller variable outside the allowlist, so BUN_OPTIONS, DYLD_INSERT_LIBRARIES, HOME, and a bun or tart on the caller PATH do nothing', () => {
   const planted = plantedCaller()
 
   const help = Bun.spawnSync([launcher, '--help'], {cwd: planted.caller, env: planted.env, stdout: 'pipe', stderr: 'pipe'})
@@ -72,4 +72,62 @@ test('an allowlisted variable reaches vm unchanged, quotes and spaces included',
   expect(result.exitCode).toBe(78)
   expect(result.stderr.toString()).toContain(`refuses VM_PROFILE (set to ${value})`)
   expect(existsSync(planted.markers.preload)).toBe(false)
+})
+
+const LAUNCHER_COMMANDS = ['readlink', 'dirname', 'id', 'awk', 'env', 'bun', 'tart', 'cat', 'sed', 'pwd', 'cd', 'test', '[', 'echo', 'printf', 'sh', 'bash']
+
+function shellProbe() {
+  const caller = mkdtempSync(join(tmpdir(), 'vm-launcher-shell-'))
+  dirs.push(caller)
+  const bin = join(caller, 'bin')
+  const markers = join(caller, 'markers')
+  mkdirSync(bin)
+  mkdirSync(markers)
+  for (const name of LAUNCHER_COMMANDS) {
+    writeFileSync(join(bin, name), `#!/bin/sh\n: > ${JSON.stringify(join(markers, `path-${name.replace('[', 'bracket')}`))}\nexit 1\n`)
+    chmodSync(join(bin, name), 0o755)
+  }
+  const linked = join(caller, 'vm')
+  symlinkSync(launcher, linked)
+  return {caller, bin, markers, linked, ran: () => readdirSync(markers)}
+}
+
+test('the launcher shell runs no command from the caller PATH, also when it starts through a symlink', () => {
+  const probe = shellProbe()
+
+  const help = Bun.spawnSync([probe.linked, '--help'], {cwd: probe.caller, env: {PATH: `${probe.bin}:/usr/bin:/bin`, HOME: probe.caller}, stdout: 'pipe', stderr: 'pipe'})
+
+  expect({code: help.exitCode, stderr: help.stderr.toString(), ran: probe.ran()}).toEqual({code: 0, stderr: '', ran: []})
+})
+
+test('the launcher shell imports no SHELLOPTS with a PS4 command and no exported shell function', () => {
+  const probe = shellProbe()
+  const marker = (name: string) => join(probe.markers, name)
+  const env = {
+    PATH: '/usr/bin:/bin',
+    HOME: probe.caller,
+    SHELLOPTS: 'xtrace',
+    PS4: `$(: > ${marker('ps4')})+ `,
+    BASH_ENV: join(probe.caller, 'bash-env'),
+    ENV: join(probe.caller, 'bash-env'),
+    'BASH_FUNC_dirname%%': `() { : > ${marker('function-dirname')}; echo /; }`,
+    'BASH_FUNC_readlink%%': `() { : > ${marker('function-readlink')}; echo /; }`
+  }
+  writeFileSync(join(probe.caller, 'bash-env'), `: > ${JSON.stringify(marker('bash-env'))}\n`)
+
+  const help = Bun.spawnSync([probe.linked, '--help'], {cwd: probe.caller, env, stdout: 'pipe', stderr: 'pipe'})
+
+  expect({code: help.exitCode, ran: probe.ran()}).toEqual({code: 0, ran: []})
+})
+
+test('a caller CDPATH does not move the vm root when the launcher starts by a relative path', () => {
+  const probe = shellProbe()
+  const decoy = join(probe.caller, 'decoy')
+  for (const dir of ['bin', 'src', 'node_modules/commander', 'node_modules/zod']) mkdirSync(join(decoy, dir), {recursive: true})
+  writeFileSync(join(decoy, 'src', 'main.ts'), `require('node:fs').writeFileSync(${JSON.stringify(join(probe.markers, 'decoy-main'))}, 'x')\n`)
+  writeFileSync(join(decoy, 'bunfig.toml'), '')
+
+  const help = Bun.spawnSync(['bin/vm', '--help'], {cwd: join(import.meta.dir, '..'), env: {PATH: '/usr/bin:/bin', HOME: probe.caller, CDPATH: decoy}, stdout: 'pipe', stderr: 'pipe'})
+
+  expect({code: help.exitCode, ran: probe.ran()}).toEqual({code: 0, ran: []})
 })

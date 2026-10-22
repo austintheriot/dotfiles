@@ -1,7 +1,7 @@
 import {existsSync, readdirSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import type {Command} from './args'
-import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
+import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR} from './config'
 import {hardFloorDecision, parseCapacity, type WinCapacity} from './admission'
 import {baseName, LEGACY_BASE, legacyVmName, PLATFORM_NAMES, recordOutput, unavailableReason, vmName, type PlatformName, type StepName, type VmId} from './naming'
 import {baseMigration} from './base-migration'
@@ -40,7 +40,7 @@ import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn, type Runner} fro
 import {keptStepDecision} from './recording-core'
 import type {GuestSetup, HypervisorVm} from './vm-types'
 import {fontCopies} from './fonts'
-import {confinedPullDir, createFontsDir, createInbox, installFontFiles, freshSourcesDir, keepSources, pinnedVideoDir, readSource, readStartedStep, requireFileName, withInboxFile, writeNoFollow, writeStartedStep} from './host-files'
+import {confinedPullDir, createFontsDir, createInbox, createRenderDir, existingVideoDir, installFontFiles, keptStepDir, placeRenderedOutput, removeRenderDir, freshSourcesDir, keepSources, pinnedVideoDir, readSource, readStartedStep, requireFileName, withInboxFile, writeNoFollow, writeStartedStep} from './host-files'
 
 type Env = Record<string, string | undefined>
 
@@ -298,21 +298,31 @@ export function orderedSegments(files: readonly string[], segmentIndex: IPlatfor
     .map(segment => segment.file)
 }
 
-type RenderTarget = {id: VmId; dir: string; step: StepName; vm: string; pullDir: string}
+type RenderTarget = {id: VmId; dir: string; step: StepName; vm: string; pullDir: string; stateDir: string}
 
 // vm down deletes the fonts and keeps the video directory, so a rerender after it would change the look without a word.
 function renderStep(platform: IPlatform, target: RenderTarget, runner: Runner): number {
-  const {id, dir, step, vm, pullDir} = target
+  const {id, dir, step, vm, pullDir, stateDir} = target
   const recording = join(dir, 'recording.json')
   if (!existsSync(recording)) throw new VmError(`no kept sources in ${dir}`, EXIT.noInput)
   const movies = orderedSegments(readdirSync(dir), platform.recorder.segmentIndex).map(file => join(dir, file))
   const output = recordOutput(id, step, pullDir)
   const fonts = fontsDir(vm, pullDir)
   if (!existsSync(fonts)) warn(`the fonts of ${vm} are gone (${fonts}), so the render uses system fonts`)
-  const rendered = runner([process.execPath, join(VIDEO_DIR, 'render.ts'), recording, join(dir, 'timeline.jsonl'), fonts, output, ...movies], {stdout: 'pipe', stderr: 'inherit'})
-  process.stderr.write(rendered.stdout)
-  if (rendered.code === 0) console.log(output)
-  return rendered.code
+  const work = createRenderDir(stateDir)
+  try {
+    const rendered = join(work, basename(output))
+    const result = runner([process.execPath, join(VIDEO_DIR, 'render.ts'), recording, join(dir, 'timeline.jsonl'), fonts, rendered, ...movies], {stdout: 'pipe', stderr: 'inherit'})
+    process.stderr.write(result.stdout)
+    if (result.code !== 0) {
+      throw new VmError(`the render of step ${step} failed (exit ${result.code}). The sources stay in ${dir}. Run vm record rerender ${id.pr} ${id.platform} ${step} to try again`, EXIT.software)
+    }
+    placeRenderedOutput(rendered, output, pullDir)
+  } finally {
+    removeRenderDir(work)
+  }
+  console.log(output)
+  return 0
 }
 
 // The host records the step it started, so the guest-written recording.json never picks a host path.
@@ -323,7 +333,7 @@ function recordStart(platform: IPlatform, vm: string, step: StepName, caption: s
   return code
 }
 
-function recordStop(platform: IPlatform, id: VmId, vm: string, pullDir: string, runner: Runner): number {
+function recordStop(platform: IPlatform, id: VmId, vm: string, pullDir: string, stateDir: string, runner: Runner): number {
   const video = pinnedVideoDir(vm, pullDir)
   const started = readStartedStep(video)
   const sources = freshSourcesDir(video)
@@ -333,7 +343,7 @@ function recordStop(platform: IPlatform, id: VmId, vm: string, pullDir: string, 
   const kept = keepSources(video, decision.step)
   if (stopped.logCount > 0) console.error(`capture stop logs (cause still unknown): ${kept}/stop-*.log`)
   platform.recorder.discard(vm, stopped.guestFiles)
-  return renderStep(platform, {id, dir: kept, step: decision.step, vm, pullDir}, runner)
+  return renderStep(platform, {id, dir: kept, step: decision.step, vm, pullDir, stateDir}, runner)
 }
 
 export type CollectedVms = {vms: HypervisorVm[]; allFailed: boolean}
@@ -506,12 +516,13 @@ function requireHardFloor(freeBytes: () => number, command: string): void {
   if (!decision.ok) throw new VmError(decision.reason, decision.code)
 }
 
-// Test seams. freeBytes has no default, so a test cannot reach the real statfs and fail on a nearly full host.
-export type ExecuteOptions = {freeBytes: () => number; guard?: (id: VmId) => void; hypervisors?: Hypervisors; pullDir?: string; upShell?: UpShell; runner?: Runner}
+// Test seams. freeBytes and stateDir have no default, so a test cannot reach the real statfs and fail on a nearly full host,
+// and cannot write the host state of the person who runs the tests.
+export type ExecuteOptions = {freeBytes: () => number; stateDir: string; guard?: (id: VmId) => void; hypervisors?: Hypervisors; pullDir?: string; upShell?: UpShell; runner?: Runner}
 
 // Only the commands that set up a VM or the image read the profile, so a bad profile never breaks exec or record.
 export async function execute(command: VmCommand, env: Env, loadProfile: () => Profile, platform: IPlatform, options: ExecuteOptions): Promise<number> {
-  const {guard = (id: VmId) => guardOwner(id, env), hypervisors = hypervisorOf(platform), pullDir = PULL_DIR, freeBytes, runner = run} = options
+  const {guard = (id: VmId) => guardOwner(id, env), hypervisors = hypervisorOf(platform), pullDir = PULL_DIR, freeBytes, stateDir, runner = run} = options
   const upShell = options.upShell ?? {...FILE_UP_SHELL, pullDir, freeBytes}
   const readProfile = () => profileFor(loadProfile(), platform.name)
   const owned = ownedVm(command)
@@ -543,10 +554,10 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       requireHardFloor(freeBytes, 'vm record start')
       return recordStart(platform, vmOf(platform, command.id), command.step, command.caption, pullDir)
     case 'record-stop':
-      return recordStop(platform, command.id, vmOf(platform, command.id), pullDir, runner)
+      return recordStop(platform, command.id, vmOf(platform, command.id), pullDir, stateDir, runner)
     case 'record-rerender': {
       const vm = vmOf(platform, command.id)
-      return renderStep(platform, {id: command.id, dir: join(videoDir(vm, pullDir), `step-${command.step}`), step: command.step, vm, pullDir}, runner)
+      return renderStep(platform, {id: command.id, dir: keptStepDir(existingVideoDir(vm, pullDir), command.step), step: command.step, vm, pullDir, stateDir}, runner)
     }
     case 'record-mark':
       return platform.recorder.mark(vmOf(platform, command.id), command.mark, command.text)

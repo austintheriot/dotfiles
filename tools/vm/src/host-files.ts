@@ -1,4 +1,4 @@
-import {closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeSync, type Stats} from 'node:fs'
+import {closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeSync, type Stats} from 'node:fs'
 import {randomBytes} from 'node:crypto'
 import {homedir} from 'node:os'
 import {basename, dirname, join} from 'node:path'
@@ -317,11 +317,19 @@ export const videoDirName = (vm: string): string => `${vm}-video`
 
 // The agent can write under the pull directory, so the video directory is pinned like a pull target: a real directory, never a symlink.
 export function pinnedVideoDir(vm: string, root: string = PULL_DIR): CanonicalDir {
-  const name = requireFileName(videoDirName(vm))
   mkdirSync(root, {recursive: true})
   requireRealDirectory(root)
-  makeDirectory(join(root, name), 0o755)
-  requireRealDirectory(join(root, name))
+  makeDirectory(join(root, videoDirName(vm)), 0o755)
+  return pinVideoDir(vm, root, EXIT.usage)
+}
+
+// rerender only reads, so a missing video directory is missing input, and vm creates nothing.
+export const existingVideoDir = (vm: string, root: string = PULL_DIR): CanonicalDir => pinVideoDir(vm, root, EXIT.noInput)
+
+function pinVideoDir(vm: string, root: string, missingCode: number): CanonicalDir {
+  const name = requireFileName(videoDirName(vm))
+  requireRealDirectory(root, missingCode)
+  requireRealDirectory(join(root, name), missingCode)
   const canonicalRoot = realpathSync(root)
   const decision = pullTargetDecision({canonicalDir: join(canonicalRoot, name), isDirectory: true, allowedRoots: [canonicalRoot]})
   if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
@@ -447,3 +455,22 @@ export function installFontFiles(vm: string, root: string, files: readonly {from
   const fonts = pinnedFontsDir(vm, root)
   files.forEach(file => writeNoFollow(fonts, requireFileName(file.name), copyFrom(file.from)))
 }
+
+export function keptStepDir(video: CanonicalDir, step: StepName): CanonicalDir {
+  const path = join(video, `step-${step}`)
+  requireRealDirectory(path, EXIT.noInput)
+  const decision = pullTargetDecision({canonicalDir: path, isDirectory: true, allowedRoots: [video]})
+  if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
+  return decision.dir
+}
+
+// The renderer opens its output by path and follows a symlink there, so it writes only under the host-only state directory.
+export function createRenderDir(stateDir: string): string {
+  mkdirSync(stateDir, {recursive: true, mode: 0o700})
+  return mkdtempSync(join(stateDir, 'render-'))
+}
+
+export const removeRenderDir = (dir: string): void => rmSync(dir, {recursive: true, force: true})
+
+export const placeRenderedOutput = (rendered: string, output: string, root: string = PULL_DIR): string =>
+  replaceNoFollow(pinnedPullRoot(root), requireFileName(basename(output)), copyFrom(rendered))

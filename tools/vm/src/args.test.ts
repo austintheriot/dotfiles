@@ -35,8 +35,8 @@ describe('hostMicRefusal', () => {
 })
 
 const shellWords = (text: string): string[] => {
-  const parsed = Bun.spawnSync(['/bin/sh', '-c', `set -- ${text}; for word in "$@"; do printf '%s\\n' "$word"; done`])
-  return parsed.stdout.toString().split('\n').slice(0, -1)
+  const parsed = Bun.spawnSync(['/bin/sh', '-c', `set -- ${text}; for word in "$@"; do printf '%s\\0' "$word"; done`])
+  return parsed.stdout.toString().split('\0').slice(0, -1)
 }
 
 describe('parseArgs', () => {
@@ -154,6 +154,10 @@ describe('parseArgs', () => {
     expect(shellWords(hint)).toEqual(['vm', 'exec', '1234', 'mac', 'cd app && echo done'])
     const quoted = await exit(['record', 'start', '1234', '2a', "it's open"])
     expect(shellWords(/Run: (.*)\n/.exec(quoted.stderr)?.[1] ?? '')).toEqual(['vm', 'record', 'start', '1234', 'mac', '2a', "it's open"])
+    const hostile = ['', '$(id)', '`id`', 'two\nlines', '$HOME "x" \\']
+    const refusedHostile = await exit(['exec', '1234', ...hostile])
+    const tail = refusedHostile.stderr.slice(refusedHostile.stderr.indexOf('Run: ') + 5, -1)
+    expect(shellWords(tail)).toEqual(['vm', 'exec', '1234', 'mac', ...hostile])
   })
 
   test('--help beside an old form shows help, not the old-form message', async () => {
@@ -268,6 +272,7 @@ describe('parseArgs', () => {
     expect(access.code).toBe(64)
     expect(access.stderr).toContain('--mic-access')
     expect(access.stderr).toContain('fresh clone')
+    expect(access.stderr).toContain('vm down 7 mac, then vm up 7 mac <worktree>')
     const host = await exit(['restart', '--mic', 'host', '7', 'mac'])
     expect(host.code).toBe(64)
     expect(host.stderr).toContain('--mic host')

@@ -67,7 +67,7 @@ describe('prepareLease for vm up', () => {
     expect(refusalFrom(() => world.prepare(1))).toEqual({
       exitCode: EXIT.tempFail,
       message:
-        'refusing pr-qa-1-mac: pr-qa-1-mac is running and its owner, pid 300, exited. A resumed session gets a new pid and can still use it. If nothing uses it, run vm down 1 mac, then vm up'
+        'refusing pr-qa-1-mac: pr-qa-1-mac is running and its owner, pid 300, exited. A resumed session gets a new pid and can still use it. If nothing uses it, run vm down 1 mac, then vm up 1 mac <worktree>'
     })
     expect([...world.tart.table]).toEqual([['pr-qa-1-mac', 'running']])
     expect(heldLeases(world)).toEqual([exitedLease(1)])

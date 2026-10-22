@@ -261,13 +261,13 @@ function buildProgram(env: Record<string, string | undefined>, output: Output, e
     .command('approve')
     .description('click the macOS prompts no script can answer in the base image, in its VM window')
     .addArgument(platformArgument())
-    .addHelpText('after', '\nNeeds a terminal. Run it after vm image grant.')
+    .addHelpText('after', '\nNeeds a terminal. Run it after vm image grant mac.')
     .action(platform => emit({kind: 'image-approve', platform}))
   image
     .command('signin')
     .description('restore or capture the Google session in the base image\'s Chrome, then store it sealed on the host')
     .addArgument(platformArgument())
-    .addHelpText('after', '\nNeeds a terminal for the guided sign-in. Run it after vm image approve.')
+    .addHelpText('after', '\nNeeds a terminal for the guided sign-in. Run it after vm image approve mac.')
     .action(platform => emit({kind: 'image-signin', platform}))
   image
     .command('warm')
@@ -304,7 +304,7 @@ function buildProgram(env: Record<string, string | undefined>, output: Output, e
       '\nWithout --mic, the VM keeps the device its lease records.\nExit codes: 66 the VM does not exist, 73 another live session owns the VM, 75 the host is at its VM limit (retry later), 69 the VM did not stop or did not boot.'
     )
     .action((pr, platform, options) => {
-      if (options.micAccess !== undefined) refuse('--mic-access cannot change on restart: only a fresh clone can be trusted as "not granted". Run vm down, then vm up')
+      if (options.micAccess !== undefined) refuse(`--mic-access cannot change on restart: only a fresh clone can be trusted as "not granted". Run vm down ${pr} ${platform}, then vm up ${pr} ${platform} <worktree>`)
       refuseHostMicOnMac(platform, options.mic)
       emit({
         kind: 'restart',

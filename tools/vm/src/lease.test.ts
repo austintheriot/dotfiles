@@ -361,7 +361,7 @@ describe('claimVm', () => {
     expect(claimVm(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [], table, self)).toEqual({
       ok: false,
       refusal: 'in-use',
-      reason: 'pr-qa-1-mac is running and has no lease, so its owner is unknown. If nothing uses it, run vm down 1 mac, then vm up'
+      reason: 'pr-qa-1-mac is running and has no lease, so its owner is unknown. If nothing uses it, run vm down 1 mac, then vm up 1 mac <worktree>'
     })
   })
 
@@ -369,7 +369,7 @@ describe('claimVm', () => {
     expect(claimVm(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [ownerless(1)], table, self)).toEqual({
       ok: false,
       refusal: 'in-use',
-      reason: 'pr-qa-1-mac is running and its lease names no owner, so its owner is unknown. If nothing uses it, run vm down 1 mac, then vm up'
+      reason: 'pr-qa-1-mac is running and its lease names no owner, so its owner is unknown. If nothing uses it, run vm down 1 mac, then vm up 1 mac <worktree>'
     })
   })
 
@@ -377,7 +377,7 @@ describe('claimVm', () => {
     expect(claimVm(mac(1), [{name: 'pr-qa-1-mac', state: 'suspended'}], [], table, self)).toEqual({
       ok: false,
       refusal: 'in-use',
-      reason: 'pr-qa-1-mac is suspended and has no lease, so its owner is unknown. If nothing uses it, run vm down 1 mac, then vm up'
+      reason: 'pr-qa-1-mac is suspended and has no lease, so its owner is unknown. If nothing uses it, run vm down 1 mac, then vm up 1 mac <worktree>'
     })
   })
 
@@ -390,7 +390,7 @@ describe('claimVm', () => {
       expect(claimVm(mac(1), [{name: 'pr-qa-1-mac', state}], [lease(1, 300)], table, self)).toEqual({
         ok: false,
         refusal: 'stale',
-        reason: `pr-qa-1-mac is ${state} and its owner, pid 300, exited. A resumed session gets a new pid and can still use it. If nothing uses it, run vm down 1 mac, then vm up`
+        reason: `pr-qa-1-mac is ${state} and its owner, pid 300, exited. A resumed session gets a new pid and can still use it. If nothing uses it, run vm down 1 mac, then vm up 1 mac <worktree>`
       })
   })
 

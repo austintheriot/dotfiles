@@ -1,6 +1,7 @@
 import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs'
 import {dirname} from 'node:path'
 import {IMAGE_STATE_FILE} from '../config'
+import {MAC_BASE} from '../naming'
 import {EMPTY_BASE_STATE, parseHostImageState, type BaseImageState, type HostImageState, type Marker} from './steps'
 
 function readJson(file: string): unknown {
@@ -16,12 +17,19 @@ export const readHostImageState = (file: string = IMAGE_STATE_FILE): HostImageSt
 
 export const readBaseImageState = (base: string, file: string = IMAGE_STATE_FILE): BaseImageState => readHostImageState(file).bases[base] ?? EMPTY_BASE_STATE
 
+// The installed v1 vm reads only a top-level {steps, google} and ignores bases. Until it is replaced, the file
+// mirrors the pr-qa-base-mac entry there, so neither binary erases the other's markers.
+function withV1Mirror(state: HostImageState): HostImageState & Partial<BaseImageState> {
+  const mac = state.bases[MAC_BASE]
+  return mac === undefined ? state : {...state, ...mac}
+}
+
 export function updateBaseImageState(base: string, change: (entry: BaseImageState) => BaseImageState, file: string = IMAGE_STATE_FILE): void {
   const state = readHostImageState(file)
   const next: HostImageState = {bases: {...state.bases, [base]: change(state.bases[base] ?? EMPTY_BASE_STATE)}}
   mkdirSync(dirname(file), {recursive: true})
   const temporary = `${file}.${process.pid}.tmp`
-  writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`)
+  writeFileSync(temporary, `${JSON.stringify(withV1Mirror(next), null, 2)}\n`)
   renameSync(temporary, file)
 }
 

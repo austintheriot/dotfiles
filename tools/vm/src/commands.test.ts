@@ -12,7 +12,7 @@ import {leaseId, type Audio, type Lease, type Owner, type Proc, type StoredLease
 import {callerFrom} from './leases'
 import {vmName, type VmId} from './naming'
 import type {IHypervisor, IImageBuilder, IPlatform, ImageFacts, ImageRequest} from './platform/types'
-import {MAC_STEPS, type Markers} from './image/steps'
+import {MAC_STEPS, type Markers, type StepPolicy} from './image/steps'
 import {createMemoryHypervisor} from './test-support/memory-hypervisor'
 import {DEFAULT_PROFILE, profileFor, type Profile} from './profile-core'
 import {createMacHypervisor} from './platform/mac/hypervisor'
@@ -1023,6 +1023,20 @@ describe('vm image steps on their own', () => {
     await quiet(() => execute({kind: 'image-grant', platform: 'mac'}, {}, () => DEFAULT_PROFILE, world.platform))
     expect(world.image.booted).toEqual(['pr-qa-base-mac'])
     expect(world.image.ran).toEqual(['grant'])
+  })
+
+  test('the hint after provision names the next step of the platform table', async () => {
+    const world = imagePlatform({'pr-qa-base-mac': 'stopped'})
+    const steps: StepPolicy[] = [{step: 'provision', rerun: 'when-due'}, {step: 'isolate', rerun: 'when-due'}]
+    const platform = {...world.platform, image: {...world.image.builder, steps}}
+    const lines = await captured('log', () => execute({kind: 'image-provision', platform: 'mac'}, {}, () => DEFAULT_PROFILE, platform))
+    expect(lines).toContain('provisioned pr-qa-base-mac. Next: vm image isolate mac')
+  })
+
+  test('the rename command stands alone on the last line of the refusal', async () => {
+    const world = imagePlatform({'pr-qa-base': 'stopped'})
+    const error = await rejectionOf(() => execute({kind: 'image-grant', platform: 'mac'}, {}, () => DEFAULT_PROFILE, world.platform))
+    expect(error.message.split('\n').at(-1)).toBe('tart rename pr-qa-base pr-qa-base-mac')
   })
 
   test('a step refuses with 66 and names the rename command when only the old base exists', async () => {

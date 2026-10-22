@@ -13,7 +13,7 @@ import {planWarm, warmStep, type WarmPlan} from './warm'
 
 type MacStep = 'provision' | 'grant' | 'approve' | 'warm' | 'signin'
 
-const MAC_STEP_NAMES: readonly MacStep[] = ['provision', 'grant', 'approve', 'warm', 'signin']
+export const MAC_STEP_NAMES: readonly MacStep[] = ['provision', 'grant', 'approve', 'warm', 'signin']
 
 const WINDOWED: ReadonlySet<MacStep> = new Set(['approve', 'signin'])
 

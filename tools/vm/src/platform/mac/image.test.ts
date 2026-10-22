@@ -3,7 +3,7 @@ import {EXIT} from '../../config'
 import {VmError} from '../../errors'
 import {MAC_STEPS, stepNames} from '../../image/steps'
 import {DEFAULT_PROFILE} from '../../profile-core'
-import {createMacImageBuilder} from './image'
+import {createMacImageBuilder, MAC_STEP_NAMES} from './image'
 
 const REQUEST = {
   checkout: undefined,
@@ -17,6 +17,10 @@ const rejectionOf = (action: () => Promise<unknown>): Promise<unknown> =>
   )
 
 describe('the mac image builder', () => {
+  test('has an action for exactly the steps of MAC_STEPS, in table order', () => {
+    expect<readonly string[]>(MAC_STEP_NAMES).toEqual(stepNames(MAC_STEPS))
+  })
+
   test('lists the MAC_STEPS table as its steps', () => {
     expect(createMacImageBuilder().steps).toBe(MAC_STEPS)
   })

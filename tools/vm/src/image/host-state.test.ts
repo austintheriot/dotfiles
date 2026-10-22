@@ -2,6 +2,8 @@ import {describe, expect, test} from 'bun:test'
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {readFileSync} from 'node:fs'
+import {z} from 'zod'
 import {readHostImageState, recordMarker, updateBaseImageState} from './host-state'
 
 function stateWorld() {
@@ -10,6 +12,14 @@ function stateWorld() {
 }
 
 const marker = (at: string) => ({at, inputs: {}})
+
+// A copy of the schema the installed v1 vm parses the state file with (/Users/austin/tools/vm/src/image/base-image.ts).
+const V1_STEPS = ['provision', 'grant', 'approve', 'warm', 'signin']
+const V1Marker = z.object({at: z.string(), inputs: z.record(z.string())})
+const V1HostImageState = z.object({
+  steps: z.record(V1Marker).transform(steps => Object.fromEntries(Object.entries(steps).filter(([step]) => V1_STEPS.includes(step)))),
+  google: z.object({state: z.enum(['signed-in', 'signed-out', 'unknown']), at: z.string()}).optional()
+})
 
 describe('host image state per base', () => {
   test('markers written for two bases are both kept', () => {
@@ -50,6 +60,41 @@ describe('host image state per base', () => {
       expect(readHostImageState(world.file)).toEqual({
         bases: {'pr-qa-base-mac': {steps: {approve: marker('old'), grant: marker('new')}, google: {state: 'signed-out', at: 'z'}}}
       })
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('the written file parses under the installed v1 schema with the same mac markers and Google state', () => {
+    const world = stateWorld()
+    try {
+      recordMarker('pr-qa-base-mac', 'approve', marker('a'), world.file)
+      recordMarker('pr-qa-base-win-1', 'logon', marker('w'), world.file)
+      updateBaseImageState('pr-qa-base-mac', entry => ({...entry, google: {state: 'signed-in', at: 'g'}}), world.file)
+      const v1 = V1HostImageState.safeParse(JSON.parse(readFileSync(world.file, 'utf8')))
+      expect(v1.success ? v1.data : v1.error.message).toEqual({steps: {approve: marker('a')}, google: {state: 'signed-in', at: 'g'}})
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('a v1 write after a new write reads back under pr-qa-base-mac', () => {
+    const world = stateWorld()
+    try {
+      recordMarker('pr-qa-base-mac', 'approve', marker('a'), world.file)
+      const v1 = V1HostImageState.parse(JSON.parse(readFileSync(world.file, 'utf8')))
+      writeFileSync(world.file, JSON.stringify({...v1, steps: {...v1.steps, grant: marker('v1')}}))
+      expect(readHostImageState(world.file).bases).toEqual({'pr-qa-base-mac': {steps: {approve: marker('a'), grant: marker('v1')}}})
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('the reader prefers the keyed bases over the top-level mirror', () => {
+    const world = stateWorld()
+    try {
+      writeFileSync(world.file, JSON.stringify({bases: {'pr-qa-base-mac': {steps: {grant: marker('keyed')}}}, steps: {grant: marker('mirror')}}))
+      expect(readHostImageState(world.file).bases).toEqual({'pr-qa-base-mac': {steps: {grant: marker('keyed')}}})
     } finally {
       world.cleanup()
     }

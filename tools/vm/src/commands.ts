@@ -6,6 +6,7 @@ import {parseCapacity, type WinCapacity} from './admission'
 import {baseName, LEGACY_BASE, recordOutput, vmName, type PlatformName, type VmId} from './naming'
 import {baseMigration} from './base-migration'
 import {planImageBuild} from './image/plan'
+import type {StepPolicy} from './image/steps'
 import {loadSession} from './image/session-store'
 import {BOOTED_MAC_AUDIO, baseState, confirmStopped, describeVms, formatVmList, planRestart, restartLease, type LeaseRequest, type Owner, type StoredLease} from './lease'
 import {
@@ -134,7 +135,8 @@ export async function up(
 
 function refuseOldBase(vms: readonly HypervisorVm[]): void {
   const migration = baseMigration(vms, 'use')
-  if (migration.kind === 'refuse') throw new VmError(`only the old base name ${LEGACY_BASE} exists: run ${migration.command}, or run vm image build mac, then retry`, EXIT.noInput)
+  if (migration.kind === 'refuse')
+    throw new VmError(`only the old base name ${LEGACY_BASE} exists. Run vm image build mac, or run this command, then retry:\n${migration.command}`, EXIT.noInput)
 }
 
 function requireUsableBase(hypervisor: IHypervisor, platform: PlatformName): void {
@@ -334,6 +336,8 @@ async function imageStep(platform: IPlatform, step: string, request: ImageReques
   return base
 }
 
+const nextStep = (steps: readonly StepPolicy[], step: string): string | undefined => steps[steps.findIndex(policy => policy.step === step) + 1]?.step
+
 const imageStepName = (kind: `image-${string}`): string => kind.slice('image-'.length)
 
 export function commandPlatform(command: Command): PlatformName | undefined {
@@ -473,7 +477,8 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       return 0
     case 'image-provision': {
       const base = await imageStep(platform, imageStepName(command.kind), {checkout: undefined, profile: imageProfile(readProfile())})
-      console.log(`provisioned ${base}. Next: vm image grant ${platform.name}`)
+      const next = nextStep(platform.image.steps, imageStepName(command.kind))
+      console.log(next === undefined ? `provisioned ${base}` : `provisioned ${base}. Next: vm image ${next} ${platform.name}`)
       return 0
     }
     case 'image-grant':

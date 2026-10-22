@@ -1,9 +1,9 @@
 import {describe, expect, spyOn, test} from 'bun:test'
-import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync} from 'node:fs'
+import {existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import type {Command} from './args'
-import {commandPlatform, destroyAfterFailedBoot, down, execute, orderedSegments, ownedVm, removeFonts, restart, unbuiltOptionRefusal, up} from './commands'
+import {commandPlatform, down, execute, orderedSegments, ownedVm, removeFonts, restart, unbuiltOptionRefusal, up} from './commands'
 import {EXIT, fontsDir} from './config'
 import {inboxDir} from './host-paths'
 import {VmError} from './errors'
@@ -15,6 +15,7 @@ import {DEFAULT_PROFILE, profileFor, type Profile} from './profile-core'
 import {createMacHypervisor} from './platform/mac/hypervisor'
 import {createMacRecorder} from './platform/mac/recorder'
 import {createFakeTart} from './test-support/fake-tart'
+import {createFakeSignals, SignalExit} from './test-support/signal-host'
 import {createMemoryAdmission, createMemoryLeases, createMemoryLock, createMemorySlots} from './test-support/memory-leases'
 import {vmErrorFrom} from './test-support/vm-error'
 import {COPY_COMPLETE, type VmState} from './vm-types'
@@ -43,10 +44,18 @@ const leaseShell = (leases: StoredLease[]) => {
   return {files: memory.files, held: lock.held, shell: {store: memory.store, lock: lock.lock, readTable: () => TABLE, readCaller: (env: Record<string, string | undefined>) => callerFrom(env, TABLE)}}
 }
 
-const upShell = (leases: StoredLease[]) => {
+const NO_PULL_DIR = join(tmpdir(), 'vm-commands-test-no-pull-dir')
+
+const upShell = (leases: StoredLease[], pullDir: string = NO_PULL_DIR) => {
   const world = leaseShell(leases)
   const admission = createMemoryAdmission()
-  return {...world, admissionQueue: admission.queue, shell: {...world.shell, admission: admission.admission, slots: createMemorySlots([]).store, freeBytes: () => 100 * 2 ** 30, selfPid: 4242}}
+  const signals = createFakeSignals()
+  return {
+    ...world,
+    signals,
+    admissionQueue: admission.queue,
+    shell: {...world.shell, admission: admission.admission, slots: createMemorySlots([]).store, freeBytes: () => 100 * 2 ** 30, selfPid: 4242, pullDir, signals: signals.host}
+  }
 }
 
 const rejectionOf = async (action: () => Promise<unknown>): Promise<VmError> => {
@@ -58,10 +67,28 @@ const rejectionOf = async (action: () => Promise<unknown>): Promise<VmError> => 
   throw new Error(`expected a VmError, got ${String(outcome)}`)
 }
 
-const downShell = (leases: StoredLease[], fonts: string[]) => {
+const downShell = (leases: StoredLease[], fonts: string[], pullDir: string = NO_PULL_DIR) => {
   const world = leaseShell(leases)
   const heldFonts = new Set(fonts)
-  return {...world, heldFonts, shell: {...world.shell, removeFonts: (vm: string) => void heldFonts.delete(vm)}}
+  return {...world, heldFonts, shell: {...world.shell, slots: createMemorySlots([]).store, pullDir, removeFonts: (vm: string) => void heldFonts.delete(vm)}}
+}
+
+function withPullDir(body: (pullDir: string) => void): void {
+  const pullDir = mkdtempSync(join(tmpdir(), 'vm-commands-pull-'))
+  try {
+    body(pullDir)
+  } finally {
+    rmSync(pullDir, {recursive: true, force: true})
+  }
+}
+
+async function withPullDirAsync(body: (pullDir: string) => Promise<void>): Promise<void> {
+  const pullDir = mkdtempSync(join(tmpdir(), 'vm-commands-pull-'))
+  try {
+    await body(pullDir)
+  } finally {
+    rmSync(pullDir, {recursive: true, force: true})
+  }
 }
 
 describe('down', () => {
@@ -94,6 +121,15 @@ describe('down', () => {
     })
     expect([...world.files.keys()]).toEqual(['pr-qa-1-mac.json'])
   })
+
+  test('deletes the inbox of the VM', () =>
+    withPullDir(pullDir => {
+      mkdirSync(inboxDir('pr-qa-1-mac', pullDir), {recursive: true})
+      const tart = createFakeTart({'pr-qa-1-mac': 'running'})
+      const world = downShell([stored(macLease(1, SELF))], [], pullDir)
+      down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)
+      expect(existsSync(inboxDir('pr-qa-1-mac', pullDir))).toBe(false)
+    }))
 
   test('removes the lease and fonts of a VM that no longer exists', () => {
     const tart = createFakeTart({})
@@ -200,14 +236,139 @@ describe('up', () => {
     })
   })
 
-  test('deletes the VM and releases the lease it took when the guest agent never answers after the lock is released', async () => {
+  test('deletes the VM, its lease, and its inbox when the guest agent never answers after the lock is released', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        const vms: FakeVms = new Map()
+        const world = upShell([], pullDir)
+        await expect(up(quietPlatform(fakeHypervisor(vms, {agent: true})), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).rejects.toThrow('guest agent in pr-qa-12-mac never answered')
+        expect([...vms.keys()]).toEqual([])
+        expect([...world.files.keys()]).toEqual([])
+        expect(existsSync(inboxDir('pr-qa-12-mac', pullDir))).toBe(false)
+        expect([...world.held]).toEqual([])
+      })
+    )
+  })
+
+  test('deletes the VM, its lease, and its inbox when the checkout copy fails', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        const vms: FakeVms = new Map()
+        const world = upShell([], pullDir)
+        const platform = quietPlatform(fakeHypervisor(vms))
+        const failing: IPlatform = {
+          ...platform,
+          guest: {
+            ...platform.guest,
+            copyCheckout: () => {
+              throw new VmError('tart exec pr-qa-12-mac tar failed', EXIT.unavailable)
+            }
+          }
+        }
+        await expect(up(failing, MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).rejects.toThrow('tart exec pr-qa-12-mac tar failed')
+        expect([...vms.keys()]).toEqual([])
+        expect([...world.files.keys()]).toEqual([])
+        expect(existsSync(inboxDir('pr-qa-12-mac', pullDir))).toBe(false)
+      })
+    )
+  })
+
+  test('warns, and keeps the lease that names the VM, when the VM cannot be deleted after the agent never answers', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        const vms: FakeVms = new Map()
+        const world = upShell([], pullDir)
+        const warnings = await captured('error', () => up(quietPlatform(fakeHypervisor(vms, {agent: true, destroy: true})), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell))
+        expect(warnings).toEqual(['WARNING: could not delete pr-qa-12-mac after vm up stopped: tart delete pr-qa-12-mac failed: resource busy. Run vm down 12 mac'])
+        expect([...vms.keys()]).toEqual(['pr-qa-12-mac'])
+        expect([...world.files.values()]).toEqual([stored(macLease(12, SELF))])
+        expect(existsSync(inboxDir('pr-qa-12-mac', pullDir))).toBe(false)
+      })
+    )
+  })
+
+  test('creates the inbox of the VM as a real directory with mode 0700', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        const world = upShell([], pullDir)
+        await up(quietPlatform(fakeHypervisor(new Map())), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)
+        expect(lstatSync(inboxDir('pr-qa-12-mac', pullDir)).isDirectory()).toBe(true)
+        expect(lstatSync(inboxDir('pr-qa-12-mac', pullDir)).mode & 0o777).toBe(0o700)
+      })
+    )
+  })
+
+  test('refuses with 64 when a symlink sits at the inbox path, and deletes the VM and its lease', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        mkdirSync(join(pullDir, 'pr-qa-12-mac'))
+        symlinkSync(worktree, inboxDir('pr-qa-12-mac', pullDir))
+        const vms: FakeVms = new Map()
+        const world = upShell([], pullDir)
+        const refusal = await rejectionOf(() => up(quietPlatform(fakeHypervisor(vms)), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell))
+        expect(refusal.exitCode).toBe(EXIT.usage)
+        expect([...vms.keys()]).toEqual([])
+        expect([...world.files.keys()]).toEqual([])
+        expect(existsSync(worktree)).toBe(true)
+      })
+    )
+  })
+
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+    test(`a ${signal} during the agent wait deletes the VM, its lease, and its inbox at the next checkpoint, then raises ${signal}, and the checkout is never copied`, async () => {
+      await withWorktree(worktree =>
+        withPullDirAsync(async pullDir => {
+          const vms: FakeVms = new Map()
+          const world = upShell([], pullDir)
+          const copied: string[] = []
+          const platform = quietPlatform(fakeHypervisor(vms))
+          const interrupted: IPlatform = {
+            ...platform,
+            hypervisor: {...platform.hypervisor, waitForAgent: () => void world.signals.pending.push(signal)},
+            guest: {...platform.guest, copyCheckout: vm => void copied.push(vm)}
+          }
+          const outcome = await up(interrupted, MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell).then(
+            () => undefined,
+            (error: unknown) => error
+          )
+          expect(outcome).toBeInstanceOf(SignalExit)
+          expect(world.signals.raised).toEqual([signal])
+          expect(copied).toEqual([])
+          expect([...vms.keys()]).toEqual([])
+          expect([...world.files.keys()]).toEqual([])
+          expect(existsSync(inboxDir('pr-qa-12-mac', pullDir))).toBe(false)
+          expect([...world.held]).toEqual([])
+        })
+      )
+    })
+  }
+
+  test('a signal before the admission ends releases nothing and still raises the signal', async () => {
     await withWorktree(async worktree => {
       const vms: FakeVms = new Map()
       const world = upShell([])
-      await expect(up(quietPlatform(fakeHypervisor(vms, {agent: true})), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).rejects.toThrow('guest agent in pr-qa-12-mac never answered')
+      const signals = world.signals
+      const waiting = {...world.shell, admission: async <Result>(body: () => Promise<Result>): Promise<Result> => {
+        await signals.host.checkpoint()
+        return body()
+      }}
+      signals.pending.push('SIGTERM')
+      await up(quietPlatform(fakeHypervisor(vms)), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, waiting).catch(() => undefined)
+      expect(signals.raised).toEqual(['SIGTERM'])
+      expect(signals.exits).toEqual([143])
       expect([...vms.keys()]).toEqual([])
       expect([...world.files.keys()]).toEqual([])
     })
+  })
+
+  test('stops listening for signals once the VM is up', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        const world = upShell([], pullDir)
+        await up(quietPlatform(fakeHypervisor(new Map())), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)
+        expect(world.signals.listening()).toEqual([])
+      })
+    )
   })
 
   test('exits 69 and takes no lease when it cannot delete the old clone', async () => {
@@ -404,25 +565,6 @@ describe('removeFonts', () => {
     } finally {
       rmSync(root, {recursive: true, force: true})
     }
-  })
-})
-
-describe('destroyAfterFailedBoot', () => {
-  test('deletes the VM that failed to boot', () => {
-    const tart = createFakeTart({'pr-qa-1': 'stopped', 'pr-qa-2': 'running'})
-    const warnings: string[] = []
-    destroyAfterFailedBoot(createMacHypervisor(tart.runner), 'pr-qa-1', message => warnings.push(message))
-    expect([...tart.table.keys()]).toEqual(['pr-qa-2'])
-    expect(warnings).toEqual([])
-  })
-
-  test('reports, and does not throw, when tart cannot delete the VM', () => {
-    const tart = createFakeTart({'pr-qa-1': 'stopped'})
-    tart.failures.delete = 'fails'
-    const warnings: string[] = []
-    destroyAfterFailedBoot(createMacHypervisor(tart.runner), 'pr-qa-1', message => warnings.push(message))
-    expect(warnings).toEqual(['could not delete pr-qa-1 after its boot failed: tart delete pr-qa-1 failed: failed to delete "pr-qa-1": resource busy'])
-    expect([...tart.table.keys()]).toEqual(['pr-qa-1'])
   })
 })
 
@@ -785,6 +927,42 @@ describe('execute push', () => {
       expect(error.exitCode).toBe(EXIT.usage)
     } finally {
       world.cleanup()
+    }
+  })
+})
+
+describe('vm up interrupted by a real signal', () => {
+  const HARNESS = join(import.meta.dir, 'test-support', 'interrupted-up.ts')
+
+  const waitForFile = async (path: string, child: {exitCode: number | null}, timeoutMs: number): Promise<void> => {
+    const deadline = Date.now() + timeoutMs
+    while (!existsSync(path)) {
+      if (child.exitCode !== null) throw new Error(`the harness exited ${child.exitCode} before it wrote ${path}`)
+      if (Date.now() > deadline) throw new Error(`the harness never wrote ${path}`)
+      await Bun.sleep(20)
+    }
+  }
+
+  test('a SIGTERM during the synchronous agent wait deletes the VM, the lease, and the inbox, and the process ends by SIGTERM before the checkout is copied', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vm-interrupted-up-'))
+    const worktree = join(dir, 'worktree')
+    mkdirSync(worktree)
+    try {
+      const child = Bun.spawn([process.execPath, HARNESS, dir, worktree, '1500'], {stdout: 'pipe', stderr: 'pipe'})
+      await waitForFile(join(dir, 'agent-waiting'), child, 10_000)
+      expect(readdirSync(join(dir, 'vms'))).toEqual(['pr-qa-12-mac'])
+      expect(readdirSync(join(dir, 'leases'))).toEqual(['pr-qa-12-mac.json'])
+      expect(existsSync(inboxDir('pr-qa-12-mac', join(dir, 'pull')))).toBe(true)
+      child.kill('SIGTERM')
+      await child.exited
+      const stderr = await new Response(child.stderr).text()
+      expect({signal: child.signalCode, stderr}).toEqual({signal: 'SIGTERM', stderr: ''})
+      expect(readdirSync(join(dir, 'vms'))).toEqual([])
+      expect(readdirSync(join(dir, 'leases'))).toEqual([])
+      expect(existsSync(inboxDir('pr-qa-12-mac', join(dir, 'pull')))).toBe(false)
+      expect(['checkout-copied', 'prepared', 'up-returned'].filter(file => existsSync(join(dir, file)))).toEqual([])
+    } finally {
+      rmSync(dir, {recursive: true, force: true})
     }
   })
 })

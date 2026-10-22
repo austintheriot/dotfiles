@@ -3,7 +3,7 @@ import {readdirSync} from 'node:fs'
 import {join} from 'node:path'
 import {applyExceptions, findProblems, isDirectoryOnDisk, readFromDisk, type Finding, type GraphRules, type IsDirectory, type ModuleException, type ReadSource} from './import-graph'
 
-const SHELL_FILES = ['src/commands.ts', 'src/leases.ts', 'src/doctor.ts', 'src/main.ts']
+const SHELL_FILES = ['src/commands.ts', 'src/leases.ts', 'src/signals.ts', 'src/doctor.ts', 'src/main.ts']
 
 const IMAGE_FILES = readdirSync(join(import.meta.dir, 'image'))
   .filter(name => name.endsWith('.ts') && !name.endsWith('.test.ts'))

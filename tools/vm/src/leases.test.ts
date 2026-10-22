@@ -76,11 +76,14 @@ type SetupOptions = {
   placement?: Placement
   tart?: Partial<TartFailures>
   others?: Hypervisors
+  pullDir?: string
 }
+
+const NO_PULL_DIR = join(tmpdir(), 'vm-leases-test-no-pull-dir')
 
 // afterFirstRead runs right after prepareLease takes its first snapshot, so a test can act as another session in that gap.
 function setup(vms: Record<string, VmState>, leases: StoredLease[], options: SetupOptions = {owner: SELF}) {
-  const {owner, freshTable = TABLE, afterFirstRead, freeBytes = 100 * GB, slots = [], placement = MAC_PLACEMENT, tart: failures = {}, others = {}} = options
+  const {owner, freshTable = TABLE, afterFirstRead, freeBytes = 100 * GB, slots = [], placement = MAC_PLACEMENT, tart: failures = {}, others = {}, pullDir = NO_PULL_DIR} = options
   const tart = createFakeTart(vms, failures)
   const hypervisor = createMacHypervisor(tart.runner, tart)
   const reads = {count: 0}
@@ -92,7 +95,7 @@ function setup(vms: Record<string, VmState>, leases: StoredLease[], options: Set
   const admission = createMemoryAdmission()
   const slotStore = createMemorySlots(slots)
   const sinks = collectingReport()
-  const shell = {store: store.store, lock: lock.lock, readTable: () => freshTable, admission: admission.admission, slots: slotStore.store, freeBytes: () => freeBytes, selfPid: ADMITTER.pid}
+  const shell = {store: store.store, lock: lock.lock, readTable: () => freshTable, admission: admission.admission, slots: slotStore.store, freeBytes: () => freeBytes, selfPid: ADMITTER.pid, pullDir}
   const prepareAs = (request: UpRequest, onHypervisor: IHypervisor = hypervisor) => prepareLease(request, () => owner, {...others, ...on(request.platform, onHypervisor)}, placement, shell, sinks.report)
   const prepare = (pr: number) => prepareAs(macRequest(pr))
   return {tart, hypervisor, store, lock, admission, slots: slotStore, sinks, shell, prepare, prepareAs}
@@ -184,6 +187,19 @@ describe('prepareLease for vm up', () => {
     expect([...world.tart.table.keys()]).toEqual(['pr-qa-2-mac'])
     expect(heldLeases(world)).toEqual([stored(macLease(2, SELF))])
     expect(world.sinks.notes).toEqual(['reclaimed pr-qa-1-mac: its owner, pid 300, exited'])
+  })
+
+  test('deletes the inbox of a VM it reclaims, and keeps the inbox of a VM it leaves alone', async () => {
+    const pullDir = mkdtempSync(join(tmpdir(), 'vm-reclaim-inbox-'))
+    try {
+      for (const vm of ['pr-qa-1-mac', 'pr-qa-3-mac']) mkdirSync(join(pullDir, vm, 'inbox'), {recursive: true})
+      const world = setup({'pr-qa-1-mac': 'stopped', 'pr-qa-3-mac': 'running'}, [exitedLease(1), stored(macLease(3, OTHER))], {owner: SELF, pullDir})
+      await world.prepare(2)
+      expect(existsSync(join(pullDir, 'pr-qa-1-mac', 'inbox'))).toBe(false)
+      expect(existsSync(join(pullDir, 'pr-qa-3-mac', 'inbox'))).toBe(true)
+    } finally {
+      rmSync(pullDir, {recursive: true, force: true})
+    }
   })
 
   test('keeps the v1 lease of a reclaimed legacy VM, because the installed vm owns that file', async () => {

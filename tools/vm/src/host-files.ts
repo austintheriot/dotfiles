@@ -1,7 +1,7 @@
-import {closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, statSync, unlinkSync, type Stats} from 'node:fs'
+import {closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, type Stats} from 'node:fs'
 import {randomBytes} from 'node:crypto'
 import {homedir} from 'node:os'
-import {dirname, join} from 'node:path'
+import {basename, dirname, join} from 'node:path'
 import {EXIT, PULL_DIR} from './config'
 import {VmError} from './errors'
 import {
@@ -149,6 +149,8 @@ export function writeNoFollow(dir: CanonicalDir, name: FileName, fill: (fd: numb
   return join(dir, name)
 }
 
+const INBOX = 'inbox'
+
 const READ_NO_FOLLOW = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
 
 function openInboxFile(path: string, inbox: string, name: string): number {
@@ -187,4 +189,69 @@ export function withInboxFile<Result>(vm: string, rawName: string, root: string,
   } finally {
     closeSync(fd)
   }
+}
+
+function makeDirectory(path: string, mode: number): void {
+  try {
+    mkdirSync(path, {mode})
+  } catch (error) {
+    if (errorCode(error) !== 'EEXIST') throw error
+  }
+}
+
+// The root and the VM directory must be real directories, and vm then works inside the pinned VM directory with one-component names.
+function pinnedVmDir(vm: string, root: string): CanonicalDir {
+  for (const dir of [root, join(root, vm)]) requireRealDirectory(dir)
+  const canonicalRoot = realpathSync(root)
+  const decision = pullTargetDecision({canonicalDir: join(canonicalRoot, vm), isDirectory: true, allowedRoots: [canonicalRoot]})
+  if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
+  return decision.dir
+}
+
+const OPEN_DIRECTORY_NO_FOLLOW = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+
+// The open fails on a symlink that replaced the checked directory, and the lstat after the failure names what is there now.
+function openOwnDirectory(name: string, path: string): number {
+  enforce(realDirectoryDecision({path, kind: directoryKind(lstatOrUndefined(name)), ownedBySelf: true}))
+  try {
+    return openSync(name, OPEN_DIRECTORY_NO_FOLLOW)
+  } catch (error) {
+    enforce(realDirectoryDecision({path, kind: directoryKind(lstatOrUndefined(name)), ownedBySelf: true}))
+    throw error
+  }
+}
+
+// The agent can write under the pull directory, so the inbox is opened without following a symlink and its mode is set through that descriptor.
+export function createInbox(vm: string, root: string = PULL_DIR): string {
+  const inbox = inboxDir(vm, root)
+  mkdirSync(root, {recursive: true})
+  requireRealDirectory(root)
+  makeDirectory(join(root, vm), 0o755)
+  inDirectory(pinnedVmDir(vm, root), () => {
+    makeDirectory(INBOX, 0o700)
+    const fd = openOwnDirectory(INBOX, inbox)
+    try {
+      const stats = fstatSync(fd)
+      enforce(realDirectoryDecision({path: inbox, kind: stats.isDirectory() ? 'directory' : 'other', ownedBySelf: stats.uid === process.getuid?.()}))
+      fchmodSync(fd, 0o700)
+    } finally {
+      closeSync(fd)
+    }
+  })
+  return inbox
+}
+
+// A symlink or a file at the inbox path loses only its name. rmSync never follows a symlink inside the tree it deletes.
+export function removeInbox(path: string): void {
+  const vmDir = dirname(path)
+  const root = dirname(vmDir)
+  const vm = basename(vmDir)
+  if (inboxDir(vm, root) !== path) throw new VmError(`refusing to delete ${path}: it is not a vm inbox`, EXIT.unavailable)
+  if (lstatOrUndefined(root) === undefined || lstatOrUndefined(vmDir) === undefined) return
+  inDirectory(pinnedVmDir(vm, root), () => {
+    const stats = lstatOrUndefined(INBOX)
+    if (stats === undefined) return
+    if (stats.isDirectory()) rmSync(INBOX, {recursive: true, force: true})
+    else unlinkSync(INBOX)
+  })
 }

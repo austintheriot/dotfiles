@@ -6,8 +6,30 @@ import {parseCapacity, type WinCapacity} from './admission'
 import {baseName, LEGACY_BASE, recordOutput, vmName, type PlatformName, type VmId} from './naming'
 import {loadSession} from './image/session-store'
 import {BOOTED_MAC_AUDIO, baseState, confirmStopped, describeVms, formatVmList, planRestart, restartLease, type LeaseRequest, type Owner, type StoredLease} from './lease'
-import {admitRelaunch, FILE_LEASES, FILE_SHELL, FILE_UP_SHELL, guardOwner, prepareLease, processTable, type LeaseShell, type Placement, type UpRequest, type UpShell} from './leases'
+import {
+  admitRelaunch,
+  applyTeardown,
+  createLedger,
+  FILE_LEASES,
+  FILE_SHELL,
+  FILE_UP_SHELL,
+  guardOwner,
+  holdingInbox,
+  holdingsOf,
+  prepareLease,
+  processTable,
+  releaseHeld,
+  type Ledger,
+  type LeaseShell,
+  type Placement,
+  type TeardownFailure,
+  type UpRequest,
+  type UpShell
+} from './leases'
 import type {Hypervisors, IHypervisor, IPlatform} from './platform/types'
+import {onTeardownSignal} from './signals'
+import {FILE_SLOTS, type ISlotStore} from './slots'
+import {describeRelease, teardownPlan} from './teardown'
 import {hypervisorOf} from './platform/registry'
 import {DEFAULT_PROFILE, profileFor, type PlatformProfile, type Profile} from './profile-core'
 import {errorText, VmError} from './errors'
@@ -15,15 +37,15 @@ import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn} from './proc'
 import {readRecordingStep} from './recording-step'
 import type {GuestSetup} from './vm-types'
 import {fontCopies} from './fonts'
-import {confinedPullDir, requireFileName, withInboxFile, writeNoFollow} from './host-files'
+import {confinedPullDir, createInbox, requireFileName, withInboxFile, writeNoFollow} from './host-files'
 
 type Env = Record<string, string | undefined>
 
 const guestSetup = (profile: PlatformProfile, freshClone: boolean): GuestSetup => ({freshClone, mediaOrigins: profile.chrome.mediaOrigins, inputShims: profile.inputShims})
 
 // The editor runs on the host, which has ffmpeg, Chrome, and the fonts the profile names.
-function installFonts(vm: string, worktree: string, fonts: PlatformProfile['fonts']): void {
-  const dir = fontsDir(vm)
+function installFonts(vm: string, worktree: string, fonts: PlatformProfile['fonts'], root: string): void {
+  const dir = fontsDir(vm, root)
   rmSync(dir, {recursive: true, force: true})
   mkdirSync(dir, {recursive: true})
   if (fonts === undefined) return
@@ -37,15 +59,6 @@ function installFonts(vm: string, worktree: string, fonts: PlatformProfile['font
 // The root exists only so a test can point at a temp dir. Production always deletes under PULL_DIR.
 export const removeFonts =(vm: string, root: string = PULL_DIR): void => rmSync(fontsDir(vm, root), {recursive: true, force: true})
 
-export function destroyAfterFailedBoot(hypervisor: IHypervisor, vm: string, report: (message: string) => void = warn): void {
-  try {
-    hypervisor.stop(vm)
-    hypervisor.destroy(vm)
-  } catch (error) {
-    report(`could not delete ${vm} after its boot failed: ${errorText(error)}`)
-  }
-}
-
 const macRequest = (pr: number): LeaseRequest => ({platform: 'mac', pr, audio: BOOTED_MAC_AUDIO})
 
 const placementFor = (platform: IPlatform, winCapacity: WinCapacity): Placement => ({
@@ -54,9 +67,9 @@ const placementFor = (platform: IPlatform, winCapacity: WinCapacity): Placement 
   base: slot => (platform.name === 'mac' ? LEGACY_BASE : baseName('win', slot))
 })
 
-async function takeLease(vm: string, request: UpRequest, env: Env, hypervisors: Hypervisors, placement: Placement, shell: UpShell): Promise<StoredLease> {
+async function takeLease(vm: string, request: UpRequest, env: Env, hypervisors: Hypervisors, placement: Placement, shell: UpShell, ledger: Ledger): Promise<StoredLease> {
   try {
-    return await prepareLease(request, () => shell.readCaller(env).owner, hypervisors, placement, shell)
+    return await prepareLease(request, () => shell.readCaller(env).owner, hypervisors, placement, shell, undefined, ledger)
   } catch (error) {
     if (error instanceof VmError) throw error
     throw new VmError(`could not check who owns ${vm}, so it was not replaced: ${errorText(error)}`, EXIT.unavailable, {cause: error})
@@ -83,18 +96,39 @@ export async function up(
   const {hypervisor} = platform
   if (!existsSync(worktree)) throw new VmError(`no worktree at ${worktree}`, EXIT.usage)
   if (baseState(hypervisor.listVms(), LEGACY_BASE) === 'running') throw new VmError(`${LEGACY_BASE} is running (a vm image step is using it); retry when it stops`, EXIT.inUse)
-  const taken = await takeLease(vm, {platform: id.platform, pr: id.pr, audio: BOOTED_MAC_AUDIO, window}, env, hypervisors, placementFor(platform, winCapacity), shell)
+  const ledger = createLedger()
+  const release = (): void => warnUnreleased(id, () => releaseHeld(id, hypervisor, ledger, shell))
+  const stopListening = onTeardownSignal(shell.signals, release)
+  const {checkpoint} = shell.signals
   try {
+    await takeLease(vm, {platform: id.platform, pr: id.pr, audio: BOOTED_MAC_AUDIO, window}, env, hypervisors, placementFor(platform, winCapacity), shell, ledger)
+    await checkpoint()
+    ledger.record(held => holdingInbox(held, createInbox(vm, shell.pullDir)))
     hypervisor.waitForAgent(vm)
+    await checkpoint()
+    platform.guest.copyCheckout(vm, worktree, profile.worktree.paths)
+    installFonts(vm, worktree, profile.fonts, shell.pullDir)
+    await checkpoint()
+    console.log(`${vm} up, worktree copied to ~/wt`)
+    platform.guest.prepare(vm, guestSetup(profile, true))
+    await checkpoint()
   } catch (error) {
-    destroyAfterFailedBoot(hypervisor, vm)
-    shell.store.release(taken)
+    release()
     throw error
+  } finally {
+    stopListening()
   }
-  platform.guest.copyCheckout(vm, worktree, profile.worktree.paths)
-  installFonts(vm, worktree, profile.fonts)
-  console.log(`${vm} up, worktree copied to ~/wt`)
-  platform.guest.prepare(vm, guestSetup(profile, true))
+}
+
+// A release that fails leaves the VM to vm down, so the warning names that command. The wait for the per-VM lock can fail too, and that warns as well.
+function warnUnreleased(id: VmId, release: () => TeardownFailure[]): void {
+  const vm = vmName(id)
+  const remedy = `Run vm down ${id.pr} ${id.platform}`
+  try {
+    release().forEach(failure => warn(`could not ${describeRelease(vm, failure.release)} after vm up stopped: ${failure.reason}${failure.release.kind === 'destroy-clone' ? `. ${remedy}` : ''}`))
+  } catch (error) {
+    warn(`could not delete ${vm} after vm up stopped: ${errorText(error)}. ${remedy}`)
+  }
 }
 
 function readOwnershipOrRefuse(vm: string, env: Env, hypervisor: IHypervisor, shell: LeaseShell) {
@@ -148,22 +182,21 @@ function relaunch(hypervisor: IHypervisor, id: VmId, window: boolean): void {
   hypervisor.launch(vm, {window, network: 'isolated'})
 }
 
-type DownShell = LeaseShell & {removeFonts: (vm: string) => void}
+type DownShell = LeaseShell & {slots: ISlotStore; pullDir: string; removeFonts: (vm: string) => void}
 
-const DOWN_SHELL: DownShell = {...FILE_SHELL, removeFonts}
+const DOWN_SHELL: DownShell = {...FILE_SHELL, slots: FILE_SLOTS, pullDir: PULL_DIR, removeFonts}
 
 // The owner check and the release run under one lock, so no other command of this vm takes the lease between them.
+// The fonts are a cache, not a resource the plan tracks, so they go only once the plan has run without a failure.
 export function down(hypervisor: IHypervisor, id: VmId, env: Env, shell: DownShell = DOWN_SHELL): void {
   requireMac(id, 'down')
   const vm = vmName(id)
   shell.lock.hold(id, () => {
     const checked = guardOwner(id, env, shell)
     const exists = hypervisor.listVms().some(entry => entry.name === vm)
-    if (exists) {
-      hypervisor.stop(vm)
-      hypervisor.destroy(vm)
-    }
-    checked.forEach(stored => shell.store.release(stored))
+    const held = holdingsOf({vm, clone: exists, leases: checked, slots: shell.slots.read().filter(slot => slot.vm === vm), pullDir: shell.pullDir})
+    const [failure] = applyTeardown(teardownPlan(held.acquired), {vm, hypervisor, held}, shell)
+    if (failure !== undefined) throw new VmError(failure.reason, failure.code)
     shell.removeFonts(vm)
     console.log(exists ? `${vm} deleted` : `${vm} does not exist`)
   })
@@ -325,7 +358,7 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
   switch (command.kind) {
     case 'up': {
       const profile = loadProfile()
-      await up(platform, command.id, command.worktree, command.window, env, profileFor(profile, platform.name), FILE_UP_SHELL, parseCapacity(profile.platforms.win?.licenses ?? 0), hypervisors)
+      await up(platform, command.id, command.worktree, command.window, env, profileFor(profile, platform.name), {...FILE_UP_SHELL, pullDir}, parseCapacity(profile.platforms.win?.licenses ?? 0), hypervisors)
       return 0
     }
     case 'exec':

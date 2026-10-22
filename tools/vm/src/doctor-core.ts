@@ -30,6 +30,7 @@ export type DoctorFacts = {
   profile: ProfileStatus
   disk: {freeBytes: number} | {error: string}
   legacy: {bareVms: readonly string[]; bareLeases: readonly string[]}
+  snapshots: {names: readonly string[]} | {error: string}
 }
 
 // A failed row carries the exit code vm doctor returns for it, so a failed row without a code does not type-check.
@@ -110,6 +111,23 @@ function legacyChecks(legacy: DoctorFacts['legacy']): Check[] {
   return [{name: 'bare names left', ok: true, detail: `${parts.join('; ')}. The bare-name compatibility code can go when none are left`, fix: 'stop or delete the bare VMs, and remove the bare lease files'}]
 }
 
+const SNAPSHOT_PREFIX = 'com.apple.TimeMachine.'
+
+export const parseLocalSnapshots = (listing: string): string[] =>
+  listing
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => line.startsWith(SNAPSHOT_PREFIX))
+
+// A deleted clone frees no space while a local snapshot still holds its blocks. The row informs and never fails, because
+// macOS can deny the query and the snapshots expire on their own.
+function snapshotCheck(snapshots: DoctorFacts['snapshots']): Check {
+  const fix = 'tmutil deletelocalsnapshots <date>'
+  if ('error' in snapshots) return {name: 'local snapshots', ok: true, detail: `could not list the local Time Machine snapshots: ${snapshots.error}`, fix}
+  if (snapshots.names.length === 0) return {name: 'local snapshots', ok: true, detail: 'none', fix}
+  return {name: 'local snapshots', ok: true, detail: `${snapshots.names.length} local Time Machine snapshots can hold the disk blocks of deleted clones: ${snapshots.names.join(', ')}`, fix}
+}
+
 export function diagnose(facts: DoctorFacts, now: Date): Check[] {
   const {requested} = facts
   if (requested !== undefined && !facts.enabled.includes(requested))
@@ -119,6 +137,7 @@ export function diagnose(facts: DoctorFacts, now: Date): Check[] {
     profileCheck(facts.profile),
     ...checked.flatMap(name => platformChecks(name, facts.perPlatform[name], now)),
     diskCheck(facts.disk),
+    snapshotCheck(facts.snapshots),
     ...legacyChecks(facts.legacy)
   ]
 }

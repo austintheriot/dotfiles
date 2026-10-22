@@ -1,7 +1,7 @@
 import {readdirSync} from 'node:fs'
-import {warn} from './proc'
+import {output, warn} from './proc'
 import {LEASE_DIR} from './config'
-import {diagnose, type Check, type DoctorFacts, type PlatformFacts} from './doctor-core'
+import {diagnose, parseLocalSnapshots, type Check, type DoctorFacts, type PlatformFacts} from './doctor-core'
 import {hostFreeBytes} from './leases'
 import {parseVmName, PLATFORM_NAMES, type PlatformName} from './naming'
 import type {Registry} from './platform/registry'
@@ -37,9 +37,19 @@ function platformFacts(registry: Registry, name: PlatformName): PlatformFacts | 
   return registry.platforms.mac?.doctorFacts()
 }
 
-export type DoctorShell = {freeBytes: () => number; leaseDir: string}
+const SNAPSHOT_QUERY_TIMEOUT_MS = 10_000
 
-export const HOST_SHELL: DoctorShell = {freeBytes: hostFreeBytes, leaseDir: LEASE_DIR}
+export type DoctorShell = {freeBytes: () => number; leaseDir: string; localSnapshots: () => string}
+
+export const HOST_SHELL: DoctorShell = {freeBytes: hostFreeBytes, leaseDir: LEASE_DIR, localSnapshots: () => output(['/usr/bin/tmutil', 'listlocalsnapshots', '/'], {timeoutMs: SNAPSHOT_QUERY_TIMEOUT_MS})}
+
+function snapshotFacts(shell: DoctorShell): DoctorFacts['snapshots'] {
+  try {
+    return {names: parseLocalSnapshots(shell.localSnapshots())}
+  } catch (error) {
+    return {error: errorText(error)}
+  }
+}
 
 function diskFacts(shell: DoctorShell): DoctorFacts['disk'] {
   try {
@@ -61,7 +71,8 @@ export function gatherFacts(env: Record<string, string | undefined>, registry: R
     perPlatform,
     profile: profileStatus(env),
     disk: diskFacts(shell),
-    legacy: {bareVms: bareVms(registry), bareLeases: bareLeases(shell.leaseDir)}
+    legacy: {bareVms: bareVms(registry), bareLeases: bareLeases(shell.leaseDir)},
+    snapshots: snapshotFacts(shell)
   }
 }
 

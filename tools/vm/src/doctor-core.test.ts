@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {bunTooOld, diagnose as diagnoseAt, type DoctorFacts, type MacHostFacts} from './doctor-core'
+import {bunTooOld, diagnose as diagnoseAt, parseLocalSnapshots, type DoctorFacts, type MacHostFacts} from './doctor-core'
 import {DISK} from './admission'
 import {EXIT} from './config'
 import type {ProfileStatus} from './profile-core'
@@ -38,6 +38,7 @@ const factsFor = (host: HostFactsWithProfile, extra: Partial<DoctorFacts> = {}):
     profile: hostProfile,
     disk: {freeBytes: 100 * GB},
     legacy: {bareVms: [], bareLeases: []},
+    snapshots: {names: []},
     ...extra
   }
 }
@@ -86,7 +87,8 @@ describe('diagnose', () => {
       ['loopback driver in base', EXIT.noInput],
       ['Google session', EXIT.noInput],
       ['vm on PATH', EXIT.unavailable],
-      ['free disk', EXIT.ioErr]
+      ['free disk', EXIT.ioErr],
+      ['local snapshots', 'ok']
     ])
     expect(diagnose(healthy, {disk: {error: 'EACCES'}}).find(check => check.name === 'free disk')).toMatchObject({ok: false, exit: EXIT.unavailable})
   })
@@ -246,5 +248,36 @@ describe('diagnose per platform', () => {
     expect(row).toMatchObject({ok: true})
     expect(row?.detail).toContain('pr-qa-12')
     expect(row?.detail).toContain('pr-qa-34.json')
+  })
+})
+
+describe('local snapshots', () => {
+  const row = (snapshots: DoctorFacts['snapshots']) => diagnose(healthy, {snapshots}).find(check => check.name === 'local snapshots')
+
+  test('reports no local snapshots as an ok row', () => {
+    expect(row({names: []})).toEqual({name: 'local snapshots', ok: true, detail: 'none', fix: 'tmutil deletelocalsnapshots <date>'})
+  })
+
+  test('names the local snapshots that can hold the blocks of deleted clones, as an ok row', () => {
+    expect(row({names: ['com.apple.TimeMachine.2026-10-21-101010.local', 'com.apple.TimeMachine.2026-10-22-090000.local']})).toEqual({
+      name: 'local snapshots',
+      ok: true,
+      detail: '2 local Time Machine snapshots can hold the disk blocks of deleted clones: com.apple.TimeMachine.2026-10-21-101010.local, com.apple.TimeMachine.2026-10-22-090000.local',
+      fix: 'tmutil deletelocalsnapshots <date>'
+    })
+  })
+
+  test('says the query failed in an ok row, because the snapshots are information and not a requirement', () => {
+    expect(row({error: 'tmutil: not found'})).toMatchObject({ok: true, detail: 'could not list the local Time Machine snapshots: tmutil: not found'})
+  })
+})
+
+describe('parseLocalSnapshots', () => {
+  test('reads the snapshot names from the tmutil listing and skips its heading', () => {
+    expect(parseLocalSnapshots('Snapshots for disk /:\ncom.apple.TimeMachine.2026-10-21-101010.local\n\n')).toEqual(['com.apple.TimeMachine.2026-10-21-101010.local'])
+  })
+
+  test('is empty for a listing with no snapshot', () => {
+    expect(parseLocalSnapshots('Snapshots for disk /:\n')).toEqual([])
   })
 })

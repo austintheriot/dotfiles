@@ -107,7 +107,7 @@ When one platform fails, `vm list` prints `WARNING: <platform> VMs are not liste
 
 `vm doctor` prints one row for each check to stdout, not to stderr. A passing row starts with `ok`. A failing row starts with `MISSING` and is followed by a `fix:` line. The last line says that the host is ready, or counts the missing pieces.
 
-Without a platform, `vm doctor` checks the profile, each platform that the profile enables, the free disk, and any bare names left from before the rename (see [Migration](#migration)). With a platform, it checks that platform in full.
+Without a platform, `vm doctor` checks the profile, each platform that the profile enables, the free disk, and the local Time Machine snapshots. It also reports any bare names left from before the rename (see [Migration](#migration)). A local snapshot can hold the disk blocks of a deleted clone, so the space does not come back until the snapshot goes. The `local snapshots` row is always `ok`. When `tmutil listlocalsnapshots /` fails, the row says that the query failed. With a platform, it checks that platform in full.
 
 If no row fails, the exit code is 0. If a row fails, the exit code is the code of the first failing row. Every failing row carries a code.
 

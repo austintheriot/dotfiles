@@ -66,7 +66,7 @@ afterEach(() => {
   rmSync(leaseDir, {recursive: true, force: true})
 })
 
-const shell = (overrides: Partial<DoctorShell> = {}): DoctorShell => ({freeBytes: () => 50 * 1024 ** 3, leaseDir, ...overrides})
+const shell = (overrides: Partial<DoctorShell> = {}): DoctorShell => ({freeBytes: () => 50 * 1024 ** 3, leaseDir, localSnapshots: () => 'Snapshots for disk /:\n', ...overrides})
 const env = {VM_PROFILE: '/nonexistent/profile.json'}
 const macRegistry = (vms: HypervisorVm[] = []) => buildRegistry(['mac'], {mac: () => fakeMac(() => vms)})
 
@@ -135,6 +135,20 @@ describe('checkedPlatforms', () => {
     const registry = buildRegistry(['mac', 'win'], {mac: () => fakeMac(() => [])})
     expect(checkedPlatforms(registry, undefined)).toEqual(['mac', 'win'])
     expect(checkedPlatforms(registry, 'win')).toEqual(['win'])
+  })
+})
+
+describe('gatherFacts local snapshots', () => {
+  test('reads the snapshot names from the listing', () => {
+    const facts = gatherFacts(env, macRegistry(), undefined, shell({localSnapshots: () => 'Snapshots for disk /:\ncom.apple.TimeMachine.2026-10-21-101010.local\n'}))
+    expect(facts.snapshots).toEqual({names: ['com.apple.TimeMachine.2026-10-21-101010.local']})
+  })
+
+  test('turns a failed listing into an error fact, so the other rows still print', () => {
+    const facts = gatherFacts(env, macRegistry(), undefined, shell({localSnapshots: () => {
+      throw new Error('tmutil: not found')
+    }}))
+    expect(facts.snapshots).toEqual({error: 'tmutil: not found'})
   })
 })
 

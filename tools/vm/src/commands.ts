@@ -9,12 +9,13 @@ import {BOOTED_MAC_AUDIO, baseState, confirmStopped, describeVms, formatVmList, 
 import {admitRelaunch, FILE_LEASES, FILE_SHELL, FILE_UP_SHELL, guardOwner, prepareLease, processTable, type LeaseShell, type Placement, type UpRequest, type UpShell} from './leases'
 import type {Hypervisors, IHypervisor, IPlatform} from './platform/types'
 import {hypervisorOf} from './platform/registry'
-import {profileFor, type PlatformProfile, type Profile} from './profile-core'
+import {DEFAULT_PROFILE, profileFor, type PlatformProfile, type Profile} from './profile-core'
 import {errorText, VmError} from './errors'
 import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn} from './proc'
 import {readRecordingStep} from './recording-step'
 import type {GuestSetup} from './vm-types'
 import {fontCopies} from './fonts'
+import {confinedPullDir, readInbox, writeNoFollow} from './host-files'
 
 type Env = Record<string, string | undefined>
 
@@ -168,12 +169,29 @@ export function down(hypervisor: IHypervisor, id: VmId, env: Env, shell: DownShe
   })
 }
 
-function pull(platform: IPlatform, id: VmId, path: string, to: string | undefined): void {
+// A bad profile must not break a pull, so it falls back to the default roots: only PULL_DIR, which fails closed.
+function hostRootsOf(loadProfile: () => Profile): readonly string[] {
+  try {
+    return loadProfile().hostRoots
+  } catch (error) {
+    if (!(error instanceof VmError)) throw error
+    warn(`${error.message}; vm pull --to accepts only ${PULL_DIR} until the profile is fixed`)
+    return DEFAULT_PROFILE.hostRoots
+  }
+}
+
+function pull(platform: IPlatform, id: VmId, path: string, to: string | undefined, loadProfile: () => Profile): void {
   const vm = vmName(id)
-  mkdirSync(to ?? PULL_DIR, {recursive: true})
-  const target = to === undefined ? join(PULL_DIR, `${vm}-${basename(path)}`) : join(to, basename(path))
-  platform.guest.pull(vm, path, target)
-  console.log(target)
+  const dir = confinedPullDir(to, to === undefined ? [] : hostRootsOf(loadProfile))
+  const name = to === undefined ? `${vm}-${basename(path)}` : basename(path)
+  writeNoFollow(join(dir, name), tempFile => platform.guest.pull(vm, path, tempFile))
+  // stdout keeps the path the caller named, not the canonical one (/tmp, not /private/tmp), so callers can match it.
+  console.log(join(to ?? PULL_DIR, name))
+}
+
+function push(platform: IPlatform, id: VmId, name: string, to: string | undefined): void {
+  const vm = vmName(id)
+  console.log(platform.guest.push(vm, readInbox(vm, name), to))
 }
 
 export function orderedSegments(files: readonly string[], segmentIndex: IPlatform['recorder']['segmentIndex']): string[] {
@@ -320,10 +338,11 @@ export async function execute(
           return command.target satisfies never
       }
     case 'pull':
-      pull(platform, command.id, command.path, command.to)
+      pull(platform, command.id, command.path, command.to, loadProfile)
       return 0
     case 'push':
-      throw new VmError('vm push is not available in this build', EXIT.unavailable)
+      push(platform, command.id, command.name, command.to)
+      return 0
     case 'record-start':
       return platform.recorder.start(vmName(command.id), command.step, command.caption)
     case 'record-stop':

@@ -1,9 +1,10 @@
 import {afterAll, beforeAll, describe, expect, test} from 'bun:test'
 import {createHash} from 'node:crypto'
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs'
-import {tmpdir} from 'node:os'
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {homedir} from 'node:os'
 import {join} from 'node:path'
-import {PULL_DIR, videoDir} from '../src/config'
+import {EXIT, PULL_DIR, videoDir} from '../src/config'
+import {inboxDir} from '../src/host-paths'
 import {bringDown, bringUp, leaseFileExists, RESERVED_VM, runVm, runVmThroughHead, skipUnless, tartHasVm, vmArgs, withVm, type Target} from './harness'
 
 const target: Target = {platform: 'mac'}
@@ -14,6 +15,10 @@ const guestHash = (output: Uint8Array) => decode(output).trim().split(/\s+/)[0] 
 const exec = (command: string, stdin?: Uint8Array) => runVm(vmArgs('exec', target, [command]), stdin === undefined ? {} : {stdin})
 const shellQuote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+const pullDestination = () => {
+  mkdirSync(PULL_DIR, {recursive: true})
+  return mkdtempSync(join(PULL_DIR, 'vm-contract-pull-'))
+}
 
 describe.skipIf(skipReason !== undefined)('mac contract: lifecycle', () => {
   test('up then down leaves no VM and no lease', async () => {
@@ -91,7 +96,7 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
   test('pull copies a guest file byte for byte', async () => {
     const written = await exec('head -c 4096 /dev/urandom > /tmp/contract-pull.bin && shasum -a 256 < /tmp/contract-pull.bin')
     expect(written.code).toBe(0)
-    const destination = mkdtempSync(join(tmpdir(), 'vm-contract-pull-'))
+    const destination = pullDestination()
     try {
       const pulled = await runVm(vmArgs('pull', target, ['/tmp/contract-pull.bin', '--to', destination]))
       expect(pulled.code).toBe(0)
@@ -99,6 +104,37 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
     } finally {
       rmSync(destination, {recursive: true, force: true})
     }
+  })
+
+  test('push from the inbox then pull back returns the same bytes', async () => {
+    const inbox = inboxDir(RESERVED_VM)
+    mkdirSync(inbox, {recursive: true})
+    const sent = crypto.getRandomValues(new Uint8Array(256 * 1024))
+    writeFileSync(join(inbox, 'contract-push.bin'), sent)
+    const destination = pullDestination()
+    try {
+      const pushed = await runVm(vmArgs('push', target, ['contract-push.bin']))
+      expect(pushed.code).toBe(0)
+      const lines = decode(pushed.stdout).split('\n')
+      expect(lines.length).toBe(2)
+      expect(lines[1]).toBe('')
+      const guestPath = lines[0] ?? ''
+      expect(guestPath).toEndWith('/xfer/contract-push.bin')
+      const hashed = await exec(`shasum -a 256 < ${shellQuote(guestPath)}`)
+      expect(guestHash(hashed.stdout)).toBe(sha256(sent))
+      const pulled = await runVm(vmArgs('pull', target, [guestPath, '--to', destination]))
+      expect(pulled.code).toBe(0)
+      expect(sha256(readFileSync(join(destination, 'contract-push.bin')))).toBe(sha256(sent))
+    } finally {
+      rmSync(join(inbox, 'contract-push.bin'), {force: true})
+      rmSync(destination, {recursive: true, force: true})
+    }
+  })
+
+  test('pull --to ~/.claude exits 64', async () => {
+    const pulled = await runVm(vmArgs('pull', target, ['/etc/hosts', '--to', join(homedir(), '.claude')]))
+    expect(pulled.code).toBe(EXIT.usage)
+    expect(pulled.stderr).toContain('.claude')
   })
 
   test('a 3 second recording step becomes an MP4 with one video stream', async () => {

@@ -1,10 +1,11 @@
-import {describe, expect, test} from 'bun:test'
-import {existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync} from 'node:fs'
+import {describe, expect, spyOn, test} from 'bun:test'
+import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import type {Command} from './args'
 import {commandPlatform, destroyAfterFailedBoot, down, execute, orderedSegments, ownedVm, removeFonts, restart, unbuiltOptionRefusal, up} from './commands'
 import {EXIT, fontsDir} from './config'
+import {inboxDir} from './host-paths'
 import {VmError} from './errors'
 import {leaseId, type Audio, type Lease, type Owner, type Proc, type StoredLease} from './lease'
 import {callerFrom} from './leases'
@@ -541,7 +542,6 @@ describe('execute', () => {
 
 describe('execute for commands this build cannot run yet', () => {
   const unavailable: Exclude<Command, {kind: 'doctor'}>[] = [
-    {kind: 'push', id: MAC_7, name: 'a.png'},
     {kind: 'exec', id: WIN_7, commandLine: 'ls', target: {platform: 'win', token: 'standard'}},
     {kind: 'image-audio', platform: 'mac'},
     {kind: 'list', json: true},
@@ -625,5 +625,98 @@ describe('image warm on a platform with no warm installs', () => {
     )
     expect(error instanceof VmError ? error.message : undefined).toBe('the vm profile defines no warm step for mac, so there is nothing to warm')
     expect(error instanceof VmError ? error.exitCode : undefined).toBe(EXIT.config)
+  })
+})
+
+const printedBy = async (action: () => Promise<unknown>): Promise<string[]> => {
+  const log = spyOn(console, 'log').mockImplementation(() => {})
+  try {
+    await action()
+    return log.mock.calls.map(call => String(call[0]))
+  } finally {
+    log.mockRestore()
+  }
+}
+
+const profileWithRoots = (hostRoots: string[]) => (): Profile => ({...DEFAULT_PROFILE, hostRoots})
+
+describe('execute pull', () => {
+  test('writes the guest file under a host root and prints the host path', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'vm-pull-root-')))
+    try {
+      const pulled: string[] = []
+      const pull: IPlatform['guest']['pull'] = (vm, guestPath, hostFile) => {
+        pulled.push(`${vm} ${guestPath}`)
+        writeFileSync(hostFile, 'guest bytes')
+      }
+      const platform: IPlatform = {...untouchedPlatform, guest: {...untouchedPlatform.guest, pull}}
+      const printed = await printedBy(() => execute({kind: 'pull', id: MAC_7, path: '/tmp/shot.png', to: root}, {}, profileWithRoots([root]), platform, () => {}))
+      expect(pulled).toEqual(['pr-qa-7-mac /tmp/shot.png'])
+      expect(printed).toEqual([join(root, 'shot.png')])
+      expect(readFileSync(join(root, 'shot.png'), 'utf8')).toBe('guest bytes')
+    } finally {
+      rmSync(root, {recursive: true, force: true})
+    }
+  })
+
+  test('exits 64 and never reads the guest when --to is outside every root', async () => {
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), 'vm-pull-outside-')))
+    try {
+      const error = await rejectionOf(() => execute({kind: 'pull', id: MAC_7, path: '/tmp/shot.png', to: outside}, {}, profileWithRoots([]), untouchedPlatform, () => {}))
+      expect(error.exitCode).toBe(EXIT.usage)
+      expect(error.message).toContain(outside)
+    } finally {
+      rmSync(outside, {recursive: true, force: true})
+    }
+  })
+
+  test('falls back to the pull directory alone when the profile is invalid', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'vm-pull-root-')))
+    try {
+      const badProfile = (): Profile => {
+        throw new VmError('the vm profile /p is invalid: not JSON', EXIT.config)
+      }
+      const error = await rejectionOf(() => execute({kind: 'pull', id: MAC_7, path: '/tmp/shot.png', to: root}, {}, badProfile, untouchedPlatform, () => {}))
+      expect(error.exitCode).toBe(EXIT.usage)
+    } finally {
+      rmSync(root, {recursive: true, force: true})
+    }
+  })
+})
+
+describe('execute push', () => {
+  const PUSH_ID = {pr: 990123, platform: 'mac'} as const
+  const inbox = inboxDir(vmName(PUSH_ID))
+
+  test('copies a file from the inbox into the VM and prints only the guest path', async () => {
+    mkdirSync(inbox, {recursive: true})
+    try {
+      writeFileSync(join(inbox, 'shot.png'), 'x')
+      const pushed: string[] = []
+      const push: IPlatform['guest']['push'] = (vm, hostFile, guestDir) => {
+        pushed.push(`${vm} ${hostFile} ${String(guestDir)}`)
+        return '/Users/admin/xfer/shot.png'
+      }
+      const platform: IPlatform = {...untouchedPlatform, guest: {...untouchedPlatform.guest, push}}
+      const printed = await printedBy(() => execute({kind: 'push', id: PUSH_ID, name: 'shot.png'}, {}, noProfile, platform, () => {}))
+      expect(pushed).toEqual([`pr-qa-990123-mac ${join(inbox, 'shot.png')} undefined`])
+      expect(printed).toEqual(['/Users/admin/xfer/shot.png'])
+    } finally {
+      rmSync(join(inbox, '..'), {recursive: true, force: true})
+    }
+  })
+
+  test('exits 64 and copies nothing when the inbox entry is a symlink', async () => {
+    mkdirSync(inbox, {recursive: true})
+    const outside = mkdtempSync(join(tmpdir(), 'vm-push-outside-'))
+    try {
+      writeFileSync(join(outside, 'secret'), 'x')
+      symlinkSync(join(outside, 'secret'), join(inbox, 'shot.png'))
+      const error = await rejectionOf(() => execute({kind: 'push', id: PUSH_ID, name: 'shot.png'}, {}, noProfile, untouchedPlatform, () => {}))
+      expect(error.exitCode).toBe(EXIT.usage)
+    } finally {
+      rmSync(join(inbox, '..'), {recursive: true, force: true})
+      rmSync(outside, {recursive: true, force: true})
+    }
   })
 })

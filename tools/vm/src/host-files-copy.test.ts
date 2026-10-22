@@ -240,7 +240,7 @@ describe('the copy contracts are synchronous and need proven inputs', () => {
     const asyncFill: Parameters<typeof writeNoFollow>[2] = async () => COPY_COMPLETE
     // @ts-expect-error an async guest pull would let writeNoFollow rename and close before the copy ends
     const asyncPull: IGuest['pull'] = async () => COPY_COMPLETE
-    // @ts-expect-error a plain string has not passed pullTargetDecision
+    // @ts-expect-error a plain string has not passed pinnedDirDecision
     const uncheckedDir: Parameters<typeof writeNoFollow>[0] = '/tmp'
     // @ts-expect-error a plain string has not passed fileNameDecision
     const uncheckedName: Parameters<IGuest['push']>[1]['name'] = 'shot.png'

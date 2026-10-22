@@ -12,7 +12,7 @@ import {
   inboxDir,
   inboxFileDecision,
   placedFileDecision,
-  pullTargetDecision,
+  pinnedDirDecision,
   realDirectoryDecision,
   replaceTargetDecision,
   singleLinkFileDecision,
@@ -264,7 +264,7 @@ function makeDirectory(path: string, mode: number): void {
 function pinnedVmDir(vm: string, root: string): CanonicalDir {
   for (const dir of [root, join(root, vm)]) requireRealDirectory(dir)
   const canonicalRoot = realpathSync(root)
-  const decision = pullTargetDecision({canonicalDir: join(canonicalRoot, vm), isDirectory: true, allowedRoots: [canonicalRoot]})
+  const decision = pinnedDirDecision({root: canonicalRoot, dir: join(canonicalRoot, vm)})
   if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
   return decision.dir
 }
@@ -340,7 +340,7 @@ export function removeVmDirectory(path: string): void {
   if (lstatOrUndefined(root) === undefined) return
   requireRealDirectory(root)
   const canonicalRoot = realpathSync(root)
-  const decision = pullTargetDecision({canonicalDir: canonicalRoot, isDirectory: true, allowedRoots: [canonicalRoot]})
+  const decision = pinnedDirDecision({root: canonicalRoot, dir: canonicalRoot})
   if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
   inDirectory(decision.dir, () => {
     try {
@@ -361,7 +361,7 @@ export function existingVideoDir(vm: string, dropRoot: string): CanonicalDir {
   requireRealDirectory(dropRoot, EXIT.noInput)
   requireRealDirectory(join(dropRoot, name), EXIT.noInput)
   const canonicalRoot = realpathSync(dropRoot)
-  const decision = pullTargetDecision({canonicalDir: join(canonicalRoot, name), isDirectory: true, allowedRoots: [canonicalRoot]})
+  const decision = pinnedDirDecision({root: canonicalRoot, dir: join(canonicalRoot, name)})
   if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
   return decision.dir
 }
@@ -380,7 +380,7 @@ function removeTree(dir: CanonicalDir, entry: string): void {
     })
   )
   if (!isDirectory) return
-  const decision = pullTargetDecision({canonicalDir: join(dir, entry), isDirectory: true, allowedRoots: [dir]})
+  const decision = pinnedDirDecision({root: dir, dir: join(dir, entry)})
   if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
   const child = decision.dir
   deleting(dir, entry, () => inDirectory(child, () => readdirSync('.'))).forEach(name => removeTree(child, name))
@@ -411,7 +411,7 @@ export function freshSourcesDir(video: CanonicalDir): CanonicalDir {
     mkdirSync(VIDEO_SOURCES, {mode: 0o700})
     enforce(realDirectory(VIDEO_SOURCES))
   })
-  const decision = pullTargetDecision({canonicalDir: join(video, VIDEO_SOURCES), isDirectory: true, allowedRoots: [video]})
+  const decision = pinnedDirDecision({root: video, dir: join(video, VIDEO_SOURCES)})
   if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
   return decision.dir
 }
@@ -447,7 +447,7 @@ export function pinnedPullRoot(root: string = PULL_DIR): CanonicalDir {
   mkdirSync(root, {recursive: true})
   requireRealDirectory(root)
   const canonicalRoot = realpathSync(root)
-  const decision = pullTargetDecision({canonicalDir: canonicalRoot, isDirectory: true, allowedRoots: [canonicalRoot]})
+  const decision = pinnedDirDecision({root: canonicalRoot, dir: canonicalRoot})
   if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
   return decision.dir
 }
@@ -477,7 +477,7 @@ function dropDirectory(home: string, dir: string, inspect: (path: string) => Dir
 }
 
 const pinnedIn = (root: string, path: string): CanonicalDir => {
-  const decision = pullTargetDecision({canonicalDir: path, isDirectory: true, allowedRoots: [root]})
+  const decision = pinnedDirDecision({root, dir: path})
   if (!decision.ok) throw new VmError(decision.reason, EXIT.ioErr)
   return decision.dir
 }
@@ -519,7 +519,7 @@ export function writeImageSummary(vm: string, line: string, root: string = PULL_
 function pinnedFontsDir(vm: string, root: string): CanonicalDir {
   const vmDir = pinnedVmDir(vm, root)
   requireRealDirectory(join(vmDir, FONTS))
-  const decision = pullTargetDecision({canonicalDir: join(vmDir, FONTS), isDirectory: true, allowedRoots: [vmDir]})
+  const decision = pinnedDirDecision({root: vmDir, dir: join(vmDir, FONTS)})
   if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
   return decision.dir
 }
@@ -532,7 +532,7 @@ export function installFontFiles(vm: string, root: string, files: readonly {from
 export function keptStepDir(video: CanonicalDir, step: StepName): CanonicalDir {
   const path = join(video, `step-${step}`)
   requireRealDirectory(path, EXIT.noInput)
-  const decision = pullTargetDecision({canonicalDir: path, isDirectory: true, allowedRoots: [video]})
+  const decision = pinnedDirDecision({root: video, dir: path})
   if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
   return decision.dir
 }
@@ -540,7 +540,7 @@ export function keptStepDir(video: CanonicalDir, step: StepName): CanonicalDir {
 // vm render runs inside the sandbox, which cannot write the drop root, so its work directory sits in the pull directory.
 export function createRenderDir(pullRoot: CanonicalDir, vm: string): CanonicalDir {
   const name = inDirectory(pullRoot, () => mkdtempSync(`${requireFileName(vm)}-render-`))
-  const decision = pullTargetDecision({canonicalDir: join(pullRoot, name), isDirectory: true, allowedRoots: [pullRoot]})
+  const decision = pinnedDirDecision({root: pullRoot, dir: join(pullRoot, name)})
   if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
   return decision.dir
 }

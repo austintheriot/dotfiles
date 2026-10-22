@@ -6,7 +6,8 @@ export type DirectoryKind = 'none' | 'directory' | 'symlink' | 'other'
 declare const canonicalDirBrand: unique symbol
 declare const fileNameBrand: unique symbol
 
-// Only pullTargetDecision makes a CanonicalDir, from a path the shell resolved with realpath, so a holder has proof the path passed the root rules.
+// Only pinnedDirDecision makes a CanonicalDir, so a holder has proof that the path is inside its root and has no .git or .claude
+// segment. The text is not resolved: inDirectory compares realpath('.') with it before each write, and a mismatch exits 64.
 export type CanonicalDir = string & {readonly [canonicalDirBrand]: true}
 // Only fileNameDecision makes a FileName, so a holder has proof the name passed the host name rules.
 export type FileName = string & {readonly [fileNameBrand]: true}
@@ -73,17 +74,11 @@ export function fileNameDecision(name: string): NameDecision {
   return {ok: true, name: name as FileName}
 }
 
-export function pullTargetDecision(input: {canonicalDir: string; isDirectory: boolean; allowedRoots: string[]}): PinnedDir {
-  const {canonicalDir, isDirectory, allowedRoots} = input
-  if (!isDirectory) return {ok: false, reason: `${canonicalDir} is not a directory`}
-  if (canonicalDir.split('/').some(isGuardedName)) {
-    return {ok: false, reason: `refusing ${canonicalDir}: vm never writes under a .git or .claude directory`}
-  }
-  if (!allowedRoots.some(root => isInside(canonicalDir, root))) {
-    const roots = allowedRoots.length === 0 ? 'none' : allowedRoots.join(', ')
-    return {ok: false, reason: `refusing ${canonicalDir}: it is outside every allowed root (${roots})`}
-  }
-  return {ok: true, dir: canonicalDir as CanonicalDir}
+export function pinnedDirDecision(input: {root: string; dir: string}): PinnedDir {
+  const {root, dir} = input
+  if (dir.split('/').some(isGuardedName)) return {ok: false, reason: `refusing ${dir}: vm never writes under a .git or .claude directory`}
+  if (!isInside(dir, root)) return {ok: false, reason: `refusing ${dir}: it is outside ${root}`}
+  return {ok: true, dir: dir as CanonicalDir}
 }
 
 // vm writes a file it owns, such as the image summary, through a rename. A rename replaces a symlink or a hard link at

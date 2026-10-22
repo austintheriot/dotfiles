@@ -1,9 +1,7 @@
 import {describe, expect, test} from 'bun:test'
 import {join} from 'node:path'
 import {dropRootFor, PULL_DIR} from './config'
-import {dropChain, dropChainDecision, expiredDropEntries, fileNameDecision, fileTargetDecision, inboxDir, inboxFileDecision, pullTarget, pullTargetDecision, realDirectoryDecision, replaceTargetDecision, singleLinkFileDecision, type DirectoryFacts} from './host-paths'
-
-const ROOTS = ['/tmp/pr-review-qa', '/Users/qa/projects']
+import {dropChain, dropChainDecision, expiredDropEntries, fileNameDecision, fileTargetDecision, inboxDir, inboxFileDecision, pinnedDirDecision, pullTarget, realDirectoryDecision, replaceTargetDecision, singleLinkFileDecision, type DirectoryFacts} from './host-paths'
 
 describe('inboxDir', () => {
   test('names the inbox of one VM under the pull directory', () => {
@@ -11,54 +9,30 @@ describe('inboxDir', () => {
   })
 })
 
-describe('pullTargetDecision', () => {
-  test('allows a directory under the pull directory', () => {
-    const decision = pullTargetDecision({canonicalDir: '/tmp/pr-review-qa/unit-1', isDirectory: true, allowedRoots: ROOTS})
-    expect(decision.ok ? String(decision.dir) : decision.reason).toBe('/tmp/pr-review-qa/unit-1')
+describe('pinnedDirDecision', () => {
+  const ROOT = '/Users/qa/Library/Caches/vm/drop'
+
+  test('allows the root and a directory under it', () => {
+    const decision = pinnedDirDecision({root: ROOT, dir: `${ROOT}/pr-qa-7-mac`})
+    expect(decision.ok ? String(decision.dir) : decision.reason).toBe(`${ROOT}/pr-qa-7-mac`)
+    expect(pinnedDirDecision({root: ROOT, dir: ROOT}).ok).toBe(true)
   })
 
-  test('allows an allowed root itself', () => {
-    expect(pullTargetDecision({canonicalDir: '/tmp/pr-review-qa', isDirectory: true, allowedRoots: ROOTS}).ok).toBe(true)
+  test('refuses a directory outside the root, a sibling whose name starts with the root name included, and names both', () => {
+    for (const dir of ['/Users/qa/Documents', `${ROOT}-old`]) {
+      expect(pinnedDirDecision({root: ROOT, dir})).toEqual({ok: false, reason: `refusing ${dir}: it is outside ${ROOT}`})
+    }
   })
 
-  test('allows a directory under a second allowed root', () => {
-    expect(pullTargetDecision({canonicalDir: '/Users/qa/projects/review/shots', isDirectory: true, allowedRoots: ROOTS}).ok).toBe(true)
-  })
-
-  test('refuses a directory outside every root and names the roots', () => {
-    const decision = pullTargetDecision({canonicalDir: '/Users/qa/Documents', isDirectory: true, allowedRoots: ROOTS})
-    expect(decision.ok).toBe(false)
-    expect(decision.ok ? '' : decision.reason).toContain('/tmp/pr-review-qa, /Users/qa/projects')
-  })
-
-  test('refuses a sibling whose name starts with a root name', () => {
-    expect(pullTargetDecision({canonicalDir: '/Users/qa/projects-old', isDirectory: true, allowedRoots: ROOTS}).ok).toBe(false)
-  })
-
-  test('refuses a .git or .claude path segment under an allowed root', () => {
-    for (const canonicalDir of ['/Users/qa/projects/x/.git/hooks', '/Users/qa/projects/x/.claude/hooks', '/Users/qa/projects/x/.git']) {
-      const decision = pullTargetDecision({canonicalDir, isDirectory: true, allowedRoots: ROOTS})
+  test('refuses a .git or .claude path segment in any letter case, because APFS ignores case', () => {
+    for (const dir of [`${ROOT}/x/.git`, `${ROOT}/x/.claude/hooks`, `${ROOT}/x/.GIT`, `${ROOT}/.Claude`]) {
+      const decision = pinnedDirDecision({root: ROOT, dir})
       expect(decision.ok ? 'allowed' : decision.reason).toContain('.git or .claude')
     }
   })
 
-  test('refuses a .GIT or .Claude segment in any letter case, because APFS ignores case', () => {
-    for (const canonicalDir of ['/Users/qa/projects/x/.GIT/hooks', '/Users/qa/projects/x/.Claude']) {
-      expect(pullTargetDecision({canonicalDir, isDirectory: true, allowedRoots: ROOTS}).ok).toBe(false)
-    }
-  })
-
   test('allows a segment that only contains .git in its name', () => {
-    expect(pullTargetDecision({canonicalDir: '/Users/qa/projects/x.github', isDirectory: true, allowedRoots: ROOTS}).ok).toBe(true)
-  })
-
-  test('refuses a target that is not a directory', () => {
-    const decision = pullTargetDecision({canonicalDir: '/tmp/pr-review-qa/shot.png', isDirectory: false, allowedRoots: ROOTS})
-    expect(decision.ok ? 'allowed' : decision.reason).toContain('not a directory')
-  })
-
-  test('refuses everything when no root is allowed', () => {
-    expect(pullTargetDecision({canonicalDir: '/tmp/pr-review-qa', isDirectory: true, allowedRoots: []}).ok).toBe(false)
+    expect(pinnedDirDecision({root: ROOT, dir: `${ROOT}/x.github`}).ok).toBe(true)
   })
 })
 

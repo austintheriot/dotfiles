@@ -127,7 +127,7 @@ These lines are a contract, because scripts parse them.
 | Output | Where | Form |
 |---|---|---|
 | `image: <versions>` | stdout of `vm up` and `vm restart` | One line: `image: macOS <version>, Chrome <version>, node <version>, bun <version>, cliclick <version>, image provisioned <date or unknown>`. When the version query fails, the line is `image: unknown: the version query failed`. The same text, without `image: `, goes to `/tmp/pr-review-qa/<vm>-image.txt` |
-| `WARNING: <reason>` | stderr | One line for each unexpected case. Examples: the Google session is signed out, the base image needs `vm image grant mac`, a render has an input warning, and `vm list` skipped a platform. One line has a different form: `<vm> ready. WARNING: Chrome did not open port <port>, so qa-browser will fail` |
+| `WARNING: <reason>` | stderr | One line for each unexpected case. Examples: the Google session is signed out, the base image needs `vm image grant mac`, a render has an input warning, and `vm list` skipped a platform. When Chrome does not open its port, `vm up` prints `<vm> ready` and then `WARNING: Chrome did not open port <port>, so qa-browser will fail` on its own line |
 | `vm record stop` | stdout | The path of the MP4, and nothing else. When the render fails, stdout is empty |
 | `vm push` | stdout | One line: the guest path |
 | `vm pull` | stdout | One line: the host path, as you named the directory (`/tmp/...`, not `/private/tmp/...`) |

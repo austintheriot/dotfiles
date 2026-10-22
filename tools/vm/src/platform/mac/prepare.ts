@@ -92,6 +92,14 @@ function reportImage(vm: string): void {
   console.log(`image: ${line}`)
 }
 
+export type ReadyReport = {stdout: string[]; stderr: string[]}
+
+// Callers match lines that start with WARNING:, so the warning never shares a line with the ready note.
+export function readyReport(vm: string, chromeStarted: boolean): ReadyReport {
+  if (chromeStarted) return {stdout: [`${vm} ready, Chrome on port ${CHROME_PORT}`], stderr: []}
+  return {stdout: [], stderr: [`${vm} ready`, `WARNING: Chrome did not open port ${CHROME_PORT}, so qa-browser will fail`]}
+}
+
 export function prepareGuest(vm: string, setup: GuestSetup): void {
   if (setup.freshClone) {
     copyVideoTools(vm)
@@ -104,10 +112,11 @@ export function prepareGuest(vm: string, setup: GuestSetup): void {
   ensureDisplayMode(vm)
   ensureCliclick(vm)
   quitStrayChrome(vm)
-  if (startChrome(vm, setup.mediaOrigins)) {
-    console.log(`${vm} ready, Chrome on port ${CHROME_PORT}`)
-    reportGoogleSession(vm, {record: setup.freshClone})
-  } else console.error(`${vm} ready. WARNING: Chrome did not open port ${CHROME_PORT}, so qa-browser will fail`)
+  const chromeStarted = startChrome(vm, setup.mediaOrigins)
+  const report = readyReport(vm, chromeStarted)
+  report.stdout.forEach(line => console.log(line))
+  report.stderr.forEach(line => console.error(line))
+  if (chromeStarted) reportGoogleSession(vm, {record: setup.freshClone})
   reportImage(vm)
   reportStepWarnings()
 }

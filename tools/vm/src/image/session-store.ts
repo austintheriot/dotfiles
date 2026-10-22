@@ -1,9 +1,8 @@
 import {createCipheriv, createDecipheriv, randomBytes} from 'node:crypto'
 import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs'
-import {userInfo} from 'node:os'
 import {dirname} from 'node:path'
 import {EXIT, SESSION_KEY_SERVICE} from '../config'
-import {SESSION_FILE} from '../host-home'
+import {SESSION_FILE, USER_NAME} from '../host-home'
 import {VmError} from '../errors'
 import {run} from '../proc'
 import {parseSessionRecord, type Parsed, type SessionRecord} from './session'
@@ -36,7 +35,7 @@ export function parseKeyHex(text: string): Buffer | undefined {
 }
 
 export type KeychainItem = {service: string; account: string}
-export const sessionKeyItem = (): KeychainItem => ({service: SESSION_KEY_SERVICE, account: userInfo().username})
+export const sessionKeyItem = (): KeychainItem => ({service: SESSION_KEY_SERVICE, account: USER_NAME})
 
 const ITEM_NOT_FOUND = 44
 const PLAIN_NAME = /^[A-Za-z0-9._-]+$/

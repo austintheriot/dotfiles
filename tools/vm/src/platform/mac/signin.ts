@@ -1,4 +1,3 @@
-import {userInfo} from 'node:os'
 import {quitChrome, startChrome} from './chrome'
 import {EXIT, SESSION_KEY_SERVICE} from '../../config'
 import {readBaseImageState, updateBaseImageState} from '../../image/host-state'
@@ -12,6 +11,7 @@ import {writeMarker} from './base-image'
 import {copyGuestTools, exportCookies, importCookies, openTab, probeGoogle} from './guest-tools'
 import {selectSessionCookies, type GoogleSessionState, type KeepCookie} from '../../image/session'
 import {loadSession, saveSession, type StoredSession} from '../../image/session-store'
+import {USER_NAME} from '../../host-home'
 
 // Spike S1 (2026-10-15): Google read the restored cookies as signed out at once, so signin always guides.
 export const RESTORE_ENABLED = false
@@ -41,7 +41,7 @@ function recordGoogleState(base: string, state: GoogleSessionState): void {
 function exportSession(vm: string, keep: readonly KeepCookie[]): void {
   const cookies = selectSessionCookies(exportCookies(vm), keep)
   if (cookies.length === 0) throw new VmError(`Chrome in ${vm} holds no Google cookies to store`, EXIT.unavailable)
-  saveSession({version: 1, exportedAt: new Date().toISOString(), account: userInfo().username, cookies})
+  saveSession({version: 1, exportedAt: new Date().toISOString(), account: USER_NAME, cookies})
   console.log(`stored ${cookies.length} Google cookies, sealed under the Keychain key`)
 }
 

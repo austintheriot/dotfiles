@@ -7,7 +7,7 @@ import {loadSession} from './image/session-store'
 import {BOOTED_MAC_AUDIO, baseState, confirmStopped, describeVms, formatVmList, planRestart, restartLease, type LeaseRequest, type StoredLease} from './lease'
 import {FILE_LEASES, FILE_SHELL, guardOwner, prepareLease, processTable, type LeaseShell} from './leases'
 import type {IHypervisor, IPlatform} from './platform/types'
-import type {Profile} from './profile-core'
+import {profileFor, type PlatformProfile, type Profile} from './profile-core'
 import {errorText, VmError} from './errors'
 import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn} from './proc'
 import {readRecordingStep} from './recording-step'
@@ -16,10 +16,10 @@ import {fontCopies} from './fonts'
 
 type Env = Record<string, string | undefined>
 
-const guestSetup = (profile: Profile, freshClone: boolean): GuestSetup => ({freshClone, mediaOrigins: profile.chrome.mediaOrigins, inputShims: profile.inputShims})
+const guestSetup = (profile: PlatformProfile, freshClone: boolean): GuestSetup => ({freshClone, mediaOrigins: profile.chrome.mediaOrigins, inputShims: profile.inputShims})
 
 // The editor runs on the host, which has ffmpeg, Chrome, and the fonts the profile names.
-function installFonts(vm: string, worktree: string, fonts: Profile['fonts']): void {
+function installFonts(vm: string, worktree: string, fonts: PlatformProfile['fonts']): void {
   const dir = fontsDir(vm)
   rmSync(dir, {recursive: true, force: true})
   mkdirSync(dir, {recursive: true})
@@ -71,7 +71,7 @@ function requireMac(id: VmId, verb: string): void {
   if (id.platform !== 'mac') throw new VmError(`vm ${verb} on ${id.platform} is not available in this build`, EXIT.unavailable)
 }
 
-export function up(platform: IPlatform, id: VmId, worktree: string, window: boolean, env: Env, profile: Profile, shell: LeaseShell = FILE_SHELL): void {
+export function up(platform: IPlatform, id: VmId, worktree: string, window: boolean, env: Env, profile: PlatformProfile, shell: LeaseShell = FILE_SHELL): void {
   requireMac(id, 'up')
   const {pr} = id
   const vm = vmName(id)
@@ -111,7 +111,7 @@ function renewLease(id: VmId, env: Env, hypervisor: IHypervisor, shell: LeaseShe
   shell.store.write(restartLease(id, leases, caller.owner, macRequest(id.pr)))
 }
 
-export function restart(platform: IPlatform, id: VmId, window: boolean, env: Env, profile: Profile, shell: LeaseShell = FILE_SHELL): void {
+export function restart(platform: IPlatform, id: VmId, window: boolean, env: Env, profile: PlatformProfile, shell: LeaseShell = FILE_SHELL): void {
   requireMac(id, 'restart')
   const vm = vmName(id)
   const {hypervisor} = platform
@@ -269,7 +269,8 @@ export function ownedVm(command: VmCommand): VmId | undefined {
 }
 
 // Only the commands that set up a VM or the image read the profile, so a bad profile never breaks exec or record.
-export async function execute(command: VmCommand, env: Env, readProfile: () => Profile, platform: IPlatform, guard: (id: VmId) => void = id => guardOwner(id, env)): Promise<number> {
+export async function execute(command: VmCommand, env: Env, loadProfile: () => Profile, platform: IPlatform, guard: (id: VmId) => void = id => guardOwner(id, env)): Promise<number> {
+  const readProfile = () => profileFor(loadProfile(), platform.name)
   const unbuilt = unbuiltOptionRefusal(command)
   if (unbuilt !== undefined) throw new VmError(unbuilt, EXIT.unavailable)
   const owned = ownedVm(command)

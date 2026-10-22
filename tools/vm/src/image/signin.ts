@@ -1,7 +1,7 @@
 import {userInfo} from 'node:os'
 import {quitChrome, startChrome} from '../platform/mac/chrome'
 import {EXIT, SESSION_KEY_SERVICE} from '../config'
-import type {Profile} from '../profile-core'
+import type {PlatformProfile} from '../profile-core'
 import {VmError} from '../errors'
 import {CHROME_PORT} from '../platform/mac/constants'
 import {warn} from '../proc'
@@ -54,7 +54,7 @@ function loadStoredSession(): StoredSession {
 
 const GOOGLE_SIGN_IN = 'https://accounts.google.com'
 
-export function signinGuide(signin: Profile['signin']): {tabs: string[]; lines: string[]; prompt: string} {
+export function signinGuide(signin: PlatformProfile['signin']): {tabs: string[]; lines: string[]; prompt: string} {
   const steps = ['Sign in to Google with your account in the accounts.google.com tab.', ...signin.steps]
   return {
     tabs: [GOOGLE_SIGN_IN, ...signin.tabs],
@@ -63,7 +63,7 @@ export function signinGuide(signin: Profile['signin']): {tabs: string[]; lines: 
   }
 }
 
-export async function signinStep(vm: string, profile: Profile): Promise<void> {
+export async function signinStep(vm: string, profile: PlatformProfile): Promise<void> {
   const keep = profile.session.keepCookies
   const stored = loadStoredSession()
   copyGuestTools(vm)

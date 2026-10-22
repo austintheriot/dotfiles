@@ -1,6 +1,7 @@
 import {isAbsolute, join} from 'node:path'
 import {z} from 'zod'
 import type {Parsed} from './image/session'
+import {PLATFORM_NAMES, type PlatformName} from './naming'
 
 const InsidePath = z
   .string()
@@ -9,9 +10,21 @@ const InsidePath = z
 
 const EnvName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'must be an environment variable name')
 
+const PlatformList = z.array(z.enum(PLATFORM_NAMES)).min(1)
+
 const Install = z
-  .object({dir: InsidePath, command: z.string().min(1), lockfile: InsidePath, required: z.boolean().default(true)})
+  .object({dir: InsidePath, command: z.string().min(1), lockfile: InsidePath, required: z.boolean().default(true), platforms: PlatformList.optional()})
   .strict()
+
+const HostRoot = z.string().refine(path => isAbsolute(path) || path.startsWith('~/'), 'must be an absolute path or start with ~/')
+
+const Platforms = z
+  .object({mac: z.object({}).strict().optional(), win: z.object({licenses: z.number().int().min(0).default(0)}).strict().optional()})
+  .strict()
+  .refine(platforms => platforms.mac !== undefined || platforms.win !== undefined, 'enable at least one platform')
+
+const InputShim = z.union([InsidePath, z.object({path: InsidePath, platforms: PlatformList}).strict()])
+const ProvisionFile = z.object({host: z.string().min(1), guest: InsidePath, platforms: PlatformList.optional()}).strict()
 
 // Every section is optional, and its default adds nothing project-specific: the whole checkout goes into ~/wt.
 export const Profile = z
@@ -19,9 +32,11 @@ export const Profile = z
     version: z.literal(1),
     worktree: z.object({paths: z.array(InsidePath).min(1)}).strict().default({paths: ['.']}),
     fonts: z.object({ui: InsidePath, uiBold: InsidePath, mono: InsidePath}).strict().optional(),
-    inputShims: z.array(InsidePath).default([]),
+    platforms: Platforms.default({mac: {}}),
+    hostRoots: z.array(HostRoot).default([]),
+    inputShims: z.array(InputShim).default([]),
     provision: z
-      .object({files: z.array(z.object({host: z.string().min(1), guest: InsidePath}).strict()).default([])})
+      .object({files: z.array(ProvisionFile).default([])})
       .strict()
       .default({}),
     warm: z
@@ -40,7 +55,13 @@ export const Profile = z
   })
   .strict()
 export type Profile = z.infer<typeof Profile>
-export type WarmConfig = NonNullable<Profile['warm']>
+export type WarmInstall = Omit<NonNullable<Profile['warm']>['installs'][number], 'platforms'>
+export type PlatformProfile = Omit<Profile, 'platforms' | 'inputShims' | 'provision' | 'warm'> & {
+  inputShims: string[]
+  provision: {files: {host: string; guest: string}[]}
+  warm?: {installs: WarmInstall[]; secretEnv: string[]}
+}
+export type WarmConfig = NonNullable<PlatformProfile['warm']>
 export type KeepCookie = Profile['session']['keepCookies'][number]
 
 export const DEFAULT_PROFILE: Profile = Profile.parse({version: 1})
@@ -70,3 +91,23 @@ export function resolveProfilePath(env: Record<string, string | undefined>, home
 export type ProfileSource = {kind: 'file' | 'defaults'; path: string}
 export type ProfileStatus = ProfileSource | {kind: 'invalid'; path: string; reason: string}
 export type LoadedProfile = {profile: Profile; source: ProfileSource}
+
+export const enabledPlatforms = (profile: Profile): PlatformName[] => PLATFORM_NAMES.filter(name => profile.platforms[name] !== undefined)
+
+const appliesTo = (platform: PlatformName, platforms: readonly PlatformName[] | undefined, whenAbsent: boolean): boolean =>
+  platforms === undefined ? whenAbsent : platforms.includes(platform)
+
+export function profileFor(profile: Profile, platform: PlatformName): PlatformProfile {
+  const {platforms: _enabled, inputShims, provision, warm, ...rest} = profile
+  const installs = (warm?.installs ?? [])
+    .filter(install => appliesTo(platform, install.platforms, platform === 'mac'))
+    .map(({platforms: _listed, ...install}) => install)
+  return {
+    ...rest,
+    inputShims: inputShims.flatMap(shim => (typeof shim === 'string' ? [shim] : appliesTo(platform, shim.platforms, true) ? [shim.path] : [])),
+    provision: {
+      files: provision.files.filter(file => appliesTo(platform, file.platforms, true)).map(({platforms: _listed, ...file}) => file)
+    },
+    ...(warm === undefined || installs.length === 0 ? {} : {warm: {installs, secretEnv: warm.secretEnv}})
+  }
+}

@@ -9,8 +9,8 @@ import {VmError} from './errors'
 import {leaseId, type Audio, type Lease, type Owner, type Proc, type StoredLease} from './lease'
 import {callerFrom} from './leases'
 import {vmName, type VmId} from './naming'
-import type {IHypervisor, IPlatform} from './platform/types'
-import {DEFAULT_PROFILE, type Profile} from './profile-core'
+import type {IHypervisor, IPlatform, ImageRequest} from './platform/types'
+import {DEFAULT_PROFILE, profileFor, type Profile} from './profile-core'
 import {createMacHypervisor} from './platform/mac/hypervisor'
 import {createMacRecorder} from './platform/mac/recorder'
 import {createFakeTart} from './test-support/fake-tart'
@@ -205,7 +205,7 @@ describe('up', () => {
     withWorktree(worktree => {
       const vms: FakeVms = new Map()
       const world = leaseShell([])
-      expect(() => up(quietPlatform(fakeHypervisor(vms, {start: true})), MAC_12, worktree, false, AS_SELF, DEFAULT_PROFILE, world.shell)).toThrow('tart run pr-qa-12-mac failed: no network')
+      expect(() => up(quietPlatform(fakeHypervisor(vms, {start: true})), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).toThrow('tart run pr-qa-12-mac failed: no network')
       expect([...vms.keys()]).toEqual([])
       expect([...world.files.keys()]).toEqual([])
       expect([...world.held]).toEqual([])
@@ -216,7 +216,7 @@ describe('up', () => {
     withWorktree(worktree => {
       const vms: FakeVms = new Map([['pr-qa-12-mac', 'stopped']])
       const world = leaseShell([])
-      expect(vmErrorFrom(() => up(quietPlatform(fakeHypervisor(vms, {destroy: true})), MAC_12, worktree, false, AS_SELF, DEFAULT_PROFILE, world.shell)).exitCode).toBe(EXIT.unavailable)
+      expect(vmErrorFrom(() => up(quietPlatform(fakeHypervisor(vms, {destroy: true})), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).exitCode).toBe(EXIT.unavailable)
       expect([...vms.keys()]).toEqual(['pr-qa-12-mac'])
       expect([...world.files.keys()]).toEqual([])
     })
@@ -234,7 +234,7 @@ describe('up', () => {
           hypervisor.start(vm, {window: false, network: 'isolated'})
         }
       }
-      expect(() => up(quietPlatform(racing), MAC_12, worktree, false, AS_SELF, DEFAULT_PROFILE, world.shell)).toThrow('tart run pr-qa-12-mac failed: no network')
+      expect(() => up(quietPlatform(racing), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).toThrow('tart run pr-qa-12-mac failed: no network')
       expect([...world.files.values()]).toEqual([stored(macLease(12, OTHER))])
     })
   })
@@ -247,7 +247,7 @@ describe('up', () => {
       withWorktree(worktree => {
         const vms: FakeVms = new Map([['pr-qa-12-mac', 'running']])
         const world = leaseShell([...leases])
-        expect(refusalFrom(() => up(quietPlatform(fakeHypervisor(vms)), MAC_12, worktree, false, AS_SELF, DEFAULT_PROFILE, world.shell))).toEqual({
+        expect(refusalFrom(() => up(quietPlatform(fakeHypervisor(vms)), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell))).toEqual({
           exitCode: EXIT.inUse,
           message: 'refusing pr-qa-12-mac: pr-qa-12 belongs to pid 200, which is still running'
         })
@@ -269,7 +269,7 @@ describe('restart', () => {
     test(`takes the v2 lease with its audio and keeps the v1 file, ${order}`, () => {
       const vms: FakeVms = new Map([['pr-qa-12-mac', 'running']])
       const world = leaseShell([...leases])
-      restart(quietPlatform(fakeHypervisor(vms)), MAC_12, false, AS_SELF, DEFAULT_PROFILE, world.shell)
+      restart(quietPlatform(fakeHypervisor(vms)), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell)
       expect(world.files.get('pr-qa-12-mac.json')).toEqual(stored(macLease(12, SELF, hostAudio)))
       expect(world.files.get('pr-qa-12.json')).toEqual(v1Lease(12, exited))
       expect([...vms]).toEqual([['pr-qa-12-mac', 'running']])
@@ -280,7 +280,7 @@ describe('restart', () => {
   test('refuses with exit 73 and writes nothing when another live session holds the lease', () => {
     const vms: FakeVms = new Map([['pr-qa-12-mac', 'running']])
     const world = leaseShell([stored(macLease(12, OTHER))])
-    expect(vmErrorFrom(() => restart(quietPlatform(fakeHypervisor(vms)), MAC_12, false, AS_SELF, DEFAULT_PROFILE, world.shell)).exitCode).toBe(EXIT.inUse)
+    expect(vmErrorFrom(() => restart(quietPlatform(fakeHypervisor(vms)), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell)).exitCode).toBe(EXIT.inUse)
     expect([...world.files.values()]).toEqual([stored(macLease(12, OTHER))])
   })
 })
@@ -422,6 +422,8 @@ const untouchedPlatform: IPlatform = {
   doctorFacts: unused('doctorFacts')
 }
 
+const MAC_DEFAULT = profileFor(DEFAULT_PROFILE, 'mac')
+
 const noProfile = (): Profile => {
   throw new Error('the owner check must refuse before the profile loads')
 }
@@ -494,15 +496,30 @@ describe('a win id never reaches a mac VM', () => {
 
   test('up and restart refuse a win id before they name a VM', () => {
     const platform = quietPlatform(fakeHypervisor(new Map()))
-    expect(vmErrorFrom(() => up(platform, WIN_7, '/tmp', false, {}, DEFAULT_PROFILE)).exitCode).toBe(EXIT.unavailable)
-    expect(vmErrorFrom(() => restart(platform, WIN_7, false, {}, DEFAULT_PROFILE)).exitCode).toBe(EXIT.unavailable)
+    expect(vmErrorFrom(() => up(platform, WIN_7, '/tmp', false, {}, MAC_DEFAULT)).exitCode).toBe(EXIT.unavailable)
+    expect(vmErrorFrom(() => restart(platform, WIN_7, false, {}, MAC_DEFAULT)).exitCode).toBe(EXIT.unavailable)
   })
 })
 
 describe('printed hints use the pr and platform form', () => {
   test('restart of a missing VM says how to run vm up', () => {
     const world = leaseShell([])
-    const error = vmErrorFrom(() => restart(quietPlatform(fakeHypervisor(new Map())), MAC_12, false, AS_SELF, DEFAULT_PROFILE, world.shell))
+    const error = vmErrorFrom(() => restart(quietPlatform(fakeHypervisor(new Map())), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell))
     expect(error.message).toContain('vm up 12 mac <worktree>')
+  })
+})
+
+describe('execute hands the platform its own projection of the profile', () => {
+  test('image build receives a profile with no platforms key and only the mac entries', async () => {
+    let received: ImageRequest | undefined
+    const platform: IPlatform = {...untouchedPlatform, image: {steps: [], build: async request => void (received = request), runStep: unused('runStep')}}
+    const raw: Profile = {
+      ...DEFAULT_PROFILE,
+      platforms: {mac: {}, win: {licenses: 1}},
+      inputShims: ['everywhere.mjs', {path: 'win-only.mjs', platforms: ['win']}]
+    }
+    await execute({kind: 'image-build', platform: 'mac', checkout: undefined}, {}, () => raw, platform)
+    expect(received?.profile.inputShims).toEqual(['everywhere.mjs'])
+    expect(Object.keys(received?.profile ?? {})).not.toContain('platforms')
   })
 })

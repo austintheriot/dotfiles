@@ -1,12 +1,12 @@
 import type {MarkKind} from '../args'
 import type {CdpCookie} from '../image/session'
 import type {ImageStep} from '../image/steps'
-import type {Profile} from '../profile-core'
+import type {PlatformProfile} from '../profile-core'
 import type {PlatformName} from '../naming'
 import type {Capacity, GuestCommand, GuestRun, GuestSetup, HypervisorVm, OsAction, PlatformFacts, StopOutcome} from '../vm-types'
 
 export type StepPolicy = {step: string}
-export type ImageRequest = {checkout: string | undefined; profile: Profile}
+export type ImageRequest = {checkout: string | undefined; profile: PlatformProfile}
 export type SessionTarget = {port: number; url: string | undefined}
 
 export interface IHypervisor {

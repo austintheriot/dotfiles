@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {DEFAULT_PROFILE, expandHome, parseProfile, resolveProfilePath} from './profile-core'
+import {DEFAULT_PROFILE, enabledPlatforms, expandHome, parseProfile, profileFor, resolveProfilePath, type Profile} from './profile-core'
 
 const parsed = (json: unknown) => parseProfile(JSON.stringify(json))
 
@@ -97,5 +97,121 @@ describe('expandHome', () => {
     expect(expandHome('~/a/b', '/home/me')).toBe('/home/me/a/b')
     expect(expandHome('~', '/home/me')).toBe('/home/me')
     expect(expandHome('/a/~/b', '/home/me')).toBe('/a/~/b')
+  })
+})
+
+const profileOf = (json: unknown): Profile => {
+  const result = parsed(json)
+  if (!result.ok) throw new Error(`fixture is invalid: ${result.reason}`)
+  return result.value
+}
+
+const keysAtAnyDepth = (value: unknown): string[] =>
+  typeof value !== 'object' || value === null ? [] : Object.entries(value).flatMap(([key, child]) => [key, ...keysAtAnyDepth(child)])
+
+const MIXED = {
+  version: 1,
+  platforms: {mac: {}, win: {licenses: 2}},
+  hostRoots: ['~/projects', '/srv/shared'],
+  inputShims: ['shim/everywhere.mjs', {path: 'shim/win-only.mjs', platforms: ['win']}, {path: 'shim/mac-only.mjs', platforms: ['mac']}],
+  provision: {
+    files: [
+      {host: '~/a', guest: '.a'},
+      {host: '~/b', guest: '.b', platforms: ['win']}
+    ]
+  },
+  warm: {
+    installs: [
+      {dir: 'app', command: 'bun install', lockfile: 'app/bun.lock'},
+      {dir: 'win', command: 'bun install', lockfile: 'win/bun.lock', platforms: ['win']},
+      {dir: 'both', command: 'bun install', lockfile: 'both/bun.lock', platforms: ['mac', 'win']}
+    ],
+    secretEnv: ['TOKEN']
+  }
+}
+
+describe('platforms', () => {
+  test('the default profile enables only mac, with no hostRoots', () => {
+    expect(DEFAULT_PROFILE.platforms).toEqual({mac: {}})
+    expect(enabledPlatforms(DEFAULT_PROFILE)).toEqual(['mac'])
+    expect(DEFAULT_PROFILE.hostRoots).toEqual([])
+  })
+
+  test('win defaults to zero licenses', () => {
+    expect(profileOf({version: 1, platforms: {win: {}}}).platforms).toEqual({win: {licenses: 0}})
+  })
+
+  test('an empty platforms object is refused with a reason that names platforms', () => {
+    const result = parsed({version: 1, platforms: {}})
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.reason).toContain('platforms')
+  })
+
+  test('refuses a negative or fractional license count and an unknown platform', () => {
+    expect(parsed({version: 1, platforms: {win: {licenses: -1}}}).ok).toBe(false)
+    expect(parsed({version: 1, platforms: {win: {licenses: 1.5}}}).ok).toBe(false)
+    expect(parsed({version: 1, platforms: {linux: {}}}).ok).toBe(false)
+  })
+
+  test('refuses a hostRoot that is neither absolute nor under ~/', () => {
+    expect(parsed({version: 1, hostRoots: ['relative/dir']}).ok).toBe(false)
+    expect(parsed({version: 1, hostRoots: ['~other']}).ok).toBe(false)
+    expect(parsed({version: 1, hostRoots: ['~/ok', '/ok']}).ok).toBe(true)
+  })
+
+  test('lists the enabled platforms in a fixed order', () => {
+    expect(enabledPlatforms(profileOf({version: 1, platforms: {win: {}, mac: {}}}))).toEqual(['mac', 'win'])
+    expect(enabledPlatforms(profileOf({version: 1, platforms: {win: {}}}))).toEqual(['win'])
+  })
+
+  test('refuses an entry whose platforms list is empty', () => {
+    expect(parsed({version: 1, inputShims: [{path: 'a.mjs', platforms: []}]}).ok).toBe(false)
+    expect(parsed({version: 1, provision: {files: [{host: '~/a', guest: '.a', platforms: []}]}}).ok).toBe(false)
+    expect(parsed({version: 1, warm: {installs: [{dir: 'a', command: 'x', lockfile: 'a/l', platforms: []}]}}).ok).toBe(false)
+  })
+})
+
+describe('profileFor', () => {
+  const mixed = profileOf(MIXED)
+
+  test('a warm install with no platforms applies to mac only', () => {
+    expect(profileFor(mixed, 'mac').warm?.installs.map(install => install.dir)).toEqual(['app', 'both'])
+    expect(profileFor(mixed, 'win').warm?.installs.map(install => install.dir)).toEqual(['win', 'both'])
+  })
+
+  test('a bare input shim appears in both projections and a listed one only where it names', () => {
+    expect(profileFor(mixed, 'mac').inputShims).toEqual(['shim/everywhere.mjs', 'shim/mac-only.mjs'])
+    expect(profileFor(mixed, 'win').inputShims).toEqual(['shim/everywhere.mjs', 'shim/win-only.mjs'])
+  })
+
+  test('a bare provision file appears in both projections and a listed one only where it names', () => {
+    expect(profileFor(mixed, 'mac').provision.files).toEqual([{host: '~/a', guest: '.a'}])
+    expect(profileFor(mixed, 'win').provision.files).toEqual([
+      {host: '~/a', guest: '.a'},
+      {host: '~/b', guest: '.b'}
+    ])
+  })
+
+  test('the projection has no platforms key at any depth', () => {
+    for (const platform of ['mac', 'win'] as const) expect(keysAtAnyDepth(profileFor(mixed, platform))).not.toContain('platforms')
+  })
+
+  test('keeps the lists that do not vary by platform', () => {
+    const projected = profileFor(mixed, 'win')
+    expect(projected.hostRoots).toEqual(['~/projects', '/srv/shared'])
+    expect(projected.warm?.secretEnv).toEqual(['TOKEN'])
+    expect(projected.worktree).toEqual(mixed.worktree)
+  })
+
+  test('a warm step whose installs all belong to another platform projects to no warm step', () => {
+    const onlyWin = profileOf({version: 1, warm: {installs: [{dir: 'w', command: 'x', lockfile: 'w/l', platforms: ['win']}]}})
+    expect(profileFor(onlyWin, 'mac').warm).toBeUndefined()
+    expect(profileFor(onlyWin, 'win').warm?.installs).toHaveLength(1)
+  })
+
+  test('does not change its input', () => {
+    const before = structuredClone(mixed)
+    profileFor(mixed, 'win')
+    expect(mixed).toEqual(before)
   })
 })

@@ -45,7 +45,7 @@ describe('renderPngs', () => {
     }
   }, CHROME_HANG_GUARD_MS)
 
-  test('names the deadline and the rerender command when Chrome runs past the deadline', async () => {
+  test('names the deadline and the render command when Chrome runs past the deadline', async () => {
     const scratch = mkdtempSync(join(tmpdir(), 'qa-overlay-test-'))
     try {
       const jobs = [{name: 'dot', html: '<!doctype html><body>x</body>', width: 32, height: 32}]
@@ -53,7 +53,7 @@ describe('renderPngs', () => {
         () => undefined,
         (error: unknown) => error
       )
-      expect(failure instanceof Error ? failure.message : failure).toBe('headless Chrome ran past its 0.001 s deadline while rendering dot, so vm killed it. Run vm record rerender for this step to render it again')
+      expect(failure instanceof Error ? failure.message : failure).toBe('headless Chrome ran past its 0.001 s deadline while rendering dot, so vm killed it. Run vm render for this step to render it again')
     } finally {
       rmSync(scratch, {recursive: true, force: true})
     }

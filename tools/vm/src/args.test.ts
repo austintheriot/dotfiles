@@ -197,10 +197,9 @@ describe('parseArgs', () => {
     expect((await exit(['push', '7', 'mac', '..'])).code).toBe(64)
   })
 
-  test('record covers start, stop, rerender, and marks', async () => {
+  test('record covers start, stop, and marks', async () => {
     expect(await run(['record', 'start', '7', 'mac', '2a', 'Open a note'])).toEqual({kind: 'record-start', id: MAC_7, step: requireStepName('2a'), caption: 'Open a note'})
     expect(await run(['record', 'stop', '7', 'mac'])).toEqual({kind: 'record-stop', id: MAC_7})
-    expect(await run(['record', 'rerender', '7', 'win', '3'])).toEqual({kind: 'record-rerender', id: WIN_7, step: requireStepName('3')})
     expect(await run(['record', 'mark', '7', 'mac', 'key', 'Meta+n'])).toEqual({kind: 'record-mark', id: MAC_7, mark: 'key', text: 'Meta+n'})
     expect(await run(['record', 'mark', '7', 'mac', 'note', 'Dragged the file'])).toEqual({kind: 'record-mark', id: MAC_7, mark: 'note', text: 'Dragged the file'})
   })
@@ -217,7 +216,29 @@ describe('parseArgs', () => {
 
   test('record refuses a step name that is not letters, digits, or dashes', async () => {
     expect((await exit(['record', 'start', '7', 'mac', '../x', 'caption'])).stderr).toContain('a step name is 1 to 32 letters, digits, or dashes, got "../x"')
-    expect((await exit(['record', 'rerender', '7', 'mac', 'A'.repeat(33)])).code).toBe(64)
+  })
+
+  test('render takes the PR, the platform, and a step name', async () => {
+    expect(await run(['render', '7', 'win', '3'])).toEqual({kind: 'render', id: WIN_7, step: requireStepName('3')})
+    expect((await exit(['render', '7', 'mac', 'A'.repeat(33)])).code).toBe(64)
+    expect((await exit(['render', '7', 'mac', '../x'])).stderr).toContain('a step name is 1 to 32 letters, digits, or dashes')
+  })
+
+  test('render in the old form with no platform exits 64 and shows the new form', async () => {
+    const refused = await exit(['render', '1234', '1'])
+    expect(refused.code).toBe(64)
+    expect(refused.stderr).toContain('vm render 1234 mac 1')
+  })
+
+  test('record rerender renders nothing, exits 64, and names vm render, because vm record runs outside the agent sandbox', async () => {
+    const refused = await exit(['record', 'rerender', '7', 'mac', '3'])
+    expect(refused.code).toBe(64)
+    expect(refused.stderr).toContain('run vm render 7 mac 3')
+  })
+
+  test('vm help lists render and hides record rerender', async () => {
+    expect((await exit([])).stdout).toContain('render')
+    expect((await exit(['record', '--help'])).stdout).not.toContain('rerender')
   })
 
   test('record refuses a mark kind other than key or note', async () => {

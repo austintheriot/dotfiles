@@ -161,7 +161,7 @@ async function renderPng(job: OverlayJob, outDir: string, profileRoot: string, d
   // Chrome 155 can crash in teardown ("Teardown watchdog expired", exit 2) after it wrote the screenshot.
   if (existsSync(pngPath) && statSync(pngPath).size > 0) return [job.name, pngPath] as const
   if (exit.killedAtDeadline) {
-    throw new Error(`headless Chrome ran past its ${deadlineMs / 1000} s deadline while rendering ${job.name}, so vm killed it. Run vm record rerender for this step to render it again`)
+    throw new Error(`headless Chrome ran past its ${deadlineMs / 1000} s deadline while rendering ${job.name}, so vm killed it. Run vm render for this step to render it again`)
   }
   const tail = readFileSync(logPath, 'utf8').trim().split('\n').slice(-3).join('\n')
   throw new Error(`headless Chrome exited with ${exit.code} and wrote no PNG while rendering ${job.name}\n${tail}`)

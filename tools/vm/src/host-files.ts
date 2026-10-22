@@ -1,4 +1,4 @@
-import {closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeSync, type Stats} from 'node:fs'
+import {closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeSync, type Stats} from 'node:fs'
 import {randomBytes} from 'node:crypto'
 import {homedir} from 'node:os'
 import {basename, dirname, join} from 'node:path'
@@ -367,7 +367,7 @@ export function pinnedVideoDir(vm: string, root: string = PULL_DIR): CanonicalDi
   return pinVideoDir(vm, root, EXIT.usage)
 }
 
-// rerender only reads, so a missing video directory is missing input, and vm creates nothing.
+// vm render only reads, so a missing video directory is missing input, and vm creates nothing.
 export const existingVideoDir = (vm: string, root: string = PULL_DIR): CanonicalDir => pinVideoDir(vm, root, EXIT.noInput)
 
 function pinVideoDir(vm: string, root: string, missingCode: number): CanonicalDir {
@@ -510,13 +510,14 @@ export function keptStepDir(video: CanonicalDir, step: StepName): CanonicalDir {
   return decision.dir
 }
 
-// The renderer opens its output by path and follows a symlink there, so it writes only under the host-only state directory.
-export function createRenderDir(stateDir: string): string {
-  mkdirSync(stateDir, {recursive: true, mode: 0o700})
-  return mkdtempSync(join(stateDir, 'render-'))
+export function createRenderDir(video: CanonicalDir): CanonicalDir {
+  const name = inDirectory(video, () => mkdtempSync('render-'))
+  const decision = pullTargetDecision({canonicalDir: join(video, name), isDirectory: true, allowedRoots: [video]})
+  if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
+  return decision.dir
 }
 
-export const removeRenderDir = (dir: string): void => rmSync(dir, {recursive: true, force: true})
+export const removeRenderDir = (video: CanonicalDir, work: CanonicalDir): void => removeTree(video, requireFileName(basename(work)))
 
 export const placeRenderedOutput = (rendered: string, output: string, root: string = PULL_DIR): string =>
   replaceNoFollow(pinnedPullRoot(root), requireFileName(basename(output)), copyFrom(rendered))

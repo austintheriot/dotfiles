@@ -18,7 +18,7 @@ export type Command =
   | {kind: 'push'; id: VmId; name: string; to?: string}
   | {kind: 'record-start'; id: VmId; step: StepName; caption: string}
   | {kind: 'record-stop'; id: VmId}
-  | {kind: 'record-rerender'; id: VmId; step: StepName}
+  | {kind: 'render'; id: VmId; step: StepName}
   | {kind: 'record-mark'; id: VmId; mark: MarkKind; text: string}
   | {kind: 'record-pause'; id: VmId; reason: string}
   | {kind: 'record-resume'; id: VmId}
@@ -43,7 +43,7 @@ export const EX_USAGE = 64
 const MIC_DEVICES = ['none', 'loopback', 'host'] as const
 const MIC_ACCESS = ['prompt', 'granted'] as const
 const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
-const PR_FIRST_VERBS = ['up', 'exec', 'pull', 'push', 'restart', 'down', 'browser']
+const PR_FIRST_VERBS = ['up', 'exec', 'pull', 'push', 'render', 'restart', 'down', 'browser']
 const PR_SECOND_VERBS = ['record', 'session']
 
 const requestsHostMic = (command: Command): boolean => (command.kind === 'up' ? command.audio.mic === 'host' : command.kind === 'restart' && command.mic === 'host')
@@ -210,13 +210,15 @@ function buildProgram(env: Record<string, string | undefined>, output: Output, e
     .addArgument(prArgument())
     .addArgument(platformArgument())
     .action((pr, platform) => emit({kind: 'record-stop', id: vmId(pr, platform)}))
+  // The sandbox config runs every vm record command outside the sandbox, so a render under that name would run unsandboxed.
   record
-    .command('rerender')
-    .description('edit a stopped step again from its kept sources')
+    .command('rerender', {hidden: true})
     .addArgument(prArgument())
     .addArgument(platformArgument())
     .argument('<step>', 'the step name', parseStep)
-    .action((pr, platform, step) => emit({kind: 'record-rerender', id: vmId(pr, platform), step}))
+    .action((pr, platform, step) =>
+      refuse(`vm record rerender renders nothing: vm record runs outside the agent sandbox, and the render must run inside it. Instead, run vm render ${pr} ${platform} ${step}`)
+    )
   record
     .command('mark')
     .description('show a key press (for example Meta+n) or a described action in the video')
@@ -238,6 +240,15 @@ function buildProgram(env: Record<string, string | undefined>, output: Output, e
     .addArgument(prArgument())
     .addArgument(platformArgument())
     .action((pr, platform) => emit({kind: 'record-resume', id: vmId(pr, platform)}))
+
+  program
+    .command('render')
+    .description('edit a stopped step from its kept sources into /tmp/pr-review-qa/pr-qa-<pr>-<platform>-step-<step>.mp4')
+    .addArgument(prArgument())
+    .addArgument(platformArgument())
+    .argument('<step>', 'the step name: 1 to 32 letters, digits, or dashes', parseStep)
+    .addHelpText('after', '\nRun it inside the agent sandbox. stdout is the MP4 path and nothing else.\nExit codes: see the exit code table in tools/vm/README.md. 70 means the render failed.')
+    .action((pr, platform, step) => emit({kind: 'render', id: vmId(pr, platform), step}))
 
   const image = program.command('image').description('build and maintain the base image every QA VM clones')
   image

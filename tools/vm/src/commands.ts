@@ -39,6 +39,7 @@ import {errorText, VmError} from './errors'
 import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn, type Runner} from './proc'
 import {keptStepDecision} from './recording-core'
 import type {GuestSetup, HypervisorVm} from './vm-types'
+import type {CanonicalDir} from './host-paths'
 import {fontCopies} from './fonts'
 import {confinedPullDir, createFontsDir, createInbox, createRenderDir, existingVideoDir, forgetStartedStep, installFontFiles, keptStepDir, placeRenderedOutput, removeRenderDir, freshSourcesDir, keepSources, pinnedVideoDir, readSource, readStartedStep, requireFileName, withInboxFile, writeNoFollow, writeStartedStep} from './host-files'
 
@@ -298,28 +299,30 @@ export function orderedSegments(files: readonly string[], segmentIndex: IPlatfor
     .map(segment => segment.file)
 }
 
-type RenderTarget = {id: VmId; dir: string; step: StepName; vm: string; pullDir: string; stateDir: string}
+type RenderTarget = {id: VmId; video: CanonicalDir; step: StepName; vm: string; pullDir: string}
 
-// vm down deletes the fonts and keeps the video directory, so a rerender after it would change the look without a word.
+// vm down deletes the fonts and keeps the video directory, so a render after it would change the look without a word.
+// vm render runs inside the agent sandbox, so the renderer may open its paths in the agent-writable video directory.
 function renderStep(platform: IPlatform, target: RenderTarget, runner: Runner): number {
-  const {id, dir, step, vm, pullDir, stateDir} = target
+  const {id, video, step, vm, pullDir} = target
+  const dir = keptStepDir(video, step)
   const recording = join(dir, 'recording.json')
   if (!existsSync(recording)) throw new VmError(`no kept sources in ${dir}`, EXIT.noInput)
   const movies = orderedSegments(readdirSync(dir), platform.recorder.segmentIndex).map(file => join(dir, file))
   const output = recordOutput(id, step, pullDir)
   const fonts = fontsDir(vm, pullDir)
   if (!existsSync(fonts)) warn(`the fonts of ${vm} are gone (${fonts}), so the render uses system fonts`)
-  const work = createRenderDir(stateDir)
+  const work = createRenderDir(video)
   try {
     const rendered = join(work, basename(output))
     const result = runner([process.execPath, join(VIDEO_DIR, 'render.ts'), recording, join(dir, 'timeline.jsonl'), fonts, rendered, ...movies], {stdout: 'pipe', stderr: 'inherit'})
     process.stderr.write(result.stdout)
     if (result.code !== 0) {
-      throw new VmError(`the render of step ${step} failed (exit ${result.code}). The sources stay in ${dir}. Run vm record rerender ${id.pr} ${id.platform} ${step} to try again`, EXIT.software)
+      throw new VmError(`the render of step ${step} failed (exit ${result.code}). The sources stay in ${dir}. Run vm render ${id.pr} ${id.platform} ${step} to try again`, EXIT.software)
     }
     placeRenderedOutput(rendered, output, pullDir)
   } finally {
-    removeRenderDir(work)
+    removeRenderDir(video, work)
   }
   console.log(output)
   return 0
@@ -348,7 +351,7 @@ function recordStop(platform: IPlatform, id: VmId, vm: string, paths: RecordPath
   forgetStartedStep(stateDir, vm)
   if (stopped.logCount > 0) console.error(`capture stop logs (cause still unknown): ${kept}/stop-*.log`)
   platform.recorder.discard(vm, stopped.guestFiles)
-  return renderStep(platform, {id, dir: kept, step: decision.step, vm, pullDir, stateDir}, runner)
+  return renderStep(platform, {id, video, step: decision.step, vm, pullDir}, runner)
 }
 
 export type CollectedVms = {vms: HypervisorVm[]; allFailed: boolean}
@@ -462,7 +465,7 @@ export function commandPlatform(command: VmCommand): PlatformName {
     case 'push':
     case 'record-start':
     case 'record-stop':
-    case 'record-rerender':
+    case 'render':
     case 'record-mark':
     case 'record-pause':
     case 'record-resume':
@@ -502,7 +505,7 @@ export function ownedVm(command: VmCommand): VmId | undefined {
     case 'up':
     case 'restart':
     case 'down':
-    case 'record-rerender':
+    case 'render':
     case 'image-build':
     case 'image-provision':
     case 'image-warm':
@@ -560,9 +563,9 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       return recordStart(platform, vmOf(platform, command.id), command.step, command.caption, {pullDir, stateDir})
     case 'record-stop':
       return recordStop(platform, command.id, vmOf(platform, command.id), {pullDir, stateDir}, runner)
-    case 'record-rerender': {
+    case 'render': {
       const vm = vmOf(platform, command.id)
-      return renderStep(platform, {id: command.id, dir: keptStepDir(existingVideoDir(vm, pullDir), command.step), step: command.step, vm, pullDir, stateDir}, runner)
+      return renderStep(platform, {id: command.id, video: existingVideoDir(vm, pullDir), step: command.step, vm, pullDir}, runner)
     }
     case 'record-mark':
       return platform.recorder.mark(vmOf(platform, command.id), command.mark, command.text)

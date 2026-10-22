@@ -989,7 +989,7 @@ const UNGUARDED: VmCommand[] = [
   {kind: 'up', id: MAC_7, worktree: '/tmp/wt', window: false, audio: {mic: 'none', access: 'prompt'}},
   {kind: 'down', id: MAC_7},
   {kind: 'restart', id: MAC_7, window: false},
-  {kind: 'record-rerender', id: MAC_7, step: STEP_1},
+  {kind: 'render', id: MAC_7, step: STEP_1},
   {kind: 'image-build', platform: 'mac', checkout: undefined},
   {kind: 'image-provision', platform: 'mac'},
   {kind: 'image-warm', platform: 'mac', checkout: '/tmp/wt'},
@@ -1781,11 +1781,11 @@ describe('record and session commands on a bare-name VM', () => {
     }
   })
 
-  test('record-rerender looks in the video directory of the bare VM', async () => {
+  test('render looks in the video directory of the bare VM', async () => {
     const world = bareThenStopped()
     const files = pullWorld()
     try {
-      const error = await rejectionOf(() => execute({kind: 'record-rerender', id: MAC_7, step: STEP_1}, {}, noProfile, world.platformFor({}), {...HOST, guard: () => {}, pullDir: files.pullDir}))
+      const error = await rejectionOf(() => execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, world.platformFor({}), {...HOST, guard: () => {}, pullDir: files.pullDir}))
       expect(error.message).toContain('pr-qa-7-video')
       expect(world.lists()).toBe(1)
     } finally {
@@ -2008,7 +2008,7 @@ describe('the hard floor', () => {
   })
 })
 
-describe('record rerender and stop render with a runner', () => {
+describe('vm render and record stop render with a runner', () => {
   const RENDERED: RunResult = {code: 0, stdout: '', stderr: ''}
   const rendering: IPlatform = {...noVmsPlatform, recorder: {...untouchedPlatform.recorder, segmentIndex: createMacRecorder().segmentIndex}}
 
@@ -2019,13 +2019,13 @@ describe('record rerender and stop render with a runner', () => {
     return step
   }
 
-  test('rerender warns on its own WARNING: line when the fonts of the VM are gone, then renders with system fonts', async () => {
+  test('render warns on its own WARNING: line when the fonts of the VM are gone, then renders with system fonts', async () => {
     const world = pullWorld()
     try {
       keptStep(world.pullDir)
       const renders: string[][] = []
       const errors = await captured('error', () =>
-        execute({kind: 'record-rerender', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, stateDir: world.stateDir, runner: command => (renders.push(command), writesOutput('mp4')(command))})
+        execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, stateDir: world.stateDir, runner: command => (renders.push(command), writesOutput('mp4')(command))})
       )
       expect(errors).toContain(`WARNING: the fonts of pr-qa-7-mac are gone (${fontsDir('pr-qa-7-mac', world.pullDir)}), so the render uses system fonts`)
       expect(renders).toHaveLength(1)
@@ -2070,7 +2070,7 @@ describe('record rerender and stop render with a runner', () => {
     return RENDERED
   }
 
-  test('rerender replaces a symlink at the MP4 name and leaves the file it pointed to unchanged', async () => {
+  test('render replaces a symlink at the MP4 name and leaves the file it pointed to unchanged', async () => {
     const world = pullWorld()
     try {
       keptStep(world.pullDir)
@@ -2079,7 +2079,7 @@ describe('record rerender and stop render with a runner', () => {
       const output = join(world.pullDir, 'pr-qa-7-mac-step-1.mp4')
       symlinkSync(victim, output)
       const printed = await captured('log', () =>
-        quietly(() => execute({kind: 'record-rerender', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, stateDir: world.stateDir, runner: writesOutput('mp4')}))
+        quietly(() => execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, stateDir: world.stateDir, runner: writesOutput('mp4')}))
       )
       expect(readFileSync(victim, 'utf8')).toBe('keep')
       expect(lstatSync(output).isFile()).toBe(true)
@@ -2090,13 +2090,13 @@ describe('record rerender and stop render with a runner', () => {
     }
   })
 
-  test('rerender never passes a path in the pull directory to the renderer as its output', async () => {
+  test('render works in a directory inside the video directory, deletes it after the render, and writes no host state', async () => {
     const world = pullWorld()
     try {
       keptStep(world.pullDir)
       const outputs: string[] = []
       await quietly(() =>
-        execute({kind: 'record-rerender', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {
+        execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {
           ...HOST,
           guard: () => {},
           pullDir: world.pullDir,
@@ -2104,8 +2104,22 @@ describe('record rerender and stop render with a runner', () => {
           runner: command => (outputs.push(command[5] ?? ''), writesOutput('mp4')(command))
         })
       )
+      const video = join(world.pullDir, 'pr-qa-7-mac-video')
       expect(outputs).toHaveLength(1)
-      expect(outputs.every(path => !path.startsWith(world.pullDir))).toBe(true)
+      expect(outputs.every(path => path.startsWith(`${video}/render-`))).toBe(true)
+      expect(readdirSync(video)).toEqual(['step-1'])
+      expect(existsSync(world.stateDir)).toBe(false)
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('a failed render deletes its work directory', async () => {
+    const world = pullWorld()
+    try {
+      keptStep(world.pullDir)
+      await quietly(() => rejectionOf(() => execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, stateDir: world.stateDir, runner: () => ({code: 1, stdout: '', stderr: ''})})))
+      expect(readdirSync(join(world.pullDir, 'pr-qa-7-mac-video'))).toEqual(['step-1'])
     } finally {
       world.cleanup()
     }
@@ -2118,9 +2132,9 @@ describe('record rerender and stop render with a runner', () => {
       const failing = (): RunResult => ({code: 1, stdout: '', stderr: ''})
       const stdout = spyOn(console, 'log').mockImplementation(() => {})
       try {
-        const error = await quietly(() => rejectionOf(() => execute({kind: 'record-rerender', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, stateDir: world.stateDir, runner: failing})))
+        const error = await quietly(() => rejectionOf(() => execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, stateDir: world.stateDir, runner: failing})))
         expect(error.exitCode).toBe(EXIT.software)
-        expect(error.message).toContain('vm record rerender 7 mac 1')
+        expect(error.message).toContain('vm render 7 mac 1')
         expect(stdout).not.toHaveBeenCalled()
       } finally {
         stdout.mockRestore()
@@ -2132,7 +2146,7 @@ describe('record rerender and stop render with a runner', () => {
     }
   })
 
-  test('rerender refuses a symlinked video directory and renders nothing', async () => {
+  test('render refuses a symlinked video directory and renders nothing', async () => {
     const world = pullWorld()
     try {
       const outside = join(world.base, 'outside-video')
@@ -2141,7 +2155,7 @@ describe('record rerender and stop render with a runner', () => {
       symlinkSync(outside, join(world.pullDir, 'pr-qa-7-mac-video'))
       const renders: string[][] = []
       const error = await rejectionOf(() =>
-        execute({kind: 'record-rerender', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, stateDir: world.stateDir, runner: command => (renders.push(command), RENDERED)})
+        execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, stateDir: world.stateDir, runner: command => (renders.push(command), RENDERED)})
       )
       expect(error.exitCode).toBe(EXIT.usage)
       expect(renders).toEqual([])
@@ -2150,13 +2164,13 @@ describe('record rerender and stop render with a runner', () => {
     }
   })
 
-  test('rerender prints no font warning while the fonts exist', async () => {
+  test('render prints no font warning while the fonts exist', async () => {
     const world = pullWorld()
     try {
       keptStep(world.pullDir)
       mkdirSync(fontsDir('pr-qa-7-mac', world.pullDir), {recursive: true})
       const errors = await captured('error', () =>
-        execute({kind: 'record-rerender', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, stateDir: world.stateDir, runner: writesOutput('mp4')})
+        execute({kind: 'render', id: MAC_7, step: STEP_1}, {}, noProfile, rendering, {...HOST, guard: () => {}, pullDir: world.pullDir, stateDir: world.stateDir, runner: writesOutput('mp4')})
       )
       expect(errors.filter(line => line.includes('fonts'))).toEqual([])
     } finally {

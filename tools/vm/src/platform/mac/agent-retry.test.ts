@@ -1,10 +1,12 @@
 import {describe, expect, test} from 'bun:test'
-import {mkdtempSync} from 'node:fs'
+import {mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {confinedPullDir, requireFileName, writeNoFollow} from '../../host-files'
 import type {RunResult} from '../../proc'
+import {COPY_COMPLETE} from '../../vm-types'
 import {brokenPipeSink, collectingSink} from '../../test-support/sinks'
-import {canRetryTartRun, isTransientAgentError, retryNote, runExecWithRetry, shouldRetryExec, withTransientRetry} from './agent-retry'
+import {canRetryTartRun, isTransientAgentError, retryNote, runExecWithRetry, shouldRetryExec, withTransientRetry, withTruncatingRetry} from './agent-retry'
 
 const AGENT_ERROR = 'Error: GRPC.GRPCConnectionPoolError(wrapped: ...). Is the Tart Guest Agent running?'
 
@@ -151,5 +153,41 @@ describe('retryNote', () => {
     await runExecWithRetry(['/bin/sh', '-c', script], false, {stdout: out.sink, stderr: err.sink})
     expect(out.text()).toBe('ok\n')
     expect(err.text()).toBe('GRPCConnectionPoolError\n')
+  })
+})
+
+describe('a pull through writeNoFollow with the truncating retry', () => {
+  const AGENT_FAILURE: RunResult = {code: 1, stdout: '', stderr: AGENT_ERROR}
+  type Tree = {pullRoot: string; cleanup: () => void}
+  const makeTree = (): Tree => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'vm-retry-pull-')))
+    const pullRoot = join(base, 'pull')
+    mkdirSync(pullRoot)
+    return {pullRoot, cleanup: () => rmSync(base, {recursive: true, force: true})}
+  }
+
+  test('a transient guest error after a partial write leaves only the retried bytes', () => {
+    const tree = makeTree()
+    try {
+      const target = writeNoFollow(confinedPullDir(undefined, [], tree.pullRoot), requireFileName('shot.png'), fd => {
+        const attempts = [
+          () => {
+            writeSync(fd, 'stale partial bytes')
+            return AGENT_FAILURE
+          },
+          () => {
+            writeSync(fd, 'OK')
+            return {code: 0, stdout: '', stderr: ''}
+          }
+        ]
+        let attempt = 0
+        const copied = withTruncatingRetry(() => attempts[attempt++]?.() ?? AGENT_FAILURE, fd, () => {})
+        expect(copied.code).toBe(0)
+        return COPY_COMPLETE
+      })
+      expect(readFileSync(target, 'utf8')).toBe('OK')
+    } finally {
+      tree.cleanup()
+    }
   })
 })

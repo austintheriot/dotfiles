@@ -124,7 +124,17 @@ function inDirectory<Result>(dir: CanonicalDir, action: () => Result): Result {
     refuseMovedDirectory(dir)
     return action()
   } finally {
+    restoreDirectory(previous)
+  }
+}
+
+// The previous directory can be gone (a deleted cwd), and a throw here would replace the real result or error.
+// vm resolves every path it needs before it pins a directory, so / is a safe place to land.
+function restoreDirectory(previous: string): void {
+  try {
     process.chdir(previous)
+  } catch {
+    process.chdir('/')
   }
 }
 

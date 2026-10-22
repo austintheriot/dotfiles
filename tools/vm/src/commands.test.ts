@@ -140,12 +140,15 @@ const refusalFrom = (action: () => void): {exitCode: number; message: string} =>
 
 type FakeVms = Map<string, VmState>
 
-const fakeHypervisor = (vms: FakeVms, failures: {start?: boolean; destroy?: boolean} = {}): IHypervisor => ({
+const fakeHypervisor = (vms: FakeVms, failures: {launch?: boolean; agent?: boolean; destroy?: boolean} = {}): IHypervisor => ({
   listVms: () => [...vms].map(([name, state]) => ({name, state})),
   clone: (_base, vm) => void vms.set(vm, 'stopped'),
-  start: vm => {
-    if (failures.start) throw new VmError(`tart run ${vm} failed: no network`, EXIT.unavailable)
+  launch: vm => {
+    if (failures.launch) throw new VmError(`tart run ${vm} failed: no network`, EXIT.unavailable)
     vms.set(vm, 'running')
+  },
+  waitForAgent: vm => {
+    if (failures.agent) throw new VmError(`guest agent in ${vm} never answered`, EXIT.unavailable)
   },
   stop: vm => {
     vms.set(vm, 'stopped')
@@ -153,6 +156,7 @@ const fakeHypervisor = (vms: FakeVms, failures: {start?: boolean; destroy?: bool
   },
   destroy: vm => {
     if (failures.destroy) throw new VmError(`tart delete ${vm} failed: resource busy`, EXIT.unavailable)
+    if (vms.get(vm) === 'running') throw new VmError(`tart delete ${vm} failed: the VM is running`, EXIT.unavailable)
     vms.delete(vm)
   }
 })
@@ -173,14 +177,24 @@ async function withWorktree(body: (worktree: string) => Promise<void>): Promise<
 }
 
 describe('up', () => {
-  test('deletes the VM and releases the lease it took when the boot fails', async () => {
+  test('deletes the VM and releases the lease it took when the launch fails', async () => {
     await withWorktree(async worktree => {
       const vms: FakeVms = new Map()
       const world = upShell([])
-      await expect(up(quietPlatform(fakeHypervisor(vms, {start: true})), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).rejects.toThrow('tart run pr-qa-12-mac failed: no network')
+      await expect(up(quietPlatform(fakeHypervisor(vms, {launch: true})), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).rejects.toThrow('tart run pr-qa-12-mac failed: no network')
       expect([...vms.keys()]).toEqual([])
       expect([...world.files.keys()]).toEqual([])
       expect([...world.held]).toEqual([])
+    })
+  })
+
+  test('deletes the VM and releases the lease it took when the guest agent never answers after the lock is released', async () => {
+    await withWorktree(async worktree => {
+      const vms: FakeVms = new Map()
+      const world = upShell([])
+      await expect(up(quietPlatform(fakeHypervisor(vms, {agent: true})), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).rejects.toThrow('guest agent in pr-qa-12-mac never answered')
+      expect([...vms.keys()]).toEqual([])
+      expect([...world.files.keys()]).toEqual([])
     })
   })
 
@@ -198,15 +212,15 @@ describe('up', () => {
     await withWorktree(async worktree => {
       const vms: FakeVms = new Map()
       const world = upShell([])
-      const hypervisor = fakeHypervisor(vms, {start: true})
+      const hypervisor = fakeHypervisor(vms, {agent: true})
       const racing: IHypervisor = {
         ...hypervisor,
-        start: vm => {
+        waitForAgent: vm => {
           world.shell.store.write(macLease(12, OTHER))
-          hypervisor.start(vm, {window: false, network: 'isolated'})
+          hypervisor.waitForAgent(vm)
         }
       }
-      await expect(up(quietPlatform(racing), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).rejects.toThrow('tart run pr-qa-12-mac failed: no network')
+      await expect(up(quietPlatform(racing), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).rejects.toThrow('guest agent in pr-qa-12-mac never answered')
       expect([...world.files.values()]).toEqual([stored(macLease(12, OTHER))])
     })
   })
@@ -259,6 +273,15 @@ describe('restart', () => {
       expect([...world.held]).toEqual([])
     })
   }
+
+  test('launches the VM again and exits 69 when its guest agent never answers', () => {
+    const vms: FakeVms = new Map([['pr-qa-12-mac', 'running']])
+    const world = leaseShell([stored(macLease(12, SELF))])
+    const error = vmErrorFrom(() => restart(quietPlatform(fakeHypervisor(vms, {agent: true})), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toBe('guest agent in pr-qa-12-mac never answered')
+    expect([...vms]).toEqual([['pr-qa-12-mac', 'running']])
+  })
 
   test('refuses with exit 73 and writes nothing when another live session holds the lease', () => {
     const vms: FakeVms = new Map([['pr-qa-12-mac', 'running']])
@@ -387,7 +410,7 @@ const unused = (member: string) => (): never => {
 const untouchedPlatform: IPlatform = {
   name: 'mac',
   capacity: {kind: 'guests', max: 2},
-  hypervisor: {listVms: unused('listVms'), clone: unused('clone'), start: unused('start'), stop: unused('stop'), destroy: unused('destroy')},
+  hypervisor: {listVms: unused('listVms'), clone: unused('clone'), launch: unused('launch'), waitForAgent: unused('waitForAgent'), stop: unused('stop'), destroy: unused('destroy')},
   guest: {
     exec: unused('exec'),
     push: unused('push'),

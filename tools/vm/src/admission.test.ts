@@ -26,7 +26,7 @@ const known = (lease: Lease): StoredLease => ({file: `${vmName(leaseId(lease))}.
 const roomyDisk: DiskFacts = {freeBytes: 100 * GB, runningClones: {mac: 0, win: 0}, reclaimableBytes: 0}
 
 function input(overrides: Partial<AdmitInput> & Pick<AdmitInput, 'id'>): AdmitInput {
-  const base: AdmitInput = {id: overrides.id, capacity: MAC_GUESTS, vms: [], leases: [], processes: LIVE, caller: SELF, slots: [], disk: roomyDisk}
+  const base: AdmitInput = {id: overrides.id, capacity: MAC_GUESTS, vms: [], leases: [], processes: LIVE, owner: SELF, slots: [], disk: roomyDisk}
   return {...base, ...overrides}
 }
 
@@ -176,6 +176,10 @@ describe('planSlotRelease', () => {
   test('releases a slot whose owner is dead and whose base is stopped after an image step died', () => {
     const slot: Slot = {slot: 2, vm: 'pr-qa-base-win-2', owner: DEAD}
     expect(planSlotRelease([slot], [vm('pr-qa-base-win-2', 'stopped')], LIVE).map(entry => entry.slot)).toEqual([slot])
+  })
+
+  test('keeps the slot of a registered clone that is stopped, because a clone holds its slot in every state except missing', () => {
+    expect(planSlotRelease([{slot: 1, vm: 'pr-qa-5-win', owner: DEAD}], [vm('pr-qa-5-win', 'stopped')], LIVE)).toEqual([])
   })
 
   test('keeps a slot whose owner is live', () => {

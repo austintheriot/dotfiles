@@ -37,6 +37,7 @@ export const removeFonts =(vm: string, root: string = PULL_DIR): void => rmSync(
 
 export function destroyAfterFailedBoot(hypervisor: IHypervisor, vm: string, report: (message: string) => void = warn): void {
   try {
+    hypervisor.stop(vm)
     hypervisor.destroy(vm)
   } catch (error) {
     report(`could not delete ${vm} after its boot failed: ${errorText(error)}`)
@@ -53,7 +54,7 @@ const placementFor = (platform: IPlatform, winCapacity: WinCapacity): Placement 
 
 async function takeLease(vm: string, request: UpRequest, env: Env, platform: IPlatform, placement: Placement, shell: UpShell): Promise<StoredLease> {
   try {
-    return await prepareLease(request, shell.readCaller(env).owner, platform.hypervisor, placement, shell)
+    return await prepareLease(request, () => shell.readCaller(env).owner, platform.hypervisor, placement, shell)
   } catch (error) {
     if (error instanceof VmError) throw error
     throw new VmError(`could not check who owns ${vm}, so it was not replaced: ${errorText(error)}`, EXIT.unavailable, {cause: error})
@@ -79,9 +80,9 @@ export async function up(
   const {hypervisor} = platform
   if (!existsSync(worktree)) throw new VmError(`no worktree at ${worktree}`, EXIT.usage)
   if (baseState(hypervisor.listVms(), LEGACY_BASE) === 'running') throw new VmError(`${LEGACY_BASE} is running (a vm image step is using it); retry when it stops`, EXIT.inUse)
-  const taken = await takeLease(vm, {platform: id.platform, pr: id.pr, audio: BOOTED_MAC_AUDIO}, env, platform, placementFor(platform, winCapacity), shell)
+  const taken = await takeLease(vm, {platform: id.platform, pr: id.pr, audio: BOOTED_MAC_AUDIO, window}, env, platform, placementFor(platform, winCapacity), shell)
   try {
-    hypervisor.start(vm, {window, network: 'isolated'})
+    hypervisor.waitForAgent(vm)
   } catch (error) {
     destroyAfterFailedBoot(hypervisor, vm)
     shell.store.release(taken)
@@ -119,7 +120,8 @@ export function restart(platform: IPlatform, id: VmId, window: boolean, env: Env
   const stop = hypervisor.stop(vm)
   const stopped = confirmStopped(id, hypervisor.listVms(), stop)
   if (!stopped.ok) throw new VmError(`could not restart ${vm}: ${stopped.reason}`, EXIT.unavailable)
-  hypervisor.start(vm, {window, network: 'isolated'})
+  hypervisor.launch(vm, {window, network: 'isolated'})
+  hypervisor.waitForAgent(vm)
   console.log(`${vm} restarted, ~/wt kept`)
   platform.guest.prepare(vm, guestSetup(profile, false))
 }

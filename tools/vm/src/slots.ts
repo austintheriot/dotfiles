@@ -18,13 +18,30 @@ const errorCode = (error: unknown): unknown => (error instanceof Error && 'code'
 
 const slotText = (vm: string, owner: Owner | undefined): string => `${JSON.stringify(owner === undefined ? {version: 1, vm} : {version: 1, vm, owner})}\n`
 
-function writeAndSync(path: string, fd: number, text: string): void {
+// 74 means free disk below the floor everywhere in vm, so only a full disk earns it.
+export const slotWriteExit = (error: unknown): typeof EXIT.ioErr | typeof EXIT.unavailable => (errorCode(error) === 'ENOSPC' ? EXIT.ioErr : EXIT.unavailable)
+
+const slotWriteError = (action: string, path: string, error: unknown): VmError =>
+  new VmError(`could not ${action} the slot file ${path}: ${errorText(error)}`, slotWriteExit(error), {cause: error})
+
+// The file's own fsync does not persist its directory entry, so a crash could lose a slot the lease names.
+function syncDirectory(dir: string): void {
+  const fd = openSync(dir, 'r')
+  try {
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function writeAndSync(dir: string, path: string, fd: number, text: string): void {
   try {
     writeSync(fd, text)
     fsyncSync(fd)
+    syncDirectory(dir)
   } catch (error) {
     rmSync(path, {force: true})
-    throw new VmError(`could not write the slot file ${path}: ${errorText(error)}`, EXIT.ioErr, {cause: error})
+    throw slotWriteError('write', path, error)
   } finally {
     closeSync(fd)
   }
@@ -32,18 +49,18 @@ function writeAndSync(path: string, fd: number, text: string): void {
 
 // The exclusive create is the claim: of two takes of one slot, only one creates the file.
 export function takeSlot(dir: string, slot: number, vm: string, owner: Owner | undefined): boolean {
-  mkdirSync(dir, {recursive: true})
   const path = slotPath(dir, slot)
   const opened = (() => {
     try {
+      mkdirSync(dir, {recursive: true})
       return openSync(path, 'wx')
     } catch (error) {
       if (errorCode(error) === 'EEXIST') return undefined
-      throw new VmError(`could not create the slot file ${path}: ${errorText(error)}`, EXIT.ioErr, {cause: error})
+      throw slotWriteError('create', path, error)
     }
   })()
   if (opened === undefined) return false
-  writeAndSync(path, opened, slotText(vm, owner))
+  writeAndSync(dir, path, opened, slotText(vm, owner))
   return true
 }
 

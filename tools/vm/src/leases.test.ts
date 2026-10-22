@@ -23,7 +23,7 @@ import {
 import {baseName, vmName, type VmId} from './naming'
 import {createMacHypervisor} from './platform/mac/hypervisor'
 import type {IHypervisor} from './platform/types'
-import {createFakeTart} from './test-support/fake-tart'
+import {createFakeTart, type TartFailures} from './test-support/fake-tart'
 import {createMemoryAdmission, createMemoryLeases, createMemoryLock, createMemorySlots} from './test-support/memory-leases'
 import {vmErrorFrom} from './test-support/vm-error'
 import type {VmState} from './vm-types'
@@ -45,8 +45,8 @@ const macLease = (pr: number, owner: Owner | undefined): Lease =>
 const stored = (lease: Lease, file = `${vmName(leaseId(lease))}.json`): StoredLease => ({file, id: leaseId(lease), kind: 'known', lease})
 const exitedLease = (pr: number): StoredLease => stored(macLease(pr, {pid: 300, started: STARTED}))
 const v1Lease = (pr: number, owner: Owner): StoredLease => stored(macLease(pr, owner), `pr-qa-${pr}.json`)
-const macRequest = (pr: number): UpRequest => ({platform: 'mac', pr, audio: BOOTED_AUDIO})
-const winRequest = (pr: number): UpRequest => ({platform: 'win', pr, audio: WIN_AUDIO})
+const macRequest = (pr: number): UpRequest => ({platform: 'mac', pr, audio: BOOTED_AUDIO, window: false})
+const winRequest = (pr: number): UpRequest => ({platform: 'win', pr, audio: WIN_AUDIO, window: false})
 
 const MAC_PLACEMENT: Placement = {capacity: {kind: 'guests', max: 2}, base: () => 'pr-qa-base'}
 const winPlacement = (winCapacity: WinCapacity): Placement => ({capacity: {kind: 'slots'}, winCapacity, base: slot => baseName('win', slot)})
@@ -58,13 +58,13 @@ const collectingReport = () => {
 }
 
 type World = {tart: ReturnType<typeof createFakeTart>; store: ReturnType<typeof createMemoryLeases>}
-type SetupOptions = {owner: Owner | undefined; freshTable?: Proc[]; afterFirstRead?: (world: World) => void; freeBytes?: number; slots?: Slot[]; placement?: Placement}
+type SetupOptions = {owner: Owner | undefined; freshTable?: Proc[]; afterFirstRead?: (world: World) => void; freeBytes?: number; slots?: Slot[]; placement?: Placement; tart?: Partial<TartFailures>}
 
 // afterFirstRead runs right after prepareLease takes its first snapshot, so a test can act as another session in that gap.
 function setup(vms: Record<string, VmState>, leases: StoredLease[], options: SetupOptions = {owner: SELF}) {
-  const {owner, freshTable = TABLE, afterFirstRead, freeBytes = 100 * GB, slots = [], placement = MAC_PLACEMENT} = options
-  const tart = createFakeTart(vms)
-  const hypervisor = createMacHypervisor(tart.runner)
+  const {owner, freshTable = TABLE, afterFirstRead, freeBytes = 100 * GB, slots = [], placement = MAC_PLACEMENT, tart: failures = {}} = options
+  const tart = createFakeTart(vms, failures)
+  const hypervisor = createMacHypervisor(tart.runner, tart)
   const reads = {count: 0}
   const store = createMemoryLeases(leases, () => {
     reads.count += 1
@@ -75,7 +75,7 @@ function setup(vms: Record<string, VmState>, leases: StoredLease[], options: Set
   const slotStore = createMemorySlots(slots)
   const sinks = collectingReport()
   const shell = {store: store.store, lock: lock.lock, readTable: () => freshTable, admission: admission.admission, slots: slotStore.store, freeBytes: () => freeBytes}
-  const prepareAs = (request: UpRequest, onHypervisor: IHypervisor = hypervisor) => prepareLease(request, owner, onHypervisor, placement, shell, sinks.report)
+  const prepareAs = (request: UpRequest, onHypervisor: IHypervisor = hypervisor) => prepareLease(request, () => owner, onHypervisor, placement, shell, sinks.report)
   const prepare = (pr: number) => prepareAs(macRequest(pr))
   return {tart, hypervisor, store, lock, admission, slots: slotStore, sinks, shell, prepare, prepareAs}
 }
@@ -133,7 +133,7 @@ describe('prepareLease for vm up', () => {
     const world = setup({'pr-qa-1-mac': 'stopped'}, [exitedLease(1)])
     await world.prepare(1)
     expect(heldLeases(world)).toEqual([stored(macLease(1, SELF))])
-    expect([...world.tart.table]).toEqual([['pr-qa-1-mac', 'stopped']])
+    expect([...world.tart.table]).toEqual([['pr-qa-1-mac', 'running']])
     expect(world.sinks.notes).toEqual([])
   })
 
@@ -146,7 +146,7 @@ describe('prepareLease for vm up', () => {
   test('returns the lease it took, so a failed boot can release exactly that lease', async () => {
     const world = setup({}, [])
     expect(await world.prepare(1)).toEqual(stored(macLease(1, SELF)))
-    expect([...world.tart.table]).toEqual([['pr-qa-1-mac', 'stopped']])
+    expect([...world.tart.table]).toEqual([['pr-qa-1-mac', 'running']])
   })
 
   test('warns about a stale VM of another PR, leaves it running, and takes the lease for its own PR', async () => {
@@ -154,7 +154,7 @@ describe('prepareLease for vm up', () => {
     await world.prepare(2)
     expect([...world.tart.table]).toEqual([
       ['pr-qa-1-mac', 'running'],
-      ['pr-qa-2-mac', 'stopped']
+      ['pr-qa-2-mac', 'running']
     ])
     expect(heldLeases(world)).toEqual([exitedLease(1), stored(macLease(2, SELF))])
     expect(world.sinks.warnings).toEqual(['pr-qa-1-mac is running and its owner, pid 300, exited. vm up leaves it alone. If nothing uses it, run vm down 1 mac'])
@@ -177,12 +177,12 @@ describe('prepareLease for vm up', () => {
 
   test('lets only one of two concurrent ups on one VM id win, and the loser clones nothing', async () => {
     const world = setup({}, [])
-    const results = await Promise.allSettled([world.prepare(12), prepareLease(macRequest(12), OTHER, world.hypervisor, MAC_PLACEMENT, world.shell, world.sinks.report)])
+    const results = await Promise.allSettled([world.prepare(12), prepareLease(macRequest(12), () => OTHER, world.hypervisor, MAC_PLACEMENT, world.shell, world.sinks.report)])
     expect(results.map(result => result.status)).toEqual(['fulfilled', 'rejected'])
     const refusal = results[1]
     expect(refusal?.status === 'rejected' && refusal.reason instanceof VmError ? refusal.reason.exitCode : undefined).toBe(EXIT.inUse)
     expect(heldLeases(world)).toEqual([stored(macLease(12, SELF))])
-    expect([...world.tart.table]).toEqual([['pr-qa-12-mac', 'stopped']])
+    expect([...world.tart.table]).toEqual([['pr-qa-12-mac', 'running']])
     expect([...world.lock.held]).toEqual([])
   })
 
@@ -224,7 +224,7 @@ describe('prepareLease for vm up', () => {
   test('keeps its own ownerless lease when it replaces the old ownerless clone of its VM id', async () => {
     const world = setup({'pr-qa-1-mac': 'stopped'}, [stored(macLease(1, undefined))], {owner: undefined})
     await world.prepare(1)
-    expect([...world.tart.table]).toEqual([['pr-qa-1-mac', 'stopped']])
+    expect([...world.tart.table]).toEqual([['pr-qa-1-mac', 'running']])
     expect(heldLeases(world)).toStrictEqual([stored(macLease(1, undefined))])
   })
 })
@@ -246,6 +246,18 @@ describe('prepareLease admits under one host lock', () => {
     expect(heldLeases(world)).toEqual([])
   })
 
+  test('reads the owner after the wait for the admission lock', async () => {
+    const world = setup({}, [])
+    const readUnderLock: boolean[] = []
+    const readOwner = () => {
+      readUnderLock.push(world.admission.queue.holding)
+      return SELF
+    }
+    await prepareLease(macRequest(1), readOwner, world.hypervisor, MAC_PLACEMENT, world.shell, world.sinks.report)
+    expect(readUnderLock).toEqual([true])
+    expect(heldLeases(world)).toEqual([stored(macLease(1, SELF))])
+  })
+
   test('fails at once, before it waits for the host lock, when the caller already holds a per-VM lock', async () => {
     const world = setup({}, [])
     const pending = world.lock.lock.hold({pr: 9, platform: 'mac'}, () => world.prepare(1))
@@ -255,7 +267,7 @@ describe('prepareLease admits under one host lock', () => {
     expect(heldLeases(world)).toEqual([])
   })
 
-  test('a concurrent reclaim cannot delete an ownerless up clone between its clone and its lease write', async () => {
+  test('a waiting up cannot reclaim an ownerless up clone, because the clone runs before the admission lock is released', async () => {
     const world = setup({}, [], {owner: undefined})
     const events: string[] = []
     const otherShell = {
@@ -263,7 +275,7 @@ describe('prepareLease admits under one host lock', () => {
       lock: world.lock.otherProcess(),
       admission: <Result>(body: () => Promise<Result>) =>
         world.shell.admission(async () => {
-          events.push(`second up admitted, pr-qa-1-mac ${world.tart.table.has('pr-qa-1-mac') ? 'exists' : 'missing'}`)
+          events.push(`second up admitted, pr-qa-1-mac ${world.tart.table.get('pr-qa-1-mac') ?? 'missing'}`)
           return body()
         })
     }
@@ -273,7 +285,7 @@ describe('prepareLease admits under one host lock', () => {
       clone: (base, vm) => {
         world.hypervisor.clone(base, vm)
         events.push('first up cloned')
-        pending.second = prepareLease(macRequest(2), OTHER, world.hypervisor, MAC_PLACEMENT, otherShell, world.sinks.report)
+        pending.second = prepareLease(macRequest(2), () => OTHER, world.hypervisor, MAC_PLACEMENT, otherShell, world.sinks.report)
       }
     }
     const watchedShell = {
@@ -286,9 +298,45 @@ describe('prepareLease admits under one host lock', () => {
         }
       }
     }
-    await prepareLease(macRequest(1), undefined, racing, MAC_PLACEMENT, watchedShell, world.sinks.report)
+    await prepareLease(macRequest(1), () => undefined, racing, MAC_PLACEMENT, watchedShell, world.sinks.report)
     await pending.second
-    expect(events).toEqual(['first up cloned', 'first up wrote its lease, pr-qa-1-mac exists', 'second up admitted, pr-qa-1-mac exists'])
+    expect(events).toEqual(['first up cloned', 'first up wrote its lease, pr-qa-1-mac exists', 'second up admitted, pr-qa-1-mac running'])
+    expect(world.tart.table.get('pr-qa-1-mac')).toBe('running')
+    expect(heldLeases(world).map(entry => entry.file).sort()).toEqual(['pr-qa-1-mac.json', 'pr-qa-2-mac.json'])
+  })
+
+  test('of two overlapping mac ups with one VM already running, exactly one admits and the other gets 75 from admission', async () => {
+    const world = setup({'pr-qa-5-mac': 'running'}, [stored(macLease(5, OTHER))])
+    const outcomes = await Promise.allSettled([world.prepare(1), world.prepare(2)])
+    expect(outcomes.map(outcome => outcome.status)).toEqual(['fulfilled', 'rejected'])
+    const refusal = outcomes[1]?.status === 'rejected' ? outcomes[1].reason : undefined
+    expect(refusal instanceof VmError ? refusal.exitCode : refusal).toBe(EXIT.tempFail)
+    expect(refusal instanceof VmError ? refusal.message : '').toContain('pr-qa-1-mac (owner pid 100 (claude))')
+    expect(world.tart.launched.map(entry => entry.vm)).toEqual(['pr-qa-1-mac'])
+    expect([...world.tart.table]).toEqual([
+      ['pr-qa-5-mac', 'running'],
+      ['pr-qa-1-mac', 'running']
+    ])
+  })
+
+  test('deletes the clone and releases the lease under the lock when tart run exits at the VM limit, and exits 75', async () => {
+    const world = setup({}, [], {owner: SELF, tart: {launch: 'exits-at-limit'}})
+    const deletedUnderLock: boolean[] = []
+    const watching: IHypervisor = {...world.hypervisor, destroy: vm => void (deletedUnderLock.push(world.admission.queue.holding), world.hypervisor.destroy(vm))}
+    expect((await rejectionOf(() => world.prepareAs(macRequest(1), watching))).exitCode).toBe(EXIT.tempFail)
+    expect(deletedUnderLock).toEqual([true])
+    expect([...world.tart.table]).toEqual([])
+    expect(heldLeases(world)).toEqual([])
+  })
+
+  test('kills a hung tart run, deletes the clone, and releases the lease and the slot, and exits 69', async () => {
+    const world = setup({}, [], {owner: SELF, tart: {launch: 'hangs'}, placement: winPlacement({kind: 'unlicensed'})})
+    const refusal = await rejectionOf(() => world.prepareAs(winRequest(9)))
+    expect(refusal.exitCode).toBe(EXIT.unavailable)
+    expect(world.tart.runs.get('pr-qa-9-win')?.isAlive()).toBe(false)
+    expect([...world.tart.table]).toEqual([])
+    expect(heldLeases(world)).toEqual([])
+    expect(world.slots.store.read()).toEqual([])
   })
 
   test('takes a win slot, clones that slot base, and records the slot in the lease', async () => {
@@ -330,6 +378,29 @@ describe('prepareLease admits under one host lock', () => {
     expect(world.slots.store.read()).toEqual([])
   })
 
+  test('re-ups its own win VM on the same slot and leaves exactly one slot file', async () => {
+    const ownLease = stored({version: 2, platform: 'win', pr: 9, slot: 1, owner: SELF, audio: WIN_AUDIO})
+    const world = setup({'pr-qa-9-win': 'stopped'}, [ownLease], {owner: SELF, slots: [{slot: 1, vm: 'pr-qa-9-win', owner: SELF}], placement: winPlacement({kind: 'licensed', count: 2})})
+    const taken = await world.prepareAs(winRequest(9))
+    expect(taken.kind === 'known' && taken.lease.platform === 'win' ? taken.lease.slot : undefined).toBe(1)
+    expect([...world.tart.table.keys()]).toEqual(['pr-qa-9-win'])
+    expect(world.slots.store.read()).toEqual([{slot: 1, vm: 'pr-qa-9-win', owner: SELF}])
+  })
+
+  test('re-ups its own win VM on a different slot and leaves exactly one slot file', async () => {
+    const ownLease = stored({version: 2, platform: 'win', pr: 9, slot: 2, owner: SELF, audio: WIN_AUDIO})
+    const world = setup({'pr-qa-9-win': 'stopped'}, [ownLease], {owner: SELF, slots: [{slot: 2, vm: 'pr-qa-9-win', owner: SELF}], placement: winPlacement({kind: 'licensed', count: 2})})
+    const taken = await world.prepareAs(winRequest(9))
+    expect(taken.kind === 'known' && taken.lease.platform === 'win' ? taken.lease.slot : undefined).toBe(1)
+    expect(world.slots.store.read()).toEqual([{slot: 1, vm: 'pr-qa-9-win', owner: SELF}])
+  })
+
+  test('re-ups its own win VM whose clone is already gone and takes over its own slot file', async () => {
+    const world = setup({}, [], {owner: SELF, slots: [{slot: 1, vm: 'pr-qa-9-win', owner: SELF}], placement: winPlacement({kind: 'unlicensed'})})
+    await world.prepareAs(winRequest(9))
+    expect(world.slots.store.read()).toEqual([{slot: 1, vm: 'pr-qa-9-win', owner: SELF}])
+  })
+
   test('deletes the clone and frees the slot when the lease cannot be written', async () => {
     const world = setup({}, [], {owner: SELF, placement: winPlacement({kind: 'unlicensed'})})
     const failingShell = {
@@ -341,7 +412,7 @@ describe('prepareLease admits under one host lock', () => {
         }
       }
     }
-    await expect(prepareLease(winRequest(9), SELF, world.hypervisor, winPlacement({kind: 'unlicensed'}), failingShell, world.sinks.report)).rejects.toThrow('lease directory is read-only')
+    await expect(prepareLease(winRequest(9), () => SELF, world.hypervisor, winPlacement({kind: 'unlicensed'}), failingShell, world.sinks.report)).rejects.toThrow('lease directory is read-only')
     expect([...world.tart.table]).toEqual([])
     expect(world.slots.store.read()).toEqual([])
   })

@@ -59,3 +59,62 @@ describe('destroy', () => {
     expect(error.cause instanceof VmError && error.cause.message).toBe('tart list could not start: Executable not found in $PATH: "tart"')
   })
 })
+
+describe('launch', () => {
+  test('returns once tart list shows the VM running', () => {
+    const tart = createFakeTart({'pr-qa-1-mac': 'stopped'})
+    createMacHypervisor(tart.runner, tart).launch('pr-qa-1-mac', {window: false, network: 'isolated'})
+    expect(tart.table.get('pr-qa-1-mac')).toBe('running')
+    expect(tart.launched).toEqual([{vm: 'pr-qa-1-mac', flags: ['--no-graphics', '--no-audio', '--net-softnet']}])
+  })
+
+  test('exits 75 when tart run exits at the host VM limit', () => {
+    const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {launch: 'exits-at-limit'})
+    const error = vmErrorFrom(() => createMacHypervisor(tart.runner, tart).launch('pr-qa-1-mac', {window: true, network: 'shared'}))
+    expect(error.exitCode).toBe(EXIT.tempFail)
+    expect(tart.table.get('pr-qa-1-mac')).toBe('stopped')
+  })
+
+  test('exits 69 when tart run exits for another reason', () => {
+    const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {launch: 'exits'})
+    expect(vmErrorFrom(() => createMacHypervisor(tart.runner, tart).launch('pr-qa-1-mac', {window: false, network: 'isolated'})).exitCode).toBe(EXIT.unavailable)
+  })
+
+  test('kills a runner that is still alive at the bound and exits 69', () => {
+    const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {launch: 'hangs'})
+    const error = vmErrorFrom(() => createMacHypervisor(tart.runner, tart).launch('pr-qa-1-mac', {window: false, network: 'isolated'}))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toContain('30 s')
+    expect(tart.runs.get('pr-qa-1-mac')?.isAlive()).toBe(false)
+    expect(tart.clock.now()).toBe(30_000)
+  })
+})
+
+describe('waitForAgent', () => {
+  test('returns once the guest agent answers', () => {
+    const tart = createFakeTart({'pr-qa-1-mac': 'stopped'})
+    const hypervisor = createMacHypervisor(tart.runner, tart)
+    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated'})
+    hypervisor.waitForAgent('pr-qa-1-mac')
+    expect(tart.clock.now()).toBe(0)
+  })
+
+  test('exits 69 when the agent never answers', () => {
+    const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {agent: 'silent'})
+    const hypervisor = createMacHypervisor(tart.runner, tart)
+    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated'})
+    const error = vmErrorFrom(() => hypervisor.waitForAgent('pr-qa-1-mac'))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toContain('never answered')
+  })
+
+  test('exits 69 with the log line when the runner dies before the agent answers', () => {
+    const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {agent: 'silent'})
+    const hypervisor = createMacHypervisor(tart.runner, tart)
+    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated'})
+    tart.runs.get('pr-qa-1-mac')?.kill()
+    const error = vmErrorFrom(() => hypervisor.waitForAgent('pr-qa-1-mac'))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toContain('pr-qa-1-mac did not start')
+  })
+})

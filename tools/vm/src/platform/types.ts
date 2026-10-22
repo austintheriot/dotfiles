@@ -12,7 +12,9 @@ export type SessionTarget = {port: number; url: string | undefined}
 export interface IHypervisor {
   listVms(): HypervisorVm[]
   clone(base: string, vm: string): void
-  start(vm: string, options: {window: boolean; network: 'isolated' | 'shared'}): void
+  // Returns once the hypervisor lists the VM as running, within a bound, so vm up can run it under the admission lock.
+  launch(vm: string, options: {window: boolean; network: 'isolated' | 'shared'}): void
+  waitForAgent(vm: string): void
   stop(vm: string): StopOutcome
   destroy(vm: string): void
 }

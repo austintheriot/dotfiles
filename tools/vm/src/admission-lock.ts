@@ -1,5 +1,5 @@
 import {dlopen, read} from 'bun:ffi'
-import {closeSync, mkdirSync, openSync} from 'node:fs'
+import {closeSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeSync} from 'node:fs'
 import {dirname, join} from 'node:path'
 import {EXIT, LEASE_DIR} from './config'
 import {errorText, VmError} from './errors'
@@ -7,6 +7,11 @@ import {errorText, VmError} from './errors'
 export type AdmissionLock = <Result>(body: () => Promise<Result>) => Promise<Result>
 
 export const ADMISSION_LOCK_FILE = join(LEASE_DIR, 'admission.lock')
+
+export const ADMISSION_WAIT_MS = 300_000
+export const ADMISSION_POLL_MS = 250
+
+export type AdmissionLockOptions = {report?: (message: string) => void; deadlineMs?: number; pollMs?: number}
 
 const LOCK_EX = 2
 const LOCK_NB = 4
@@ -40,24 +45,52 @@ function openLockFile(path: string): number {
   }
 }
 
-function lockOrThrow(fd: number, path: string, report: (message: string) => void): void {
-  const now = flock(fd, LOCK_EX | LOCK_NB)
-  if (now.ok) return
-  if (now.errno !== EWOULDBLOCK) throw new VmError(`could not lock ${path}: flock failed with errno ${now.errno}`, EXIT.unavailable)
-  report(`waiting for another vm up to finish its admission (${path})`)
-  const waited = flock(fd, LOCK_EX)
-  if (!waited.ok) throw new VmError(`could not lock ${path}: flock failed with errno ${waited.errno}`, EXIT.unavailable)
+const flockFailure = (path: string, errno: number): VmError => new VmError(`could not lock ${path}: flock failed with errno ${errno}`, EXIT.unavailable)
+
+const holderText = (path: string): string => {
+  try {
+    const pid = readFileSync(path, 'utf8').trim()
+    return pid === '' ? 'an unknown pid' : `pid ${pid}`
+  } catch {
+    return 'an unknown pid'
+  }
+}
+
+// A blocking flock would ignore the deadline, so the wait polls the non-blocking form.
+async function lockOrThrow(fd: number, path: string, options: Required<AdmissionLockOptions>): Promise<void> {
+  const deadline = Date.now() + options.deadlineMs
+  for (let attempt = 0; ; attempt += 1) {
+    const now = flock(fd, LOCK_EX | LOCK_NB)
+    if (now.ok) return
+    if (now.errno !== EWOULDBLOCK) throw flockFailure(path, now.errno)
+    if (attempt === 0) options.report(`waiting for another vm up to finish its admission (${path})`)
+    if (Date.now() >= deadline) {
+      throw new VmError(`gave up after ${options.deadlineMs / 1000} s waiting for the admission lock ${path}, held by ${holderText(path)}. Retry when that vm up finishes`, EXIT.tempFail)
+    }
+    await Bun.sleep(options.pollMs)
+  }
+}
+
+// Only for the timeout message: the flock is the lock, and the pid can be stale or partly written.
+function recordHolder(fd: number): void {
+  try {
+    ftruncateSync(fd, 0)
+    writeSync(fd, `${process.pid}\n`)
+  } catch {
+    // A missing pid only makes the timeout message say "an unknown pid".
+  }
 }
 
 // Lock order: take the admission lock before any per-VM lock, never after one. A command that holds a
 // per-VM lock and then waits here can deadlock with a vm up that holds this lock and waits for that per-VM lock.
 // The kernel drops a flock when its process exits, so a killed vm up never leaves the lock held.
 export const flockOn =
-  (path: string, report: (message: string) => void = message => console.error(message)): AdmissionLock =>
+  (path: string, options: AdmissionLockOptions = {}): AdmissionLock =>
   async body => {
     const fd = openLockFile(path)
     try {
-      lockOrThrow(fd, path, report)
+      await lockOrThrow(fd, path, {report: message => console.error(message), deadlineMs: ADMISSION_WAIT_MS, pollMs: ADMISSION_POLL_MS, ...options})
+      recordHolder(fd)
       return await body()
     } finally {
       closeSync(fd)

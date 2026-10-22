@@ -12,7 +12,7 @@ export type AdmitInput = {
   vms: HypervisorVm[]
   leases: StoredLease[]
   processes: Proc[]
-  caller: Owner | undefined
+  owner: Owner | undefined
   slots: Slot[]
   disk: DiskFacts
 }
@@ -50,10 +50,13 @@ const stateOf = (name: string, vms: readonly HypervisorVm[]): VmState => vms.fin
 export type SlotRelease = {slot: Slot; reason: string}
 
 // A slot with no owner stays held until vm down or the reclaim of its VM, because nothing can prove its user gone.
+// A registered clone holds its slot in every state but missing, or the clone is left with no slot file and blocks every win up. A base is an image step, so stopped frees it.
+const releasable = (vm: string, state: VmState): boolean => state === 'missing' || (state === 'stopped' && parseVmName(vm) === undefined)
+
 export const planSlotRelease = (slots: readonly Slot[], vms: readonly HypervisorVm[], processes: readonly Proc[]): SlotRelease[] =>
   slots.flatMap(slot => {
     const state = stateOf(slot.vm, vms)
-    if (slot.owner === undefined || isLive(slot.owner, processes) || (state !== 'stopped' && state !== 'missing')) return []
+    if (slot.owner === undefined || isLive(slot.owner, processes) || !releasable(slot.vm, state)) return []
     return [{slot, reason: `${slot.vm} is ${state} and its owner, pid ${slot.owner.pid}, exited`}]
   })
 
@@ -101,7 +104,7 @@ function slotChoice(input: AdmitInput, capacity: WinCapacity): Admit {
 }
 
 export function admit(input: AdmitInput): Admit {
-  const claim = claimVm(input.id, input.vms, input.leases, input.processes, input.caller)
+  const claim = claimVm(input.id, input.vms, input.leases, input.processes, input.owner)
   if (!claim.ok) return refuse(claim.reason, claim.refusal === 'stale' ? 75 : 73)
   if (!diskOk(input.disk)) return diskRefusal(input.disk)
   if (input.capacity.kind === 'guests') return guestLimit(input, input.capacity.max)

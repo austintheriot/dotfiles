@@ -9,7 +9,7 @@ const unused = (member: string) => (): never => {
 const stubMac: IPlatform = {
   name: 'mac',
   capacity: {kind: 'guests', max: 2},
-  hypervisor: {listVms: unused('listVms'), clone: unused('clone'), start: unused('start'), stop: unused('stop'), destroy: unused('destroy')},
+  hypervisor: {listVms: unused('listVms'), clone: unused('clone'), launch: unused('launch'), waitForAgent: unused('waitForAgent'), stop: unused('stop'), destroy: unused('destroy')},
   guest: {
     exec: unused('exec'),
     push: unused('push'),

@@ -294,7 +294,7 @@ function destroyed(hypervisor: IHypervisor, vm: string): boolean {
   }
 }
 
-export type UpRequest = {platform: PlatformName; pr: number; audio: Audio}
+export type UpRequest = {platform: PlatformName; pr: number; audio: Audio; window: boolean}
 export type Placement = {capacity: Capacity; winCapacity?: WinCapacity; base: (slot: number | undefined) => string}
 export type AdmissionShell = Pick<LeaseShell, 'store' | 'lock' | 'readTable'> & {admission: AdmissionLock; slots: ISlotStore; freeBytes: () => number}
 export type UpShell = LeaseShell & AdmissionShell
@@ -380,6 +380,23 @@ function recordAdmission(lease: Lease, vm: string, slot: number | undefined, hyp
   }
 }
 
+// A launch that fails leaves no clone, lease, or slot, so the next admission sees nothing of this up.
+function launchAdmitted(stored: StoredLease, vm: string, slot: number | undefined, owner: Owner | undefined, window: boolean, hypervisor: IHypervisor, shell: AdmissionShell, report: Report): void {
+  try {
+    hypervisor.launch(vm, {window, network: 'isolated'})
+  } catch (error) {
+    try {
+      hypervisor.stop(vm)
+    } catch {
+      // undoClone below reports the clone if it cannot be deleted, which is the failure that matters.
+    }
+    undoClone(hypervisor, vm, report)
+    shell.store.release(stored)
+    if (slot !== undefined) shell.slots.release(slotRecord(slot, vm, owner))
+    throw error
+  }
+}
+
 function cloneAdmitted(request: UpRequest, owner: Owner | undefined, hypervisor: IHypervisor, placement: Placement, shell: AdmissionShell, report: Report): StoredLease {
   const id: VmId = {pr: request.pr, platform: request.platform}
   const vm = vmName(id)
@@ -391,18 +408,21 @@ function cloneAdmitted(request: UpRequest, owner: Owner | undefined, hypervisor:
     vms,
     leases: shell.store.read(),
     processes: shell.readTable(),
-    caller: owner,
+    owner: owner,
     slots: id.platform === 'win' ? shell.slots.read() : [],
     disk: {freeBytes: shell.freeBytes(), runningClones: runningClones(id.platform, vms), reclaimableBytes: 0}
   })
   if (decision.kind === 'refuse') throw new VmError(`refusing ${vm}: ${decision.reason}`, decision.code)
   const lease = withOwner(leaseRequestFor(request, decision.slot), owner)
   if (vms.some(entry => entry.name === vm)) replaceOldClone(hypervisor, vm)
+  if (id.platform === 'win') releaseSlotsOf(vm, shell.slots)
   hypervisor.clone(placement.base(decision.slot), vm)
-  return recordAdmission(lease, vm, decision.slot, hypervisor, shell, report)
+  const stored = recordAdmission(lease, vm, decision.slot, hypervisor, shell, report)
+  launchAdmitted(stored, vm, decision.slot, owner, request.window, hypervisor, shell, report)
+  return stored
 }
 
-// The process table is read again here, because the wait for the admission lock can outlast the owners it named.
+// The owner and the process table are read here, because the wait for the admission lock can outlast the owners they named.
 async function admitUnderLock(request: UpRequest, owner: Owner | undefined, hypervisor: IHypervisor, placement: Placement, shell: AdmissionShell, report: Report): Promise<StoredLease> {
   const id: VmId = {pr: request.pr, platform: request.platform}
   const caller: Caller = {table: shell.readTable(), owner}
@@ -419,12 +439,13 @@ async function admitUnderLock(request: UpRequest, owner: Owner | undefined, hype
   return shell.lock.hold(id, () => cloneAdmitted(request, owner, hypervisor, placement, shell, report))
 }
 
-// Claims, reclaims, decides, clones, and writes the slot and the lease under the host admission lock, so no
-// other vm up decides on a host state this one is about to change. The per-VM lock still guards the claim
-// and the lease write against down and restart, which take no admission lock.
-export async function prepareLease(request: UpRequest, owner: Owner | undefined, hypervisor: IHypervisor, placement: Placement, shell: AdmissionShell, report: Report = STDERR): Promise<StoredLease> {
+// Claims, reclaims, decides, clones, writes the slot and the lease, and launches under the host admission lock, so no
+// other vm up decides on a host state this one is about to change. The clone is running before the lock is released,
+// so a waiting up never reclaims it as a stopped VM, and a full Mac guest limit refuses in admission, not in tart run.
+// The per-VM lock still guards the claim and the lease write against down and restart, which take no admission lock.
+export async function prepareLease(request: UpRequest, readOwner: () => Owner | undefined, hypervisor: IHypervisor, placement: Placement, shell: AdmissionShell, report: Report = STDERR): Promise<StoredLease> {
   if (shell.lock.holdsAny()) throw new VmError(`vm up broke the lock order: it holds a per-VM lock and must not wait for the admission lock`, EXIT.unavailable)
-  return shell.admission(() => admitUnderLock(request, owner, hypervisor, placement, shell, report))
+  return shell.admission(() => admitUnderLock(request, readOwner(), hypervisor, placement, shell, report))
 }
 
 export function replaceOldClone(hypervisor: IHypervisor, vm: string): void {

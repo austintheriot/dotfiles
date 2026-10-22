@@ -1,12 +1,12 @@
 import {describe, expect, test} from 'bun:test'
-import {mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {flockOn} from './admission-lock'
 import {EXIT} from './config'
 import {VmError} from './errors'
 import type {Owner} from './lease'
-import {fileSlotStore, readSlots, releaseSlot, takeSlot} from './slots'
+import {fileSlotStore, readSlots, releaseSlot, slotWriteExit, takeSlot} from './slots'
 
 const STARTED = 'Wed Oct 14 10:00:21 2026'
 const SELF: Owner = {pid: 100, started: STARTED}
@@ -22,6 +22,31 @@ async function withTempDir<Result>(body: (root: string) => Result | Promise<Resu
 }
 
 describe('slot files', () => {
+  test('a slot write that fails for a reason other than a full disk exits 69, not 74', async () => {
+    await withTempDir(root => {
+      const dir = join(root, 'vm-slots')
+      mkdirSync(dir, {mode: 0o500})
+      const failure = (() => {
+        try {
+          takeSlot(dir, 1, 'pr-qa-5-win', SELF)
+          return undefined
+        } catch (error) {
+          return error
+        }
+      })()
+      expect(failure instanceof VmError ? failure.exitCode : failure).toBe(EXIT.unavailable)
+      expect(failure instanceof VmError ? failure.message : '').toContain(join(dir, 'win-1.json'))
+    })
+  })
+
+  test('only ENOSPC maps a slot write failure to 74', () => {
+    const failing = (code: string) => Object.assign(new Error(code), {code})
+    expect(slotWriteExit(failing('ENOSPC'))).toBe(EXIT.ioErr)
+    expect(slotWriteExit(failing('EACCES'))).toBe(EXIT.unavailable)
+    expect(slotWriteExit(failing('EROFS'))).toBe(EXIT.unavailable)
+    expect(slotWriteExit(new Error('no code'))).toBe(EXIT.unavailable)
+  })
+
   test('two takes of slot 1 give true, then false', async () => {
     await withTempDir(root => {
       const dir = join(root, 'vm-slots')
@@ -96,6 +121,17 @@ describe('slot files', () => {
   })
 })
 
+const spawnHolder = (path: string, holdMs: number) => Bun.spawn([process.execPath, join(import.meta.dir, 'test-support', 'flock-holder.ts'), path, String(holdMs)], {stdout: 'ignore', stderr: 'ignore'})
+
+async function holderHasLock(path: string, pid: number): Promise<void> {
+  const deadline = Date.now() + 10_000
+  while (Date.now() < deadline) {
+    if (existsSync(path) && readFileSync(path, 'utf8') === `${pid}\n`) return
+    await Bun.sleep(20)
+  }
+  throw new Error(`the holder ${pid} never wrote its pid into ${path}`)
+}
+
 describe('the admission lock', () => {
   test('eight processes that each read, check, and write one counter under the lock end at 8', async () => {
     await withTempDir(async root => {
@@ -116,6 +152,35 @@ describe('the admission lock', () => {
       expect(await hold(async () => 'next')).toBe('next')
     })
   })
+
+  test('exits 75 and names the lock file and the holder pid when the lock stays held past the deadline', async () => {
+    await withTempDir(async root => {
+      const path = join(root, 'admission.lock')
+      const holder = spawnHolder(path, 10_000)
+      try {
+        await holderHasLock(path, holder.pid)
+        const waits: string[] = []
+        const outcome = await flockOn(path, {report: message => void waits.push(message), deadlineMs: 300, pollMs: 50})(async () => 'ran').catch((error: unknown) => error)
+        expect(outcome instanceof VmError ? outcome.exitCode : outcome).toBe(EXIT.tempFail)
+        expect(outcome instanceof VmError ? outcome.message : '').toContain(path)
+        expect(outcome instanceof VmError ? outcome.message : '').toContain(`pid ${holder.pid}`)
+        expect(waits).toHaveLength(1)
+      } finally {
+        holder.kill()
+        await holder.exited
+      }
+    })
+  }, 20_000)
+
+  test('takes the lock once its holder lets go before the deadline', async () => {
+    await withTempDir(async root => {
+      const path = join(root, 'admission.lock')
+      const holder = spawnHolder(path, 400)
+      await holderHasLock(path, holder.pid)
+      expect(await flockOn(path, {report: () => {}, deadlineMs: 10_000, pollMs: 50})(async () => readFileSync(path, 'utf8'))).toBe(`${process.pid}\n`)
+      expect(await holder.exited).toBe(0)
+    })
+  }, 20_000)
 
   test('exits 69 and names the path when it cannot open the lock file', async () => {
     await withTempDir(async root => {

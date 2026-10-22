@@ -1823,7 +1823,7 @@ describe('record and session commands on a bare-name VM', () => {
 
 describe('record stop keeps only the step that record start started', () => {
   const recordingOf = (step: unknown) => JSON.stringify({step, caption: 'open', startedAt: 0})
-  type StopWorld = {pullDir: string; video: string; victim: string; discarded: string[][]; platform: (guestStep: unknown) => IPlatform; cleanup: () => void}
+  type StopWorld = {pullDir: string; stateDir: string; video: string; victim: string; discarded: string[][]; platform: (guestStep: unknown) => IPlatform; cleanup: () => void}
 
   function stopWorld(): StopWorld {
     const files = pullWorld()
@@ -1843,11 +1843,11 @@ describe('record stop keeps only the step that record start started', () => {
         discard: (_vm, guestFiles) => void discarded.push([...guestFiles])
       }
     })
-    return {pullDir: files.pullDir, video: join(files.pullDir, 'pr-qa-7-mac-video'), victim, discarded, platform, cleanup: files.cleanup}
+    return {pullDir: files.pullDir, stateDir: files.stateDir, video: join(files.pullDir, 'pr-qa-7-mac-video'), victim, discarded, platform, cleanup: files.cleanup}
   }
 
-  const start = (world: StopWorld, platform: IPlatform) => execute({kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'open'}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir})
-  const stop = (world: StopWorld, platform: IPlatform) => rejectionOf(() => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir}))
+  const start = (world: StopWorld, platform: IPlatform) => execute({kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'open'}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir, stateDir: world.stateDir})
+  const stop = (world: StopWorld, platform: IPlatform) => rejectionOf(() => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir, stateDir: world.stateDir}))
 
   const GUEST_STEPS: [string, (world: StopWorld) => string][] = [
     ['a ../ step', () => '../../victim'],
@@ -1875,16 +1875,42 @@ describe('record stop keeps only the step that record start started', () => {
     }
   })
 
-  test('a started-step file changed to name a path exits 65 and deletes nothing', async () => {
+  test('a started-step record damaged to name a path exits 65 and deletes nothing', async () => {
     const world = stopWorld()
     try {
       const platform = world.platform('../../victim')
       await start(world, platform)
-      writeFileSync(join(world.video, 'started-step'), '../../victim')
+      writeFileSync(join(world.stateDir, 'started-steps', 'pr-qa-7-mac'), '../../victim')
       const error = await quietly(() => stop(world, platform))
       expect(error.exitCode).toBe(EXIT.dataErr)
       expect(readFileSync(join(world.victim, 'keep.txt'), 'utf8')).toBe('keep')
       expect(world.discarded).toEqual([])
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('a started-step file that the agent writes in the pull directory does not change the step that record stop keeps', async () => {
+    const world = stopWorld()
+    try {
+      const platform = world.platform('2')
+      await start(world, platform)
+      writeFileSync(join(world.video, 'started-step'), '2')
+      const error = await quietly(() => stop(world, platform))
+      expect(error.exitCode).toBe(EXIT.dataErr)
+      expect(existsSync(join(world.video, 'step-2'))).toBe(false)
+      expect(world.discarded).toEqual([])
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('record start keeps its step record outside the pull directory', async () => {
+    const world = stopWorld()
+    try {
+      await start(world, world.platform('1'))
+      expect(readdirSync(world.video)).toEqual([])
+      expect(readdirSync(world.stateDir).length).toBeGreaterThan(0)
     } finally {
       world.cleanup()
     }
@@ -1906,7 +1932,7 @@ describe('record stop keeps only the step that record start started', () => {
     try {
       const refusing: IPlatform = {...world.platform('1'), recorder: {...world.platform('1').recorder, start: () => 65}}
       expect(await start(world, refusing)).toBe(65)
-      expect(existsSync(join(world.video, 'started-step'))).toBe(false)
+      expect(existsSync(join(world.stateDir, 'started-steps', 'pr-qa-7-mac'))).toBe(false)
     } finally {
       world.cleanup()
     }
@@ -2031,6 +2057,7 @@ describe('record rerender and stop render with a runner', () => {
       const video = join(world.pullDir, 'pr-qa-7-mac-video')
       expect(readdirSync(video)).toEqual(['step-1'])
       expect(readdirSync(join(video, 'step-1')).sort()).toEqual(['recording.json', 'segment-1.mov'])
+      expect(readdirSync(join(world.stateDir, 'started-steps'))).toEqual([])
       expect(discarded).toEqual([['/guest/step-1.mov']])
       expect(printed).toEqual([join(world.pullDir, 'pr-qa-7-mac-step-1.mp4')])
     } finally {

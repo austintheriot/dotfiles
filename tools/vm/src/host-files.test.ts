@@ -3,7 +3,7 @@ import {existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT, fontsDir} from './config'
-import {createFontsDir, createInbox, installFontFiles, writeImageSummary, freshSourcesDir, keepSources, pinnedVideoDir, readStartedStep, removeFonts, removeInbox, removeVmDirectory, writeStartedStep} from './host-files'
+import {createFontsDir, createInbox, installFontFiles, writeImageSummary, freshSourcesDir, keepSources, pinnedVideoDir, forgetStartedStep, readStartedStep, removeFonts, removeInbox, removeVmDirectory, writeStartedStep} from './host-files'
 import {requireStepName} from './naming'
 import {inboxDir} from './host-paths'
 import {vmErrorFrom} from './test-support/vm-error'
@@ -308,27 +308,29 @@ describe('the pinned video directory', () => {
     })
   })
 
-  test('reads back the step vm record start wrote, and nothing when none was written', () => {
+  test('reads back the step vm record start wrote, and nothing when none was written or after it was forgotten', () => {
     withTree(tree => {
-      const video = pinnedVideoDir(VM, tree.pullRoot)
-      expect(readStartedStep(video)).toBeUndefined()
-      writeStartedStep(video, STEP_1)
-      expect(readStartedStep(video)).toBe(STEP_1)
+      const state = join(tree.base, 'state')
+      expect(readStartedStep(state, VM)).toBeUndefined()
+      writeStartedStep(state, VM, STEP_1)
+      expect(readStartedStep(state, VM)).toBe(STEP_1)
+      forgetStartedStep(state, VM)
+      expect(readStartedStep(state, VM)).toBeUndefined()
     })
   })
 
-  test('reads a started-step file that holds a path as no step, so a changed file cannot name a host path', () => {
+  test('reads a started-step record that holds a path as no step, so a damaged record cannot name a host path', () => {
     withTree(tree => {
-      const video = pinnedVideoDir(VM, tree.pullRoot)
-      writeFileSync(join(video, 'started-step'), '../../outside')
-      expect(readStartedStep(video)).toBeUndefined()
+      const state = join(tree.base, 'state')
+      writeStartedStep(state, VM, STEP_1)
+      writeFileSync(join(state, 'started-steps', VM), '../../outside')
+      expect(readStartedStep(state, VM)).toBeUndefined()
     })
   })
 
-  test('keeps the sources as step-<step>, replaces an older copy of that step, and forgets the started step', () => {
+  test('keeps the sources as step-<step> and replaces an older copy of that step', () => {
     withTree(tree => {
       const video = pinnedVideoDir(VM, tree.pullRoot)
-      writeStartedStep(video, STEP_1)
       mkdirSync(join(video, 'step-1'))
       writeFileSync(join(video, 'step-1', 'old.txt'), 'old')
       const work = freshSourcesDir(video)

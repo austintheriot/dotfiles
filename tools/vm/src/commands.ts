@@ -40,7 +40,7 @@ import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn, type Runner} fro
 import {keptStepDecision} from './recording-core'
 import type {GuestSetup, HypervisorVm} from './vm-types'
 import {fontCopies} from './fonts'
-import {confinedPullDir, createFontsDir, createInbox, createRenderDir, existingVideoDir, installFontFiles, keptStepDir, placeRenderedOutput, removeRenderDir, freshSourcesDir, keepSources, pinnedVideoDir, readSource, readStartedStep, requireFileName, withInboxFile, writeNoFollow, writeStartedStep} from './host-files'
+import {confinedPullDir, createFontsDir, createInbox, createRenderDir, existingVideoDir, forgetStartedStep, installFontFiles, keptStepDir, placeRenderedOutput, removeRenderDir, freshSourcesDir, keepSources, pinnedVideoDir, readSource, readStartedStep, requireFileName, withInboxFile, writeNoFollow, writeStartedStep} from './host-files'
 
 type Env = Record<string, string | undefined>
 
@@ -325,22 +325,27 @@ function renderStep(platform: IPlatform, target: RenderTarget, runner: Runner): 
   return 0
 }
 
-// The host records the step it started, so the guest-written recording.json never picks a host path.
-function recordStart(platform: IPlatform, vm: string, step: StepName, caption: string, pullDir: string): number {
-  const video = pinnedVideoDir(vm, pullDir)
+// The StepName brand keeps every step out of host paths. The started-step record lives in host-only state, so record stop
+// keeps only the step that this host started, and the guest or the agent cannot choose another one.
+function recordStart(platform: IPlatform, vm: string, step: StepName, caption: string, paths: RecordPaths): number {
+  pinnedVideoDir(vm, paths.pullDir)
   const code = platform.recorder.start(vm, step, caption)
-  if (code === 0) writeStartedStep(video, step)
+  if (code === 0) writeStartedStep(paths.stateDir, vm, step)
   return code
 }
 
-function recordStop(platform: IPlatform, id: VmId, vm: string, pullDir: string, stateDir: string, runner: Runner): number {
+type RecordPaths = {pullDir: string; stateDir: string}
+
+function recordStop(platform: IPlatform, id: VmId, vm: string, paths: RecordPaths, runner: Runner): number {
+  const {pullDir, stateDir} = paths
   const video = pinnedVideoDir(vm, pullDir)
-  const started = readStartedStep(video)
+  const started = readStartedStep(stateDir, vm)
   const sources = freshSourcesDir(video)
   const stopped = platform.recorder.stop(vm, (name, fill) => void writeNoFollow(sources, requireFileName(name), fill))
   const decision = keptStepDecision(started, readSource(sources, requireFileName('recording.json')))
   if (!decision.ok) throw new VmError(`${decision.reason}. The sources stay in ${sources}`, EXIT.dataErr)
   const kept = keepSources(video, decision.step)
+  forgetStartedStep(stateDir, vm)
   if (stopped.logCount > 0) console.error(`capture stop logs (cause still unknown): ${kept}/stop-*.log`)
   platform.recorder.discard(vm, stopped.guestFiles)
   return renderStep(platform, {id, dir: kept, step: decision.step, vm, pullDir, stateDir}, runner)
@@ -552,9 +557,9 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       return 0
     case 'record-start':
       requireHardFloor(freeBytes, 'vm record start')
-      return recordStart(platform, vmOf(platform, command.id), command.step, command.caption, pullDir)
+      return recordStart(platform, vmOf(platform, command.id), command.step, command.caption, {pullDir, stateDir})
     case 'record-stop':
-      return recordStop(platform, command.id, vmOf(platform, command.id), pullDir, stateDir, runner)
+      return recordStop(platform, command.id, vmOf(platform, command.id), {pullDir, stateDir}, runner)
     case 'record-rerender': {
       const vm = vmOf(platform, command.id)
       return renderStep(platform, {id: command.id, dir: keptStepDir(existingVideoDir(vm, pullDir), command.step), step: command.step, vm, pullDir, stateDir}, runner)

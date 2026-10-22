@@ -1,10 +1,10 @@
 import {afterEach, beforeEach, describe, expect, spyOn, test} from 'bun:test'
-import {chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs'
+import {chmodSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import type {Check, MacHostFacts} from './doctor-core'
 import {VmError} from './errors'
-import {checkedPlatforms, exitCodeOf, gatherFacts, type DoctorShell} from './doctor'
+import {checkedPlatforms, exitCodeOf, gatherFacts, printChecks, type DoctorShell} from './doctor'
 import {buildRegistry} from './platform/registry'
 import type {IPlatform} from './platform/types'
 import type {HypervisorVm} from './vm-types'
@@ -117,7 +117,6 @@ describe('gatherFacts', () => {
   })
 
   test('passes the requested platform through and gathers facts for enabled platforms only', () => {
-    mkdirSync(join(leaseDir, 'sub'))
     const facts = gatherFacts(env, macRegistry(), 'win', shell())
     expect(facts.requested).toBe('win')
     expect(facts.enabled).toEqual(['mac'])
@@ -127,6 +126,26 @@ describe('gatherFacts', () => {
   test('reports an enabled win platform as unavailable', () => {
     const registry = buildRegistry(['mac', 'win'], {mac: () => fakeMac(() => [])})
     expect(gatherFacts(env, registry, undefined, shell()).perPlatform.win).toEqual({platform: 'win', available: false})
+  })
+})
+
+describe('printChecks', () => {
+  const printed = (checks: Check[], checked: readonly ('mac' | 'win')[]): string[] => {
+    const spy = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      printChecks(checks, checked)
+      return spy.mock.calls.map(call => String(call[0]))
+    } finally {
+      spy.mockRestore()
+    }
+  }
+
+  test('names every checked platform in the ready footer when nothing is missing', () => {
+    expect(printed([{name: 'tart', detail: '2.0', fix: 'brew install tart', ok: true}], ['mac', 'win']).at(-1)).toBe('\nThis host is ready for mac and win QA VMs.')
+  })
+
+  test('counts the missing checks in the footer instead of the ready line', () => {
+    expect(printed([{name: 'tart', detail: 'not found', fix: 'brew install tart', ok: false, exit: 69}], ['mac']).at(-1)).toBe('\n1 missing. Fix them in order, then run vm doctor again.')
   })
 })
 

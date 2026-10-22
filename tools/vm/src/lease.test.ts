@@ -1,5 +1,6 @@
 import {describe, expect, test} from 'bun:test'
 import {
+  bareVmLeftBehind,
   baseState,
   checkOwner,
   claimVm,
@@ -8,6 +9,7 @@ import {
   findOwner,
   formatVmList,
   leaseId,
+  legacyLeasesToRelease,
   occupied,
   parseLease,
   parseProcessTable,
@@ -20,6 +22,7 @@ import {
   resolveVm,
   restartLease,
   shouldRelease,
+  shouldReleaseLegacy,
   staleLeases,
   staleNotices,
   type Audio,
@@ -468,7 +471,7 @@ describe('planRestart', () => {
   const self = {pid: 100, started: STARTED}
 
   test('names a VM that does not exist', () => {
-    expect(planRestart(mac(1), [], [], table, self)).toEqual({kind: 'missing'})
+    expect(planRestart(mac(1), [], [], table, self)).toEqual({kind: 'missing', vm: 'pr-qa-1-mac'})
   })
 
   test('restarts a running VM that has only the bare name, and names it', () => {
@@ -476,12 +479,13 @@ describe('planRestart', () => {
   })
 
   test('treats a stopped VM that has only the bare name as missing', () => {
-    expect(planRestart(mac(1), [{name: 'pr-qa-1', state: 'stopped'}], [v1Lease('pr-qa-1', 100)], table, self)).toEqual({kind: 'missing'})
+    expect(planRestart(mac(1), [{name: 'pr-qa-1', state: 'stopped'}], [v1Lease('pr-qa-1', 100)], table, self)).toEqual({kind: 'missing', vm: 'pr-qa-1-mac'})
   })
 
   test('refuses a running bare VM while a live session other than the caller holds its v1 lease', () => {
     expect(planRestart(mac(1), [{name: 'pr-qa-1', state: 'running'}], [v1Lease('pr-qa-1', 200)], table, self)).toEqual({
       kind: 'refused',
+      vm: 'pr-qa-1',
       reason: 'pr-qa-1 belongs to pid 200, which is still running'
     })
   })
@@ -510,6 +514,7 @@ describe('planRestart', () => {
   test('refuses a VM another live session owns, the same rule up uses', () => {
     expect(planRestart(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [lease(1, 200)], table, self)).toEqual({
       kind: 'refused',
+      vm: 'pr-qa-1-mac',
       reason: 'pr-qa-1-mac belongs to pid 200, which is still running'
     })
   })
@@ -778,5 +783,57 @@ describe('resolveVm', () => {
 
   test('ignores a bare VM of another PR', () => {
     expect(resolveVm(mac(5), [{name: 'pr-qa-50', state: 'running'}, {name: 'pr-qa-6', state: 'running'}])).toBe('pr-qa-5-mac')
+  })
+})
+
+describe('shouldReleaseLegacy', () => {
+  test('releases the v1 file of the VM id when it still names the holder that was checked', () => {
+    expect(shouldReleaseLegacy(v1Lease('pr-qa-12', 300), v1Lease('pr-qa-12', 300))).toBe(true)
+  })
+
+  test('keeps a v1 file that another holder wrote after the check', () => {
+    expect(shouldReleaseLegacy(v1Lease('pr-qa-12', 300), v1Lease('pr-qa-12', 100))).toBe(false)
+  })
+
+  test('has nothing to release when the file is gone', () => {
+    expect(shouldReleaseLegacy(v1Lease('pr-qa-12', 300), undefined)).toBe(false)
+  })
+
+  test('never releases a v2 file or a lease of a version this vm cannot read', () => {
+    expect(shouldReleaseLegacy(lease(12, 300), lease(12, 300))).toBe(false)
+    expect(shouldReleaseLegacy(newerLease('pr-qa-12'), newerLease('pr-qa-12'))).toBe(false)
+  })
+})
+
+describe('legacyLeasesToRelease', () => {
+  const table = [proc(100, 1, 'claude'), proc(200, 1, 'claude')]
+  const self = {pid: 100, started: STARTED}
+
+  test('names the v1 file whose holder is the caller', () => {
+    expect(legacyLeasesToRelease(mac(12), [v1Lease('pr-qa-12', 100)], self, table)).toEqual([v1Lease('pr-qa-12', 100)])
+  })
+
+  test('names the v1 file whose holder exited', () => {
+    expect(legacyLeasesToRelease(mac(12), [v1Lease('pr-qa-12', 300)], self, table)).toEqual([v1Lease('pr-qa-12', 300)])
+  })
+
+  test('never names a v1 file whose live holder is another process', () => {
+    expect(legacyLeasesToRelease(mac(12), [v1Lease('pr-qa-12', 200)], self, table)).toEqual([])
+  })
+
+  test('never names a v2 file, a lease of another VM id, or a lease of an unknown version', () => {
+    expect(legacyLeasesToRelease(mac(12), [lease(12, 100), v1Lease('pr-qa-13', 100), newerLease('pr-qa-12')], self, table)).toEqual([])
+  })
+})
+
+describe('bareVmLeftBehind', () => {
+  test('names a bare VM that exists while the new name does not', () => {
+    expect(bareVmLeftBehind(mac(5), [{name: 'pr-qa-5', state: 'stopped'}])).toBe('pr-qa-5')
+  })
+
+  test('is undefined when the new VM exists, when no bare VM exists, or for win', () => {
+    expect(bareVmLeftBehind(mac(5), [{name: 'pr-qa-5', state: 'stopped'}, {name: 'pr-qa-5-mac', state: 'stopped'}])).toBeUndefined()
+    expect(bareVmLeftBehind(mac(5), [])).toBeUndefined()
+    expect(bareVmLeftBehind({pr: 5, platform: 'win'}, [{name: 'pr-qa-5', state: 'stopped'}])).toBeUndefined()
   })
 })

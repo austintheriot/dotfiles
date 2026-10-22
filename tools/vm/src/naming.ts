@@ -21,6 +21,11 @@ export function vmName(id: VmId): string {
   return `pr-qa-${id.pr}-${id.platform}`
 }
 
+export function legacyVmName(id: VmId): string {
+  vmName(id)
+  return `pr-qa-${id.pr}`
+}
+
 // A PR past the safe integer range would round to a different PR, and so to another VM.
 const safePr = (digits: string | undefined): number | undefined => {
   const pr = Number(digits)

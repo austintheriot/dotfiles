@@ -1,5 +1,5 @@
 import {z} from 'zod'
-import {parseVmName, vmName, type VmId} from './naming'
+import {legacyVmName, parseVmName, vmName, type VmId} from './naming'
 import type {HypervisorVm, StopOutcome, VmState} from './vm-types'
 
 // Only a VM the hypervisor reports as stopped is free, so a suspended or transitioning VM is never reclaimed.
@@ -197,6 +197,17 @@ export function shouldRelease(checked: StoredLease, current: StoredLease | undef
   return sameHolder(checked.lease, current.lease)
 }
 
+// Only the bare VM that down just deleted ends the v1 file named for it. The file belongs to the installed vm, so it goes
+// only while its holder still matches the check.
+export function shouldReleaseLegacy(checked: StoredLease, current: StoredLease | undefined): boolean {
+  if (checked.kind !== 'known' || checked.file !== `${legacyVmName(checked.id)}.json`) return false
+  if (current === undefined || current.kind !== 'known') return false
+  return sameHolder(checked.lease, current.lease)
+}
+
+export const legacyLeasesToRelease = (id: VmId, leases: readonly StoredLease[], caller: Owner | undefined, table: readonly Proc[]): StoredLease[] =>
+  leases.filter(stored => sameVmId(stored.id, id) && stored.kind === 'known' && stored.file === `${legacyVmName(id)}.json` && refusalReason(leaseHolder(stored, table), caller) === undefined)
+
 // Restart keeps the audio the VM booted with, which only the v2 lease records.
 export function restartLease(id: VmId, leases: readonly StoredLease[], owner: Owner | undefined, fallback: LeaseRequest): Lease {
   const known = leases.flatMap(stored => (stored.kind === 'known' && sameVmId(stored.id, id) ? [stored] : []))
@@ -218,7 +229,7 @@ const findVm = (id: VmId, vms: readonly HypervisorVm[]): HypervisorVm | undefine
 export function resolveVm(id: VmId, vms: readonly HypervisorVm[]): string {
   const current = vmName(id)
   if (id.platform !== 'mac') return current
-  const bare = `pr-qa-${id.pr}`
+  const bare = legacyVmName(id)
   const bareRuns = vms.some(vm => vm.name === bare && vm.state === 'running')
   return bareRuns && !vms.some(vm => vm.name === current && vm.state !== 'missing') ? bare : current
 }
@@ -317,15 +328,25 @@ export function formatVmList(rows: VmRow[]): string[] {
   return rows.map(row => `${row.vm.padEnd(width)}  ${row.state.padEnd(stateWidth)}  owner ${row.owner}${row.stale ? `  ${staleMark(row.stale)}` : ''}`)
 }
 
-export type RestartPlan = {kind: 'missing'} | {kind: 'refused'; reason: string} | {kind: 'restart'; vm: string}
+export type RestartPlan = {kind: 'missing'; vm: string} | {kind: 'refused'; vm: string; reason: string} | {kind: 'restart'; vm: string}
 
 export function planRestart(id: VmId, vms: readonly HypervisorVm[], leases: readonly StoredLease[], table: readonly Proc[], self: Owner | undefined): RestartPlan {
   const name = resolveVm(id, vms)
   const vm = vms.find(entry => entry.name === name)
-  if (vm === undefined) return {kind: 'missing'}
+  if (vm === undefined) return {kind: 'missing', vm: name}
   const claim = claimNamed(id, vm, leases, table, self)
-  return claim.ok || claim.refusal === 'stale' ? {kind: 'restart', vm: name} : {kind: 'refused', reason: claim.reason}
+  return claim.ok || claim.refusal === 'stale' ? {kind: 'restart', vm: name} : {kind: 'refused', vm: name, reason: claim.reason}
 }
+
+// A bare VM that is not running is not reached, so it stays behind when the new name does not exist.
+export function bareVmLeftBehind(id: VmId, vms: readonly HypervisorVm[]): string | undefined {
+  if (id.platform !== 'mac') return undefined
+  const bare = legacyVmName(id)
+  const listed = (name: string) => vms.some(vm => vm.name === name && vm.state !== 'missing')
+  return listed(bare) && !listed(vmName(id)) ? bare : undefined
+}
+
+export const bareVmHint = (bare: string): string => `${bare} is not running, so vm does not reach it. To remove it, run tart delete ${bare}`
 
 // A boot check against a VM that never stopped finds the old instance and reports a reboot that did not happen.
 export function confirmStopped(name: string, vms: readonly HypervisorVm[], stop: StopOutcome): Claim {
@@ -335,3 +356,4 @@ export function confirmStopped(name: string, vms: readonly HypervisorVm[], stop:
   const detail = stop.ok ? '' : stop.detail.trim()
   return {ok: false, reason: `${name} is still ${vm.state} after tart stop${detail === '' ? '' : `: ${detail}`}`}
 }
+

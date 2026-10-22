@@ -3,12 +3,12 @@ import {basename, join} from 'node:path'
 import type {Command} from './args'
 import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
 import {parseCapacity, type WinCapacity} from './admission'
-import {baseName, LEGACY_BASE, recordOutput, vmName, type PlatformName, type VmId} from './naming'
+import {baseName, LEGACY_BASE, legacyVmName, recordOutput, vmName, type PlatformName, type VmId} from './naming'
 import {baseMigration} from './base-migration'
 import {planImageBuild} from './image/plan'
 import type {StepPolicy} from './image/steps'
 import {loadSession} from './image/session-store'
-import {BOOTED_MAC_AUDIO, baseState, confirmStopped, describeVms, formatVmList, planRestart, resolveVm, restartLease, type LeaseRequest, type Owner, type StoredLease} from './lease'
+import {BOOTED_MAC_AUDIO, bareVmHint, bareVmLeftBehind, baseState, confirmStopped, describeVms, formatVmList, legacyLeasesToRelease, planRestart, resolveVm, restartLease, type LeaseRequest, type Owner, type StoredLease} from './lease'
 import {
   admitRelaunch,
   createLedger,
@@ -171,9 +171,11 @@ function readOwnershipOrRefuse(vm: string, env: Env, hypervisor: IHypervisor, sh
 function renewLease(id: VmId, env: Env, hypervisor: IHypervisor, shell: LeaseShell): {owner: Owner | undefined; vm: string} {
   const {vms, leases, caller} = readOwnershipOrRefuse(vmName(id), env, hypervisor, shell)
   const plan = planRestart(id, vms, leases, caller.table, caller.owner)
-  const vm = resolveVm(id, vms)
-  if (plan.kind === 'missing') throw new VmError(`${vm} does not exist; run vm up ${id.pr} ${id.platform} <worktree>`, EXIT.noInput)
-  if (plan.kind === 'refused') throw new VmError(`refusing ${vm}: ${plan.reason}`, EXIT.inUse)
+  if (plan.kind === 'missing') {
+    const bare = bareVmLeftBehind(id, vms)
+    throw new VmError(`${plan.vm} does not exist; run vm up ${id.pr} ${id.platform} <worktree>${bare === undefined ? '' : `. ${bareVmHint(bare)}`}`, EXIT.noInput)
+  }
+  if (plan.kind === 'refused') throw new VmError(`refusing ${plan.vm}: ${plan.reason}`, EXIT.inUse)
   shell.store.write(restartLease(id, leases, caller.owner, macRequest(id.pr)))
   return {owner: caller.owner, vm: plan.vm}
 }
@@ -194,7 +196,7 @@ export async function restart(
   const {owner, vm} = shell.lock.hold(id, () => renewLease(id, env, hypervisor, shell))
   platform.guest.sync(vm)
   await shell.admission(async () => {
-    admitRelaunch(id, owner, {capacity: platform.capacity}, hypervisors, shell)
+    admitRelaunch(id, vm, owner, {capacity: platform.capacity}, hypervisors, shell)
     relaunch(hypervisor, vm, window)
   })
   await hypervisor.waitForAgent(vm)
@@ -224,7 +226,9 @@ export function down(hypervisor: IHypervisor, id: VmId, env: Env, shell: DownShe
     const held = holdingsOf({vm, clone: exists, leases: checked, slots: shell.slots.read().filter(slot => slot.vm === vm), pullDir: shell.pullDir})
     const [failure] = applyTeardown(teardownPlan(held.acquired), {vm, hypervisor, held}, shell)
     if (failure !== undefined) throw new VmError(failure.reason, failure.code)
-    console.log(exists ? `${vm} deleted` : `${vm} does not exist`)
+    if (exists && vm === legacyVmName(id)) legacyLeasesToRelease(id, checked, shell.readCaller(env).owner, shell.readTable()).forEach(stored => shell.store.releaseLegacy(stored))
+    const bare = exists ? undefined : bareVmLeftBehind(id, vms)
+    console.log(exists ? `${vm} deleted` : `${vm} does not exist${bare === undefined ? '' : `. ${bareVmHint(bare)}`}`)
   })
 }
 
@@ -245,15 +249,17 @@ const vmOf = (platform: IPlatform, id: VmId): string => (id.platform === 'mac' ?
 
 function pull(platform: IPlatform, id: VmId, request: PullRequest): void {
   const {path, to, loadProfile, pullDir} = request
-  const vm = vmOf(platform, id)
-  const name = requireFileName(to === undefined ? `${vm}-${basename(path)}` : basename(path))
+  const named = to === undefined ? undefined : requireFileName(basename(path))
   const dir = confinedPullDir(to, to === undefined ? [] : hostRootsOf(loadProfile, pullDir), pullDir)
+  const vm = vmOf(platform, id)
+  const name = named ?? requireFileName(`${vm}-${basename(path)}`)
   writeNoFollow(dir, name, hostFd => platform.guest.pull(vm, path, hostFd))
   // stdout keeps the path the caller named, not the canonical one (/tmp, not /private/tmp), so callers can match it.
   console.log(join(to ?? pullDir, name))
 }
 
 function push(platform: IPlatform, id: VmId, name: string, to: string | undefined, pullDir: string): void {
+  requireFileName(name)
   const vm = vmOf(platform, id)
   console.log(withInboxFile(vm, name, pullDir, file => platform.guest.push(vm, file, to)))
 }
@@ -268,8 +274,7 @@ export function orderedSegments(files: readonly string[], segmentIndex: IPlatfor
     .map(segment => segment.file)
 }
 
-function renderStep(platform: IPlatform, id: VmId, dir: string): number {
-  const vm = vmOf(platform, id)
+function renderStep(platform: IPlatform, id: VmId, dir: string, vm: string): number {
   const recording = join(dir, 'recording.json')
   if (!existsSync(recording)) throw new VmError(`no kept sources in ${dir}`, EXIT.noInput)
   const movies = orderedSegments(readdirSync(dir), platform.recorder.segmentIndex).map(file => join(dir, file))
@@ -451,10 +456,14 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       return 0
     case 'record-start':
       return platform.recorder.start(vmOf(platform, command.id), command.step, command.caption)
-    case 'record-stop':
-      return renderStep(platform, command.id, platform.recorder.stop(vmOf(platform, command.id)))
-    case 'record-rerender':
-      return renderStep(platform, command.id, join(videoDir(vmOf(platform, command.id)), `step-${command.step}`))
+    case 'record-stop': {
+      const vm = vmOf(platform, command.id)
+      return renderStep(platform, command.id, platform.recorder.stop(vm), vm)
+    }
+    case 'record-rerender': {
+      const vm = vmOf(platform, command.id)
+      return renderStep(platform, command.id, join(videoDir(vm), `step-${command.step}`), vm)
+    }
     case 'record-mark':
       return platform.recorder.mark(vmOf(platform, command.id), command.mark, command.text)
     case 'record-pause':

@@ -2,7 +2,7 @@ import type {Slot} from '../admission'
 import type {AdmissionLock} from '../admission-lock'
 import {EXIT} from '../config'
 import {VmError} from '../errors'
-import {leaseId, shouldRelease, type StoredLease} from '../lease'
+import {leaseId, shouldRelease, shouldReleaseLegacy, type StoredLease} from '../lease'
 import type {ILeaseLock, ILeaseStore} from '../leases'
 import {vmName} from '../naming'
 import {sameSlotHolder, type ISlotStore} from '../slots'
@@ -23,6 +23,9 @@ export function createMemoryLeases(initial: StoredLease[], afterRead: () => void
     },
     release: checked => {
       if (shouldRelease(checked, files.get(checked.file))) files.delete(checked.file)
+    },
+    releaseLegacy: checked => {
+      if (shouldReleaseLegacy(checked, files.get(checked.file))) files.delete(checked.file)
     }
   }
   return {files, store}

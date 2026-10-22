@@ -16,9 +16,9 @@ import {
   planAbandoned,
   planReclaim,
   prAndPlatform,
-  resolveVm,
   sameVmId,
   shouldRelease,
+  shouldReleaseLegacy,
   staleLeases,
   staleNotices,
   withAdmitter,
@@ -95,18 +95,23 @@ export function writeLease(dir: string, lease: Lease): StoredLease {
   return {file, id, kind: 'known', lease}
 }
 
-export function releaseLease(dir: string, checked: StoredLease): void {
+function releaseWhen(dir: string, checked: StoredLease, allowed: (checked: StoredLease, current: StoredLease | undefined) => boolean): void {
   const path = join(dir, checked.file)
   const text = readLeaseText(path)
   const current = text === undefined ? undefined : parseStoredLease(checked.file, text)
-  if (shouldRelease(checked, current)) rmSync(path, {force: true})
+  if (allowed(checked, current)) rmSync(path, {force: true})
 }
+
+export const releaseLease = (dir: string, checked: StoredLease): void => releaseWhen(dir, checked, shouldRelease)
+export const releaseLegacyLease = (dir: string, checked: StoredLease): void => releaseWhen(dir, checked, shouldReleaseLegacy)
 
 export interface ILeaseStore {
   read(): StoredLease[]
   write(lease: Lease): StoredLease
   // Deletes the file only while it still holds the lease that was checked.
   release(checked: StoredLease): void
+  // Deletes the v1 file of a bare VM that was just deleted, while it still holds the lease that was checked.
+  releaseLegacy(checked: StoredLease): void
 }
 
 export const fileLeaseStore = (dir: string, report: (message: string) => void = warn): ILeaseStore => ({
@@ -115,7 +120,8 @@ export const fileLeaseStore = (dir: string, report: (message: string) => void = 
     if (lease.owner === undefined && lease.admitter === undefined) report(`no owner found for ${vmName(leaseId(lease))}, so vm up never reclaims it while it runs. Run vm down ${prAndPlatform(vmName(leaseId(lease)))} when done`)
     return writeLease(dir, lease)
   },
-  release: checked => releaseLease(dir, checked)
+  release: checked => releaseLease(dir, checked),
+  releaseLegacy: checked => releaseLegacyLease(dir, checked)
 })
 
 export const FILE_LEASES = fileLeaseStore(LEASE_DIR)
@@ -496,11 +502,10 @@ function decide(id: VmId, owner: Owner | undefined, limits: Limits, vms: Hypervi
 const refusal = (vm: string, decision: Extract<Admit, {kind: 'refuse'}>): VmError => new VmError(`refusing ${vm}: ${decision.reason}`, decision.code)
 
 // A restart of a VM that holds no guest takes a new one, so it passes the same admission as vm up. The caller holds the admission lock.
-export function admitRelaunch(id: VmId, owner: Owner | undefined, limits: Limits, hypervisors: Hypervisors, shell: AdmissionFacts): void {
+export function admitRelaunch(id: VmId, vm: string, owner: Owner | undefined, limits: Limits, hypervisors: Hypervisors, shell: AdmissionFacts): void {
   const target = hypervisors[id.platform]
   if (target === undefined) throw new VmError(`vm restart has no hypervisor for ${id.platform}`, EXIT.unavailable)
   const vms = target.listVms()
-  const vm = resolveVm(id, vms)
   if (holdsGuest(vms.find(entry => entry.name === vm)?.state ?? 'missing')) return
   const decision = decide(id, owner, limits, vms, hypervisors, shell)
   if (decision.kind === 'refuse') throw refusal(vm, decision)

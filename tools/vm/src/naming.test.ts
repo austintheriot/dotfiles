@@ -1,7 +1,7 @@
 import {describe, expect, test} from 'bun:test'
 import {VmError} from './errors'
 import {PULL_DIR} from './config'
-import {baseName, LEGACY_BASE, parseVmName, recordOutput, vmName, type PlatformName} from './naming'
+import {baseName, LEGACY_BASE, legacyVmName, parseVmName, recordOutput, vmName, type PlatformName} from './naming'
 
 const PLATFORMS: PlatformName[] = ['mac', 'win']
 
@@ -82,4 +82,15 @@ describe('input validation', () => {
       expect(exitCodeOf(() => vmName({pr, platform: 'mac'}))).toBe(64)
     })
   }
+})
+
+describe('legacyVmName', () => {
+  test('is the bare name that parseVmName reads as legacy', () => {
+    expect(legacyVmName({pr: 12, platform: 'mac'})).toBe('pr-qa-12')
+    expect(parseVmName(legacyVmName({pr: 12, platform: 'mac'}))).toEqual({kind: 'legacy', id: {pr: 12, platform: 'mac'}})
+  })
+
+  test('refuses a PR number that vmName refuses', () => {
+    expect(() => legacyVmName({pr: 0, platform: 'mac'})).toThrow(VmError)
+  })
 })

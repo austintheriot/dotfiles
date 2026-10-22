@@ -505,7 +505,7 @@ async function crashAnUp(point: CrashPoint, owner: Owner | undefined, platform: 
   const guarded = crashSwitch(point)
   const crashing = {
     ...world.shell,
-    store: {read: guarded(world.shell.store.read), write: guarded(world.shell.store.write, 'lease written'), release: guarded(world.shell.store.release)},
+    store: {read: guarded(world.shell.store.read), write: guarded(world.shell.store.write, 'lease written'), release: guarded(world.shell.store.release), releaseLegacy: guarded(world.shell.store.releaseLegacy)},
     slots: {read: guarded(world.shell.slots.read), take: guarded(world.shell.slots.take, 'slot taken'), release: guarded(world.shell.slots.release)}
   }
   const launching = createMacHypervisor(world.tart.runner, {startRun: guarded(world.tart.startRun, 'launch started'), clock: world.tart.clock})

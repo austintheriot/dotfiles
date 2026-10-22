@@ -16,6 +16,7 @@ import {MAC_STEPS, type Markers, type StepPolicy} from './image/steps'
 import {createMemoryHypervisor} from './test-support/memory-hypervisor'
 import {DEFAULT_PROFILE, profileFor, type Profile} from './profile-core'
 import {createMacHypervisor} from './platform/mac/hypervisor'
+import * as sessionStore from './image/session-store'
 import {createMacRecorder} from './platform/mac/recorder'
 import {createFakeTart} from './test-support/fake-tart'
 import {createFakeSignals, SignalExit} from './test-support/signal-host'
@@ -206,14 +207,14 @@ describe('down', () => {
   describe('a VM that the installed vm started under the bare name', () => {
     const exited: Owner = {pid: 300, started: STARTED}
 
-    test('deletes the running bare VM and its fonts, and keeps the v1 lease the installed vm owns', () =>
+    test('deletes the running bare VM and its fonts, and releases the v1 lease the caller holds', () =>
       withPullDir(pullDir => {
         plantFonts(pullDir, 'pr-qa-1')
         const tart = createFakeTart({'pr-qa-1': 'running'})
         const world = downShell([v1Lease(1, SELF)], pullDir)
         down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)
         expect([...tart.table.keys()]).toEqual([])
-        expect([...world.files.keys()]).toEqual(['pr-qa-1.json'])
+        expect([...world.files.keys()]).toEqual([])
         expect(readdirSync(pullDir)).toEqual([])
       }))
 
@@ -228,27 +229,49 @@ describe('down', () => {
       expect([...world.files.keys()]).toEqual(['pr-qa-1.json'])
     })
 
-    test('keeps an exited v1 lease, like the lease of a VM under the new name', () => {
+    test('releases an exited v1 lease with the VM it named', () => {
       const tart = createFakeTart({'pr-qa-1': 'running'})
       const world = downShell([v1Lease(1, exited)])
       down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)
       expect([...tart.table.keys()]).toEqual([])
+      expect([...world.files.keys()]).toEqual([])
+    })
+
+    test('keeps the v1 lease when the VM delete fails', () => {
+      const tart = createFakeTart({'pr-qa-1': 'running'})
+      tart.failures.delete = 'fails'
+      const world = downShell([v1Lease(1, SELF)])
+      expect(() => down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)).toThrow()
       expect([...world.files.keys()]).toEqual(['pr-qa-1.json'])
     })
 
-    test('deletes only the new VM when both exist', () => {
-      const tart = createFakeTart({'pr-qa-1': 'running', 'pr-qa-1-mac': 'running'})
-      const world = downShell([stored(macLease(1, SELF))])
-      down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)
-      expect([...tart.table.keys()]).toEqual(['pr-qa-1'])
+    test('lets another session run up for the PR right after the owner ran down', async () => {
+      await withWorktree(async worktree => {
+        const vms: FakeVms = new Map([['pr-qa-12', 'running']])
+        const world = upShell([v1Lease(12, SELF)])
+        const hypervisor = fakeHypervisor(vms)
+        down(hypervisor, MAC_12, AS_SELF, world.shell)
+        await up(quietPlatform(hypervisor), MAC_12, worktree, false, {QA_VM_OWNER_PID: '200'}, MAC_DEFAULT, world.shell)
+        expect([...vms]).toEqual([['pr-qa-12-mac', 'running']])
+        expect(world.files.get('pr-qa-12-mac.json')).toEqual(stored(macLease(12, OTHER)))
+      })
     })
 
-    test('leaves a stopped bare VM alone and says the new name does not exist', async () => {
-      const tart = createFakeTart({'pr-qa-1': 'stopped'})
-      const world = downShell([])
-      const printed = await captured('log', async () => down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell))
-      expect(printed).toEqual(['pr-qa-1-mac does not exist'])
+    test('deletes only the new VM when both exist, and keeps the v1 lease of the bare VM that stays', () => {
+      const tart = createFakeTart({'pr-qa-1': 'running', 'pr-qa-1-mac': 'running'})
+      const world = downShell([stored(macLease(1, SELF)), v1Lease(1, SELF)])
+      down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)
       expect([...tart.table.keys()]).toEqual(['pr-qa-1'])
+      expect([...world.files.keys()]).toEqual(['pr-qa-1.json'])
+    })
+
+    test('leaves a stopped bare VM and its v1 lease alone, and names tart delete', async () => {
+      const tart = createFakeTart({'pr-qa-1': 'stopped'})
+      const world = downShell([v1Lease(1, SELF)])
+      const printed = await captured('log', async () => down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell))
+      expect(printed).toEqual(['pr-qa-1-mac does not exist. pr-qa-1 is not running, so vm does not reach it. To remove it, run tart delete pr-qa-1'])
+      expect([...tart.table.keys()]).toEqual(['pr-qa-1'])
+      expect([...world.files.keys()]).toEqual(['pr-qa-1.json'])
     })
   })
 
@@ -761,7 +784,7 @@ describe('restart of a VM that the installed vm started under the bare name', ()
     const vms: FakeVms = new Map([['pr-qa-12', 'stopped']])
     const error = await rejectionOf(() => restart(quietPlatform(fakeHypervisor(vms)), MAC_12, false, AS_SELF, MAC_DEFAULT, upShell([]).shell))
     expect(error.exitCode).toBe(EXIT.noInput)
-    expect(error.message).toContain('pr-qa-12-mac does not exist')
+    expect(error.message).toBe('pr-qa-12-mac does not exist; run vm up 12 mac <worktree>. pr-qa-12 is not running, so vm does not reach it. To remove it, run tart delete pr-qa-12')
   })
 })
 
@@ -1508,5 +1531,100 @@ describe('execute on a VM that the installed vm started under the bare name', ()
     const guest = {browser: async (vm: string) => (log.push(vm), 0)}
     await execute({kind: 'browser', id: WIN_7}, {}, noProfile, {...platformSeeing(BARE_ONLY, guest), hypervisor: untouchedPlatform.hypervisor, name: 'win'}, {guard: () => {}})
     expect(log.names).toEqual(['pr-qa-7-win'])
+  })
+})
+
+describe('commands that name a VM check usage before they list VMs', () => {
+  const failingList: IPlatform = {...untouchedPlatform, hypervisor: {...untouchedPlatform.hypervisor, listVms: () => { throw new VmError('tart list failed', EXIT.unavailable) }}}
+
+  test('pull with --to outside every root exits 64, not 69', async () => {
+    const world = pullWorld()
+    try {
+      const error = await rejectionOf(() => execute(pullCommand(world.base), {}, profileWithRoots([]), failingList, {guard: () => {}, pullDir: world.pullDir}))
+      expect(error.exitCode).toBe(EXIT.usage)
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('pull of a file named .git with --to exits 64, not 69', async () => {
+    const world = pullWorld()
+    try {
+      const error = await rejectionOf(() => execute({kind: 'pull', id: MAC_7, path: '/tmp/.git', to: world.pullDir}, {}, profileWithRoots([world.pullDir]), failingList, {guard: () => {}, pullDir: world.pullDir}))
+      expect(error.exitCode).toBe(EXIT.usage)
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('push of a bad name exits 64, not 69', async () => {
+    const world = pullWorld()
+    try {
+      const error = await rejectionOf(() => execute({kind: 'push', id: MAC_7, name: '../x'}, {}, noProfile, failingList, {guard: () => {}, pullDir: world.pullDir}))
+      expect(error.exitCode).toBe(EXIT.usage)
+    } finally {
+      world.cleanup()
+    }
+  })
+})
+
+describe('record and session commands on a bare-name VM', () => {
+  const bareThenStopped = (): {platformFor: (extra: Partial<IPlatform['recorder']>, guest?: Partial<IPlatform['guest']>) => IPlatform; lists: () => number} => {
+    let calls = 0
+    const hypervisor: IHypervisor = {
+      ...fakeHypervisor(new Map()),
+      listVms: () => {
+        calls += 1
+        return [{name: 'pr-qa-7', state: calls === 1 ? 'running' : 'stopped'}]
+      }
+    }
+    return {
+      lists: () => calls,
+      platformFor: (extra, guest = {}) => ({...untouchedPlatform, hypervisor, recorder: {...untouchedPlatform.recorder, ...extra}, guest: {...untouchedPlatform.guest, ...guest}})
+    }
+  }
+
+  test('record-stop resolves once, so the recorder and the render name one VM', async () => {
+    const world = bareThenStopped()
+    const stopped: string[] = []
+    const platform = world.platformFor({stop: vm => (stopped.push(vm), join(tmpdir(), 'vm-commands-no-such-video-dir'))})
+    const error = await rejectionOf(() => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, {guard: () => {}}))
+    expect(stopped).toEqual(['pr-qa-7'])
+    expect(world.lists()).toBe(1)
+    expect(error.exitCode).toBe(EXIT.noInput)
+  })
+
+  test('record-rerender looks in the video directory of the bare VM', async () => {
+    const world = bareThenStopped()
+    const error = await rejectionOf(() => execute({kind: 'record-rerender', id: MAC_7, step: '1'}, {}, noProfile, world.platformFor({}), {guard: () => {}}))
+    expect(error.message).toContain('pr-qa-7-video')
+    expect(world.lists()).toBe(1)
+  })
+
+  for (const [label, command, recorder] of [
+    ['record-pause', {kind: 'record-pause', id: MAC_7, reason: 'r'}, 'pause'],
+    ['record-resume', {kind: 'record-resume', id: MAC_7}, 'resume']
+  ] as const) {
+    test(`${label} reaches the bare VM`, async () => {
+      const world = bareThenStopped()
+      const seenNames: string[] = []
+      const platform = world.platformFor({[recorder]: async (vm: string) => (seenNames.push(vm), 0)})
+      await execute(command, {}, noProfile, platform, {guard: () => {}})
+      expect(seenNames).toEqual(['pr-qa-7'])
+    })
+  }
+
+  test('session-inject-electron reaches the bare VM', async () => {
+    const world = bareThenStopped()
+    const injected: string[] = []
+    const loaded = spyOn(sessionStore, 'loadSession').mockReturnValue({kind: 'ok', record: {cookies: []}} as unknown as ReturnType<typeof sessionStore.loadSession>)
+    const printed = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      await execute({kind: 'session-inject-electron', id: MAC_7, port: 9222, url: undefined}, {}, noProfile, world.platformFor({}, {injectSession: vm => void injected.push(vm)}), {guard: () => {}})
+    } finally {
+      loaded.mockRestore()
+      printed.mockRestore()
+    }
+    expect(injected).toEqual(['pr-qa-7'])
   })
 })

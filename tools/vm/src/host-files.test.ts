@@ -1,9 +1,9 @@
 import {describe, expect, test} from 'bun:test'
-import {existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
+import {chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT, fontsDir} from './config'
-import {createFontsDir, createInbox, installFontFiles, writeImageSummary, freshSourcesDir, keepSources, pinnedVideoDir, readSource, removeFonts, removeInbox, removeVmDirectory, requireFileName} from './host-files'
+import {createFontsDir, createInbox, installFontFiles, writeImageSummary, freshSourcesDir, keepSources, pinnedVideoDir, readSource, removeFonts, removeInbox, removeVmDirectory, requireFileName, writeNoFollow} from './host-files'
 import {requireStepName} from './naming'
 import {inboxDir} from './host-paths'
 import {vmErrorFrom} from './test-support/vm-error'
@@ -450,6 +450,43 @@ describe('installFontFiles', () => {
       const error = vmErrorFrom(() => installFontFiles(VM, tree.pullRoot, [{from: join(tree.base, 'ui.woff2'), name: 'ui.woff2'}]))
       expect(error.exitCode).toBe(EXIT.usage)
       expect(readdirSync(tree.outside)).toEqual([])
+    })
+  })
+})
+
+describe('the delete of a directory tree', () => {
+  test('exits 74 and names the path when an entry cannot be deleted', () => {
+    withTree(tree => {
+      const video = pinnedVideoDir(VM, tree.pullRoot)
+      const sources = freshSourcesDir(video)
+      mkdirSync(join(sources, 'locked'))
+      writeFileSync(join(sources, 'locked', 'frame.png'), 'frame')
+      chmodSync(join(sources, 'locked'), 0o555)
+      try {
+        const error = vmErrorFrom(() => freshSourcesDir(video))
+        expect(error.exitCode).toBe(EXIT.ioErr)
+        expect(error.message).toContain(join(sources, 'locked', 'frame.png'))
+      } finally {
+        chmodSync(join(sources, 'locked'), 0o755)
+      }
+    })
+  })
+})
+
+describe('a failed write', () => {
+  test('keeps the error of the write when its temp file cannot be deleted', () => {
+    withTree(tree => {
+      const video = pinnedVideoDir(VM, tree.pullRoot)
+      try {
+        expect(() =>
+          writeNoFollow(video, requireFileName('shot.png'), () => {
+            chmodSync(video, 0o555)
+            throw new Error('the guest copy failed')
+          })
+        ).toThrow('the guest copy failed')
+      } finally {
+        chmodSync(video, 0o755)
+      }
     })
   })
 })

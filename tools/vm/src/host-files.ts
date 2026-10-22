@@ -142,6 +142,16 @@ function removeOwnTemp(temp: string, fd: number): void {
   if (sameInode(fstatSync(fd), lstatOrUndefined(temp))) unlinkSync(temp)
 }
 
+// A cleanup failure must not hide the error that caused the cleanup, so it goes to stderr instead.
+function keepingError(original: unknown, cleanup: () => void): void {
+  try {
+    cleanup()
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    console.error(`could not delete a temp file after ${original instanceof Error ? original.message : String(original)}: ${reason}`)
+  }
+}
+
 // O_APPEND lets a retry truncate the file to 0 and write from byte 0 again, because Bun has no lseek.
 const NEW_FILE_NO_FOLLOW = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | constants.O_APPEND
 
@@ -192,7 +202,7 @@ function placeFile(dir: CanonicalDir, name: FileName, fill: (fd: number) => Copy
       refuseUnsafeTarget(name, dir, rule)
       renameSync(temp, name)
     } catch (error) {
-      removeOwnTemp(temp, fd)
+      keepingError(error, () => removeOwnTemp(temp, fd))
       throw error
     } finally {
       closeSync(fd)
@@ -399,18 +409,31 @@ function pinVideoDir(vm: string, root: string, missingCode: number): CanonicalDi
 // leaves the pinned tree. A recursive rmSync walks by path, and a swap during that walk could redirect it.
 // Never call this inside inDirectory: the restore after it chdirs by path and would undo the outer pin.
 function removeTree(dir: CanonicalDir, entry: string): void {
-  const isDirectory = inDirectory(dir, () => {
-    const stats = lstatOrUndefined(entry)
-    if (stats === undefined || stats.isDirectory()) return stats !== undefined
-    unlinkSync(entry)
-    return false
-  })
+  const isDirectory = deleting(dir, entry, () =>
+    inDirectory(dir, () => {
+      const stats = lstatOrUndefined(entry)
+      if (stats === undefined || stats.isDirectory()) return stats !== undefined
+      unlinkSync(entry)
+      return false
+    })
+  )
   if (!isDirectory) return
   const decision = pullTargetDecision({canonicalDir: join(dir, entry), isDirectory: true, allowedRoots: [dir]})
   if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
   const child = decision.dir
-  inDirectory(child, () => readdirSync('.')).forEach(name => removeTree(child, name))
-  inDirectory(dir, () => rmdirSync(entry))
+  deleting(dir, entry, () => inDirectory(child, () => readdirSync('.'))).forEach(name => removeTree(child, name))
+  deleting(dir, entry, () => inDirectory(dir, () => rmdirSync(entry)))
+}
+
+// The agent can make a delete fail: a read-only directory (EACCES), an entry added during the walk (ENOTEMPTY), or a
+// tree deeper than PATH_MAX (ENAMETOOLONG). Each one is an IO error on that path, never an unknown failure.
+function deleting<Result>(dir: CanonicalDir, entry: string, action: () => Result): Result {
+  try {
+    return action()
+  } catch (error) {
+    if (error instanceof VmError) throw error
+    throw new VmError(`could not delete ${join(dir, entry)}: ${error instanceof Error ? error.message : String(error)}`, EXIT.ioErr)
+  }
 }
 
 function readNoFollow(name: string, path: string): string | undefined {

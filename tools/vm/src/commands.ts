@@ -1,5 +1,5 @@
 import {existsSync, readdirSync} from 'node:fs'
-import {basename, join} from 'node:path'
+import {basename, join, resolve} from 'node:path'
 import type {Command} from './args'
 import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
 import {hardFloorDecision, parseCapacity, type WinCapacity} from './admission'
@@ -58,8 +58,7 @@ function installFonts(vm: string, worktree: string, fonts: PlatformProfile['font
   try {
     installFontFiles(vm, root, fontCopies(worktree, fonts))
   } catch (error) {
-    if (error instanceof VmError) console.error(`the fonts were not installed: ${error.message}; QA videos fall back to system fonts`)
-    else console.error(`the fonts the vm profile names are not in ${worktree}; QA videos fall back to system fonts`)
+    console.error(`the fonts were not installed from ${worktree}: ${error instanceof Error ? error.message : String(error)}; QA videos fall back to system fonts`)
   }
 }
 
@@ -88,7 +87,7 @@ function requireMac(id: VmId, verb: string): void {
 export async function up(
   platform: IPlatform,
   id: VmId,
-  worktree: string,
+  worktreeArgument: string,
   options: UpOptions,
   env: Env,
   profile: PlatformProfile,
@@ -97,6 +96,8 @@ export async function up(
   hypervisors: Hypervisors = hypervisorOf(platform)
 ): Promise<void> {
   requireMac(id, 'up')
+  // The font copy opens its source after a chdir into the pinned fonts directory, so a relative path would resolve there.
+  const worktree = resolve(worktreeArgument)
   const vm = vmName(id)
   const {hypervisor} = platform
   if (!existsSync(worktree)) throw new VmError(`no worktree at ${worktree}`, EXIT.usage)

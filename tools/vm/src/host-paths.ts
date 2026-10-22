@@ -19,6 +19,8 @@ export type NameDecision = {ok: true; name: FileName} | {ok: false; reason: stri
 
 const GUARDED_NAMES = ['.git', '.claude']
 const UNSAFE_NAME_CHARACTERS = /[/\0\n\r]/
+// The temp name .<name>.vm-<12 hex> adds 17 bytes, and APFS allows 255 bytes in one name.
+const MAX_NAME_BYTES = 255 - 17
 
 // APFS ignores letter case, so a guest name .GIT replaces a worktree's .git file.
 const isGuardedName = (segment: string): boolean => GUARDED_NAMES.includes(segment.toLowerCase())
@@ -63,6 +65,8 @@ export function fileNameDecision(name: string): NameDecision {
   if (name === '' || name === '.' || name === '..') return {ok: false, reason: `'${name}' is not a file name`}
   if (UNSAFE_NAME_CHARACTERS.test(name)) return {ok: false, reason: `the file name ${JSON.stringify(name)} holds a slash, a NUL, or a line break`}
   if (isGuardedName(name)) return {ok: false, reason: `refusing the file name ${name}: vm never reads or writes a .git or .claude file`}
+  const bytes = new TextEncoder().encode(name).length
+  if (bytes > MAX_NAME_BYTES) return {ok: false, reason: `the file name is ${bytes} bytes, and vm allows at most ${MAX_NAME_BYTES} bytes, so that its temp name fits the 255-byte limit`}
   return {ok: true, name: name as FileName}
 }
 

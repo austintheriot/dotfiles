@@ -2,7 +2,7 @@ import {describe, expect, spyOn, test} from 'bun:test'
 import {chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync} from 'node:fs'
 import {spawn} from 'node:child_process'
 import {tmpdir} from 'node:os'
-import {join} from 'node:path'
+import {join, relative} from 'node:path'
 import type {Command} from './args'
 import {collectVms, commandPlatform, down, execute, listVms, orderedSegments, ownedVm, restart, up, type ExecuteOptions, type VmCommand} from './commands'
 import {EXIT, fontsDir} from './config'
@@ -14,7 +14,7 @@ import {PLATFORM_NAMES, requireStepName, vmName, type PlatformName, type VmId} f
 import type {Hypervisors, IHypervisor, IImageBuilder, IPlatform, ImageFacts, ImageRequest} from './platform/types'
 import {MAC_STEPS, type Markers, type StepPolicy} from './image/steps'
 import {createMemoryHypervisor} from './test-support/memory-hypervisor'
-import {DEFAULT_PROFILE, profileFor, type Profile} from './profile-core'
+import {DEFAULT_PROFILE, profileFor, type PlatformProfile, type Profile} from './profile-core'
 import {createMacHypervisor} from './platform/mac/hypervisor'
 import * as sessionStore from './image/session-store'
 import {createMacRecorder} from './platform/mac/recorder'
@@ -431,6 +431,36 @@ describe('up', () => {
         expect([...vms.keys()]).toEqual(['pr-qa-12-mac'])
         expect([...world.files.values()]).toEqual([stored(macLease(12, SELF, NO_MIC))])
         expect(existsSync(inboxDir('pr-qa-12-mac', pullDir))).toBe(false)
+      })
+    )
+  })
+
+  test('installs the fonts from a relative worktree path, which vm resolves before it changes directory', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        mkdirSync(join(worktree, 'fonts'))
+        for (const name of ['Ui.woff2', 'UiBold.woff2', 'Mono.woff2']) writeFileSync(join(worktree, 'fonts', name), `font ${name}`)
+        const profile: PlatformProfile = {...MAC_DEFAULT, fonts: {ui: 'fonts/Ui.woff2', uiBold: 'fonts/UiBold.woff2', mono: 'fonts/Mono.woff2'}}
+        const world = upShell([], pullDir)
+        const warnings = await captured('error', () => up(quietPlatform(fakeHypervisor(new Map())), MAC_12, relative(process.cwd(), worktree), HEADLESS, AS_SELF, profile, world.shell))
+        expect(warnings).toEqual([])
+        expect(readFileSync(join(fontsDir('pr-qa-12-mac', pullDir), 'ui-bold.woff2'), 'utf8')).toBe('font UiBold.woff2')
+      })
+    )
+  })
+
+  test('prints the real error when a font cannot be read', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        const profile: PlatformProfile = {...MAC_DEFAULT, fonts: {ui: 'fonts/Ui.woff2', uiBold: 'fonts/UiBold.woff2', mono: 'fonts/Mono.woff2'}}
+        mkdirSync(join(worktree, 'fonts'))
+        for (const name of ['Ui.woff2', 'UiBold.woff2', 'Mono.woff2']) writeFileSync(join(worktree, 'fonts', name), 'font')
+        chmodSync(join(worktree, 'fonts', 'Ui.woff2'), 0o000)
+        const world = upShell([], pullDir)
+        const warnings = await captured('error', () => up(quietPlatform(fakeHypervisor(new Map())), MAC_12, worktree, HEADLESS, AS_SELF, profile, world.shell))
+        expect(warnings).toHaveLength(1)
+        expect(warnings[0]).toContain('EACCES')
+        expect(warnings[0]).toContain('QA videos fall back to system fonts')
       })
     )
   })

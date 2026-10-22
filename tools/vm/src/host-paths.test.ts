@@ -117,6 +117,17 @@ describe('fileNameDecision', () => {
     for (const name of ['', '.', '..', 'a/b', '../x', 'a\0b', 'a\nb', 'a\rb']) expect(fileNameDecision(name).ok).toBe(false)
   })
 
+  test('allows a name of 238 bytes, so the temp name of 17 more bytes fits the 255-byte limit', () => {
+    expect(fileNameDecision('a'.repeat(238)).ok).toBe(true)
+  })
+
+  test('refuses a name longer than 238 bytes, counted in UTF-8, and names the limit', () => {
+    for (const name of ['a'.repeat(239), 'a'.repeat(255), '\u00e9'.repeat(120)]) {
+      const decision = fileNameDecision(name)
+      expect(decision.ok ? 'allowed' : decision.reason).toBe(`the file name is ${Buffer.byteLength(name)} bytes, and vm allows at most 238 bytes, so that its temp name fits the 255-byte limit`)
+    }
+  })
+
   test('refuses .git and .claude as the file name in any letter case', () => {
     for (const name of ['.git', '.GIT', '.Git', '.claude', '.CLAUDE']) {
       const decision = fileNameDecision(name)

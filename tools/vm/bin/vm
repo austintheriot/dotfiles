@@ -12,12 +12,14 @@ while [ -L "$self" ]; do
 done
 root=$(cd "$(dirname "$self")/.." && pwd -P)
 
-# launchd and other minimal environments do not put Bun's install directories on PATH.
-bun=$(command -v bun 2>/dev/null || true)
-for candidate in "${BUN_INSTALL:-$HOME/.bun}/bin/bun" /opt/homebrew/bin/bun /usr/local/bin/bun; do
-  [ -n "$bun" ] && break
-  [ -x "$candidate" ] && bun=$candidate
+# Fixed install paths come before PATH: some vm commands run outside the agent sandbox,
+# and the sandbox can write ~/.bun and directories that PATH can name.
+bun=
+for candidate in /opt/homebrew/bin/bun /usr/local/bin/bun; do
+  [ -x "$candidate" ] && bun=$candidate && break
 done
+[ -n "$bun" ] || bun=$(command -v bun 2>/dev/null || true)
+[ -n "$bun" ] || { [ -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ] && bun=${BUN_INSTALL:-$HOME/.bun}/bin/bun; }
 if [ -z "$bun" ]; then
   echo "vm: Bun is not installed, and vm runs on Bun." >&2
   echo "Install it with: curl -fsSL https://bun.sh/install | bash" >&2
@@ -33,4 +35,6 @@ if [ ! -d "$root/node_modules/commander" ] || [ ! -d "$root/node_modules/zod" ];
   }
 fi
 
-exec "$bun" "$root/src/main.ts" "$@"
+# Bun reads bunfig.toml (preload scripts) and .env from the working directory, which is
+# often a PR worktree. Pin the config to vm's own and skip .env so a PR cannot run code here.
+exec "$bun" --config="$root/bunfig.toml" --no-env-file "$root/src/main.ts" "$@"

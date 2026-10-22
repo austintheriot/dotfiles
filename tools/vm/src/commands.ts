@@ -15,7 +15,7 @@ import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn} from './proc'
 import {readRecordingStep} from './recording-step'
 import type {GuestSetup} from './vm-types'
 import {fontCopies} from './fonts'
-import {confinedPullDir, withInboxFile, writeNoFollow} from './host-files'
+import {confinedPullDir, requireFileName, withInboxFile, writeNoFollow} from './host-files'
 
 type Env = Record<string, string | undefined>
 
@@ -185,7 +185,7 @@ type PullRequest = {path: string; to: string | undefined; loadProfile: () => Pro
 function pull(platform: IPlatform, id: VmId, request: PullRequest): void {
   const {path, to, loadProfile, pullDir} = request
   const vm = vmName(id)
-  const name = to === undefined ? `${vm}-${basename(path)}` : basename(path)
+  const name = requireFileName(to === undefined ? `${vm}-${basename(path)}` : basename(path))
   const dir = confinedPullDir(to, to === undefined ? [] : hostRootsOf(loadProfile, pullDir), pullDir)
   writeNoFollow(dir, name, hostFd => platform.guest.pull(vm, path, hostFd))
   // stdout keeps the path the caller named, not the canonical one (/tmp, not /private/tmp), so callers can match it.
@@ -311,16 +311,12 @@ export function ownedVm(command: VmCommand): VmId | undefined {
   }
 }
 
+// Test seams. Production passes only hypervisors and takes the defaults for the rest.
+export type ExecuteOptions = {guard?: (id: VmId) => void; hypervisors?: Hypervisors; pullDir?: string}
+
 // Only the commands that set up a VM or the image read the profile, so a bad profile never breaks exec or record.
-export async function execute(
-  command: VmCommand,
-  env: Env,
-  loadProfile: () => Profile,
-  platform: IPlatform,
-  guard: (id: VmId) => void = id => guardOwner(id, env),
-  hypervisors: Hypervisors = hypervisorOf(platform),
-  pullDir: string = PULL_DIR
-): Promise<number> {
+export async function execute(command: VmCommand, env: Env, loadProfile: () => Profile, platform: IPlatform, options: ExecuteOptions = {}): Promise<number> {
+  const {guard = (id: VmId) => guardOwner(id, env), hypervisors = hypervisorOf(platform), pullDir = PULL_DIR} = options
   const readProfile = () => profileFor(loadProfile(), platform.name)
   const unbuilt = unbuiltOptionRefusal(command)
   if (unbuilt !== undefined) throw new VmError(unbuilt, EXIT.unavailable)

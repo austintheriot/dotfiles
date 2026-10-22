@@ -1,3 +1,4 @@
+import {ftruncateSync} from 'node:fs'
 import type {Writable} from 'node:stream'
 import {processSinks, run, runStreaming, sleep, type ExecResult, type RunOptions, type RunResult, type Sinks} from '../../proc'
 
@@ -44,3 +45,11 @@ export const canRetryTartRun = (command: readonly string[], options: RunOptions)
 export function tartRun(command: string[], options: RunOptions = {}): RunResult {
   return canRetryTartRun(command, options) ? withTransientRetry(() => run(command, options), () => sleep(1000)) : run(command, options)
 }
+// fd must be open with O_APPEND, so truncating it to 0 also moves the next write to byte 0 (Bun has no lseek).
+export const withTruncatingRetry = (runner: () => RunResult, fd: number, pause: () => void): RunResult =>
+  withTransientRetry(runner, () => {
+    ftruncateSync(fd, 0)
+    pause()
+  })
+
+export const tartCopyToFd = (command: string[], fd: number): RunResult => withTruncatingRetry(() => run(command, {stdout: {fd}}), fd, () => sleep(1000))

@@ -12,12 +12,14 @@ import {
   placedFileDecision,
   pullTargetDecision,
   realDirectoryDecision,
+  type CanonicalDir,
   type Decision,
+  type FileName,
   type DirectoryKind,
   type FileKind
 } from './host-paths'
 import {expandHome} from './profile-core'
-import type {InboxFile} from './vm-types'
+import type {CopyComplete, InboxFile} from './vm-types'
 
 const errorCode = (error: unknown): string | undefined => (error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined)
 
@@ -77,20 +79,25 @@ export function canonicalPullDir(to: string | undefined, root: string = PULL_DIR
 }
 
 // The roots exist only so a test can point at a temp tree. Production always confines to PULL_DIR and the profile's hostRoots.
-export function confinedPullDir(to: string | undefined, hostRoots: readonly string[], root: string = PULL_DIR, home: string = homedir()): string {
+export function confinedPullDir(to: string | undefined, hostRoots: readonly string[], root: string = PULL_DIR, home: string = homedir()): CanonicalDir {
   const canonicalDir = canonicalPullDir(to, root)
   const decision = pullTargetDecision({canonicalDir, isDirectory: statSync(canonicalDir).isDirectory(), allowedRoots: allowedRoots(hostRoots, root, home)})
   if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
   return decision.dir
 }
 
-function refuseUnsafeTarget(path: string): void {
-  const decision = fileTargetDecision({existing: fileKind(lstatOrUndefined(path))})
-  if (!decision.ok) throw new VmError(`refusing to write ${path}: ${decision.reason}`, EXIT.usage)
+function refuseUnsafeTarget(name: string, dir: CanonicalDir): void {
+  const decision = fileTargetDecision({existing: fileKind(lstatOrUndefined(name))})
+  if (!decision.ok) throw new VmError(`refusing to write ${join(dir, name)}: ${decision.reason}`, EXIT.usage)
 }
 
-function refuseMovedTemp(dir: string, temp: string, fd: number): void {
-  const decision = placedFileDecision({sameFile: sameInode(fstatSync(fd), lstatOrUndefined(temp)), resolvedDir: canonicalOrUndefined(dir) ?? '', expectedDir: dir})
+function refuseMovedDirectory(dir: CanonicalDir): void {
+  const decision = placedFileDecision({sameFile: true, resolvedDir: canonicalOrUndefined('.') ?? '', expectedDir: dir})
+  if (!decision.ok) throw new VmError(`refusing to write into ${dir}: ${decision.reason}`, EXIT.usage)
+}
+
+function refuseMovedTemp(dir: CanonicalDir, temp: string, fd: number): void {
+  const decision = placedFileDecision({sameFile: sameInode(fstatSync(fd), lstatOrUndefined(temp)), resolvedDir: canonicalOrUndefined('.') ?? '', expectedDir: dir})
   if (!decision.ok) throw new VmError(`refusing to write into ${dir}: ${decision.reason}`, EXIT.usage)
 }
 
@@ -98,28 +105,48 @@ function removeOwnTemp(temp: string, fd: number): void {
   if (sameInode(fstatSync(fd), lstatOrUndefined(temp))) unlinkSync(temp)
 }
 
-const NEW_FILE_NO_FOLLOW = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW
+// O_APPEND lets a retry truncate the file to 0 and write from byte 0 again, because Bun has no lseek.
+const NEW_FILE_NO_FOLLOW = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | constants.O_APPEND
 
-// dir must be canonical. fill writes through the descriptor vm created, so a swap of the temp name never redirects the bytes,
-// and the rename runs only while the temp name is still that file in that directory.
-export function writeNoFollow(dir: string, name: string, fill: (fd: number) => void): string {
-  enforce(fileNameDecision(name))
-  const path = join(dir, name)
-  refuseUnsafeTarget(path)
-  const temp = join(dir, `.${name}.vm-${randomBytes(6).toString('hex')}`)
-  const fd = openSync(temp, NEW_FILE_NO_FOLLOW, 0o600)
+export function requireFileName(name: string): FileName {
+  const decision = fileNameDecision(name)
+  if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
+  return decision.name
+}
+
+// vm pins the directory with chdir and checks it once, then uses only one-component names, so a later swap of any path
+// component cannot move the create, the checks, or the rename. vm is a synchronous single-threaded CLI, so the process cwd is safe here.
+function inDirectory<Result>(dir: CanonicalDir, action: () => Result): Result {
+  const previous = process.cwd()
+  process.chdir(dir)
   try {
-    fill(fd)
-    refuseMovedTemp(dir, temp, fd)
-    refuseUnsafeTarget(path)
-    renameSync(temp, path)
-  } catch (error) {
-    removeOwnTemp(temp, fd)
-    throw error
+    refuseMovedDirectory(dir)
+    return action()
   } finally {
-    closeSync(fd)
+    process.chdir(previous)
   }
-  return path
+}
+
+// fill writes through the descriptor vm created, so a swap of the temp name never redirects the bytes,
+// and the rename runs only while the temp name is still that file in the pinned directory.
+export function writeNoFollow(dir: CanonicalDir, name: FileName, fill: (fd: number) => CopyComplete): string {
+  inDirectory(dir, () => {
+    refuseUnsafeTarget(name, dir)
+    const temp = `.${name}.vm-${randomBytes(6).toString('hex')}`
+    const fd = openSync(temp, NEW_FILE_NO_FOLLOW, 0o600)
+    try {
+      fill(fd)
+      refuseMovedTemp(dir, temp, fd)
+      refuseUnsafeTarget(name, dir)
+      renameSync(temp, name)
+    } catch (error) {
+      removeOwnTemp(temp, fd)
+      throw error
+    } finally {
+      closeSync(fd)
+    }
+  })
+  return join(dir, name)
 }
 
 const READ_NO_FOLLOW = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
@@ -147,8 +174,8 @@ function inboxFileCheck(fd: number, path: string, expectedDir: string): Decision
 }
 
 // use receives a descriptor vm opened itself, so a swap of the inbox name after the checks cannot change what vm reads.
-export function withInboxFile<Result>(vm: string, name: string, root: string, use: (file: InboxFile) => Result): Result {
-  enforce(fileNameDecision(name))
+export function withInboxFile<Result>(vm: string, rawName: string, root: string, use: (file: InboxFile) => Result): Result {
+  const name = requireFileName(rawName)
   const inbox = inboxDir(vm, root)
   for (const dir of [root, join(root, vm), inbox]) requireRealDirectory(dir, EXIT.noInput)
   const path = join(inbox, name)

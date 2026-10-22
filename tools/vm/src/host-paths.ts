@@ -3,10 +3,19 @@ import {PULL_DIR} from './config'
 
 export type FileKind = 'none' | 'regular' | 'symlink' | 'other'
 export type DirectoryKind = 'none' | 'directory' | 'symlink' | 'other'
+declare const canonicalDirBrand: unique symbol
+declare const fileNameBrand: unique symbol
+
+// Only pullTargetDecision makes a CanonicalDir, from a path the shell resolved with realpath, so a holder has proof the path passed the root rules.
+export type CanonicalDir = string & {readonly [canonicalDirBrand]: true}
+// Only fileNameDecision makes a FileName, so a holder has proof the name passed the host name rules.
+export type FileName = string & {readonly [fileNameBrand]: true}
+export type InboxName = FileName
+
 export type Decision = {ok: true} | {ok: false; reason: string}
-export type PullTarget = {ok: true; dir: string} | {ok: false; reason: string}
+export type PullTarget = {ok: true; dir: CanonicalDir} | {ok: false; reason: string}
 export type FileTarget = Decision
-export type NameDecision = {ok: true; name: string} | {ok: false; reason: string}
+export type NameDecision = {ok: true; name: FileName} | {ok: false; reason: string}
 
 const GUARDED_NAMES = ['.git', '.claude']
 const UNSAFE_NAME_CHARACTERS = /[/\0\n\r]/
@@ -22,7 +31,7 @@ export function fileNameDecision(name: string): NameDecision {
   if (name === '' || name === '.' || name === '..') return {ok: false, reason: `'${name}' is not a file name`}
   if (UNSAFE_NAME_CHARACTERS.test(name)) return {ok: false, reason: `the file name ${JSON.stringify(name)} holds a slash, a NUL, or a line break`}
   if (isGuardedName(name)) return {ok: false, reason: `refusing the file name ${name}: vm never reads or writes a .git or .claude file`}
-  return {ok: true, name}
+  return {ok: true, name: name as FileName}
 }
 
 export function pullTargetDecision(input: {canonicalDir: string; isDirectory: boolean; allowedRoots: string[]}): PullTarget {
@@ -35,7 +44,7 @@ export function pullTargetDecision(input: {canonicalDir: string; isDirectory: bo
     const roots = allowedRoots.length === 0 ? 'none' : allowedRoots.join(', ')
     return {ok: false, reason: `refusing ${canonicalDir}: it is outside every allowed root (${roots}). Add a root to hostRoots in the vm profile`}
   }
-  return {ok: true, dir: canonicalDir}
+  return {ok: true, dir: canonicalDir as CanonicalDir}
 }
 
 export function fileTargetDecision(input: {existing: FileKind}): FileTarget {

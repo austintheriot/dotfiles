@@ -33,7 +33,7 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
   }
   if (parsed.command.kind === 'doctor') return printChecks(doctor(env, platform))
   try {
-    return await execute(parsed.command, env, () => loadProfile(env).profile, platform, undefined, enabledHypervisors(registry))
+    return await execute(parsed.command, env, () => loadProfile(env).profile, platform, {hypervisors: enabledHypervisors(registry)})
   } catch (error) {
     if (error instanceof VmError) {
       if (error.message !== '') console.error(error.message)

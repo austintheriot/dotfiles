@@ -17,7 +17,7 @@ import {createMacRecorder} from './platform/mac/recorder'
 import {createFakeTart} from './test-support/fake-tart'
 import {createMemoryAdmission, createMemoryLeases, createMemoryLock, createMemorySlots} from './test-support/memory-leases'
 import {vmErrorFrom} from './test-support/vm-error'
-import type {VmState} from './vm-types'
+import {COPY_COMPLETE, type VmState} from './vm-types'
 
 const MAC_1 = {pr: 1, platform: 'mac'} as const
 const MAC_7 = {pr: 7, platform: 'mac'} as const
@@ -529,7 +529,7 @@ describe('execute', () => {
         checked.push(id)
         throw new VmError(`refusing ${vmName(id)}: held`, EXIT.inUse)
       }
-      const error = await execute(command, {}, noProfile, untouchedPlatform, refuse).then(
+      const error = await execute(command, {}, noProfile, untouchedPlatform, {guard: refuse}).then(
         () => undefined,
         (failure: unknown) => failure
       )
@@ -551,7 +551,7 @@ describe('execute for commands this build cannot run yet', () => {
   ]
   for (const command of unavailable) {
     test(`${command.kind} exits 69 and touches nothing`, async () => {
-      const error = await execute(command, {}, noProfile, untouchedPlatform, () => {}).then(
+      const error = await execute(command, {}, noProfile, untouchedPlatform, {guard: () => {}}).then(
         () => undefined,
         (failure: unknown) => failure
       )
@@ -657,6 +657,7 @@ const guestPulling = (bytes: string, pulled: string[] = []): IPlatform => {
   const pull: IPlatform['guest']['pull'] = (vm, guestPath, hostFd) => {
     pulled.push(`${vm} ${guestPath}`)
     writeSync(hostFd, bytes)
+    return COPY_COMPLETE
   }
   return {...untouchedPlatform, guest: {...untouchedPlatform.guest, pull}}
 }
@@ -668,7 +669,7 @@ describe('execute pull', () => {
     const world = pullWorld()
     try {
       const pulled: string[] = []
-      const printed = await captured('log', () => execute(pullCommand(undefined), {}, noProfile, guestPulling('guest bytes', pulled), () => {}, undefined, world.pullDir))
+      const printed = await captured('log', () => execute(pullCommand(undefined), {}, noProfile, guestPulling('guest bytes', pulled), {guard: () => {}, pullDir: world.pullDir}))
       expect(pulled).toEqual(['pr-qa-7-mac /tmp/shot.png'])
       expect(printed).toEqual([join(world.pullDir, 'pr-qa-7-mac-shot.png')])
       expect(readFileSync(join(world.pullDir, 'pr-qa-7-mac-shot.png'), 'utf8')).toBe('guest bytes')
@@ -682,7 +683,7 @@ describe('execute pull', () => {
     const root = join(world.base, 'review')
     mkdirSync(root)
     try {
-      const printed = await captured('log', () => execute(pullCommand(root), {}, profileWithRoots([root]), guestPulling('guest bytes'), () => {}, undefined, world.pullDir))
+      const printed = await captured('log', () => execute(pullCommand(root), {}, profileWithRoots([root]), guestPulling('guest bytes'), {guard: () => {}, pullDir: world.pullDir}))
       expect(printed).toEqual([join(root, 'shot.png')])
       expect(readFileSync(join(root, 'shot.png'), 'utf8')).toBe('guest bytes')
     } finally {
@@ -693,7 +694,7 @@ describe('execute pull', () => {
   test('exits 64 and never reads the guest when --to is outside every root', async () => {
     const world = pullWorld()
     try {
-      const error = await rejectionOf(() => execute(pullCommand(world.base), {}, profileWithRoots([]), untouchedPlatform, () => {}, undefined, world.pullDir))
+      const error = await rejectionOf(() => execute(pullCommand(world.base), {}, profileWithRoots([]), untouchedPlatform, {guard: () => {}, pullDir: world.pullDir}))
       expect(error.exitCode).toBe(EXIT.usage)
       expect(error.message).toContain(world.base)
     } finally {
@@ -705,7 +706,7 @@ describe('execute pull', () => {
     const world = pullWorld()
     try {
       const command: Extract<Command, {kind: 'pull'}> = {kind: 'pull', id: MAC_7, path: '/tmp/x/.GIT', to: world.pullDir}
-      const error = await rejectionOf(() => execute(command, {}, profileWithRoots([]), untouchedPlatform, () => {}, undefined, world.pullDir))
+      const error = await rejectionOf(() => execute(command, {}, profileWithRoots([]), untouchedPlatform, {guard: () => {}, pullDir: world.pullDir}))
       expect(error.exitCode).toBe(EXIT.usage)
     } finally {
       world.cleanup()
@@ -717,9 +718,9 @@ describe('execute pull', () => {
     const root = join(world.base, 'review')
     mkdirSync(root)
     try {
-      const error = await rejectionOf(() => execute(pullCommand(root), {}, badProfile, untouchedPlatform, () => {}, undefined, world.pullDir))
+      const error = await rejectionOf(() => execute(pullCommand(root), {}, badProfile, untouchedPlatform, {guard: () => {}, pullDir: world.pullDir}))
       expect(error.exitCode).toBe(EXIT.usage)
-      const warnings = await captured('error', () => execute(pullCommand(root), {}, badProfile, untouchedPlatform, () => {}, undefined, world.pullDir))
+      const warnings = await captured('error', () => execute(pullCommand(root), {}, badProfile, untouchedPlatform, {guard: () => {}, pullDir: world.pullDir}))
       expect(warnings.filter(line => line.startsWith('WARNING:'))).toEqual([
         `WARNING: the vm profile /p is invalid: not JSON; vm pull --to accepts only ${world.pullDir} until the profile is fixed`
       ])
@@ -746,7 +747,7 @@ describe('execute push', () => {
         return '/Users/admin/xfer/shot.png'
       }
       const platform: IPlatform = {...untouchedPlatform, guest: {...untouchedPlatform.guest, push}}
-      const printed = await captured('log', () => execute({kind: 'push', id: MAC_7, name: 'shot.png'}, {}, noProfile, platform, () => {}, undefined, world.pullDir))
+      const printed = await captured('log', () => execute({kind: 'push', id: MAC_7, name: 'shot.png'}, {}, noProfile, platform, {guard: () => {}, pullDir: world.pullDir}))
       expect(pushed).toEqual(['pr-qa-7-mac shot.png inbox bytes undefined'])
       expect(printed).toEqual(['/Users/admin/xfer/shot.png'])
     } finally {
@@ -768,7 +769,7 @@ describe('execute push', () => {
         return '/Users/admin/xfer/shot.png'
       }
       const platform: IPlatform = {...untouchedPlatform, guest: {...untouchedPlatform.guest, push}}
-      await captured('log', () => execute({kind: 'push', id: MAC_7, name: 'shot.png'}, {}, noProfile, platform, () => {}, undefined, world.pullDir))
+      await captured('log', () => execute({kind: 'push', id: MAC_7, name: 'shot.png'}, {}, noProfile, platform, {guard: () => {}, pullDir: world.pullDir}))
       expect(sent).toEqual(['inbox bytes'])
     } finally {
       world.cleanup()
@@ -780,7 +781,7 @@ describe('execute push', () => {
     try {
       writeFileSync(join(world.base, 'secret'), 'x')
       symlinkSync(join(world.base, 'secret'), join(inboxIn(world), 'shot.png'))
-      const error = await rejectionOf(() => execute({kind: 'push', id: MAC_7, name: 'shot.png'}, {}, noProfile, untouchedPlatform, () => {}, undefined, world.pullDir))
+      const error = await rejectionOf(() => execute({kind: 'push', id: MAC_7, name: 'shot.png'}, {}, noProfile, untouchedPlatform, {guard: () => {}, pullDir: world.pullDir}))
       expect(error.exitCode).toBe(EXIT.usage)
     } finally {
       world.cleanup()

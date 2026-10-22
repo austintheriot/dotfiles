@@ -3,13 +3,13 @@ import {EXIT, PULL_DIR} from '../../config'
 import {VmError} from '../../errors'
 import {copyGuestTools, importCookies} from '../../image/guest-tools'
 import {copyCheckout} from './checkout'
-import type {GuestCommand} from '../../vm-types'
+import {COPY_COMPLETE, type GuestCommand} from '../../vm-types'
 import type {IGuest} from '../types'
 import {CHROME_PORT, VM_BUN, VM_VIDEO_TOOLS} from './constants'
 import {diagnoseNetwork, parseProbe, PROBE_SCRIPT} from './network'
 import {prepareGuest} from './prepare'
 import {tartExec} from './tart-exec'
-import {runExecWithRetry, tartRun} from './agent-retry'
+import {runExecWithRetry, tartCopyToFd, tartRun} from './agent-retry'
 
 const CHECKOUT_DIR = '~/wt'
 const TRANSFER_DIR = '~/xfer'
@@ -55,8 +55,9 @@ export function createMacGuest(): IGuest {
       return pushed.stdout.trim()
     },
     pull(vm, guestPath, hostFd) {
-      const copied = tartRun(['tart', 'exec', vm, 'cat', guestPath], {stdout: {fd: hostFd}})
+      const copied = tartCopyToFd(['tart', 'exec', vm, 'cat', guestPath], hostFd)
       if (copied.code !== 0) throw new VmError(`could not read ${guestPath} in ${vm}: ${copied.stderr.trim()}`, EXIT.noInput)
+      return COPY_COMPLETE
     },
     copyCheckout(vm, checkout, paths) {
       copyCheckout(vm, checkout, paths, CHECKOUT_DIR)

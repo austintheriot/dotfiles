@@ -36,7 +36,7 @@ import type {Hypervisors, IHypervisor} from './platform/types'
 import {errorText, VmError} from './errors'
 import {output, warn} from './proc'
 import {inboxDir} from './host-paths'
-import {openSingleLinkFile} from './host-files'
+import {openSingleLinkFile, presentRealDirectory} from './host-files'
 import {PROCESS_SIGNALS, type ISignalHost} from './signals'
 import {FILE_SLOTS, type ISlotStore} from './slots'
 import {describeRelease, NOTHING_ACQUIRED, teardownPlan, type Acquired} from './teardown'
@@ -50,7 +50,9 @@ export const processTable = (): Proc[] => parseProcessTable(output(['/bin/ps', '
 const errorCode = (error: unknown): unknown => (error instanceof Error && 'code' in error ? error.code : undefined)
 const isMissing = (error: unknown) => errorCode(error) === 'ENOENT'
 
+// The agent can replace the lease directory with a symlink to a directory that the sandbox hides from it.
 function leaseFiles(dir: string): string[] {
+  if (!presentRealDirectory(dir)) return []
   try {
     return readdirSync(dir).filter(file => file.endsWith('.json'))
   } catch (error) {

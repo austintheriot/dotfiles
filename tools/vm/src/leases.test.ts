@@ -874,6 +874,31 @@ describe('the lease files', () => {
     })
   })
 
+  test('readLeases reads no lease when the lease directory does not exist', () => {
+    withLeaseDir(dir => {
+      expect(readLeases(dir)).toEqual([])
+    })
+  })
+
+  test('readLeases refuses a symlink at the lease directory and never lists where it points', () => {
+    withLeaseDir(dir => {
+      const elsewhere = `${dir}-elsewhere`
+      mkdirSync(elsewhere, {recursive: true})
+      writeLease(elsewhere, macLease(12, SELF))
+      symlinkSync(elsewhere, dir)
+      const error = vmErrorFrom(() => readLeases(dir))
+      expect({code: error.exitCode, message: error.message}).toEqual({code: EXIT.usage, message: `refusing ${dir}: it is a symlink, and vm uses only a real directory there`})
+    })
+  })
+
+  test('readLeases refuses a file at the lease directory', () => {
+    withLeaseDir(dir => {
+      writeFileSync(dir, '')
+      const error = vmErrorFrom(() => readLeases(dir))
+      expect({code: error.exitCode, message: error.message}).toEqual({code: EXIT.usage, message: `refusing ${dir}: it is not a directory`})
+    })
+  })
+
   const plantedLeaseError = (dir: string, plant: (lease: string, outside: string) => void) => {
     mkdirSync(dir, {recursive: true})
     const outside = join(dir, '..', 'outside.json')

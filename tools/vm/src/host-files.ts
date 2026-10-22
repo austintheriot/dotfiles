@@ -62,6 +62,14 @@ function realDirectory(path: string): Decision {
   return realDirectoryDecision({path, kind: directoryKind(stats), ownedBySelf: stats?.uid === process.getuid?.()})
 }
 
+// False when nothing is at path. Anything there other than a real directory that this user owns exits 64.
+export function presentRealDirectory(path: string): boolean {
+  const stats = lstatOrUndefined(path)
+  if (stats === undefined) return false
+  enforce(realDirectoryDecision({path, kind: directoryKind(stats), ownedBySelf: stats.uid === process.getuid?.()}))
+  return true
+}
+
 function requireRealDirectory(path: string, missingCode: number = EXIT.usage): void {
   const decision = realDirectory(path)
   enforce(decision, lstatOrUndefined(path) === undefined ? missingCode : EXIT.usage)

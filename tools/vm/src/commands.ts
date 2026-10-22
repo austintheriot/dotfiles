@@ -4,6 +4,8 @@ import type {Command} from './args'
 import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
 import {parseCapacity, type WinCapacity} from './admission'
 import {baseName, LEGACY_BASE, recordOutput, vmName, type PlatformName, type VmId} from './naming'
+import {baseMigration} from './base-migration'
+import {planImageBuild} from './image/plan'
 import {loadSession} from './image/session-store'
 import {BOOTED_MAC_AUDIO, baseState, confirmStopped, describeVms, formatVmList, planRestart, restartLease, type LeaseRequest, type Owner, type StoredLease} from './lease'
 import {
@@ -25,7 +27,7 @@ import {
   type UpRequest,
   type UpShell
 } from './leases'
-import type {Hypervisors, IHypervisor, IPlatform} from './platform/types'
+import type {Hypervisors, IHypervisor, ImageProfile, ImageRequest, IPlatform} from './platform/types'
 import {onTeardownSignal, type TeardownSignal} from './signals'
 import {FILE_SLOTS, type ISlotStore} from './slots'
 import {describeRelease, releaseSummary, teardownPlan, type Release} from './teardown'
@@ -35,7 +37,7 @@ import {DEFAULT_PROFILE, profileFor, type PlatformProfile, type Profile} from '.
 import {errorText, VmError} from './errors'
 import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn} from './proc'
 import {readRecordingStep} from './recording-step'
-import type {GuestSetup} from './vm-types'
+import type {GuestSetup, HypervisorVm} from './vm-types'
 import {fontCopies} from './fonts'
 import {confinedPullDir, createInbox, requireFileName, withInboxFile, writeNoFollow} from './host-files'
 
@@ -62,7 +64,7 @@ const macRequest = (pr: number): LeaseRequest => ({platform: 'mac', pr, audio: B
 const placementFor = (platform: IPlatform, winCapacity: WinCapacity): Placement => ({
   capacity: platform.capacity,
   winCapacity,
-  base: slot => (platform.name === 'mac' ? LEGACY_BASE : baseName('win', slot))
+  base: slot => baseName(platform.name, slot)
 })
 
 async function takeLease(vm: string, request: UpRequest, env: Env, hypervisors: Hypervisors, placement: Placement, shell: UpShell, ledger: Ledger): Promise<StoredLease> {
@@ -93,7 +95,7 @@ export async function up(
   const vm = vmName(id)
   const {hypervisor} = platform
   if (!existsSync(worktree)) throw new VmError(`no worktree at ${worktree}`, EXIT.usage)
-  if (baseState(hypervisor.listVms(), LEGACY_BASE) === 'running') throw new VmError(`${LEGACY_BASE} is running (a vm image step is using it); retry when it stops`, EXIT.inUse)
+  requireUsableBase(hypervisor, id.platform)
   const ledger = createLedger()
   const release = (held: Holdings): void => warnUnreleased(id, () => releaseHeld(id, hypervisor, held, shell))
   const stopListening = onTeardownSignal(shell.signals, signal => {
@@ -128,6 +130,18 @@ export async function up(
   } finally {
     stopListening()
   }
+}
+
+function refuseOldBase(vms: readonly HypervisorVm[]): void {
+  const migration = baseMigration(vms, 'use')
+  if (migration.kind === 'refuse') throw new VmError(`only the old base name ${LEGACY_BASE} exists: run ${migration.command}, or run vm image build mac, then retry`, EXIT.noInput)
+}
+
+function requireUsableBase(hypervisor: IHypervisor, platform: PlatformName): void {
+  const vms = hypervisor.listVms()
+  refuseOldBase(vms)
+  const base = baseName(platform)
+  if (baseState(vms, base) === 'running') throw new VmError(`${base} is running (a vm image step is using it); retry when it stops`, EXIT.inUse)
 }
 
 const interruptedLine = (id: VmId, signal: TeardownSignal, plan: readonly Release[]): string =>
@@ -279,6 +293,49 @@ async function exec(platform: IPlatform, id: VmId, commandLine: string): Promise
 
 type VmCommand = Exclude<Command, {kind: 'doctor'}>
 
+const imageProfile = (profile: PlatformProfile): ImageProfile => ({
+  mediaOrigins: profile.chrome.mediaOrigins,
+  provisionFiles: profile.provision.files,
+  warm: profile.warm,
+  worktreePaths: profile.worktree.paths,
+  signin: profile.signin,
+  keepCookies: profile.session.keepCookies
+})
+
+function renameOldBase(hypervisor: IHypervisor): void {
+  const vms = hypervisor.listVms()
+  const migration = baseMigration(vms, 'build')
+  if (migration.kind !== 'rename') return
+  if (baseState(vms, migration.from) === 'running')
+    throw new VmError(`${migration.from} is running; stop it, then rerun vm image build mac so it can take its new name ${migration.to}`, EXIT.inUse)
+  hypervisor.rename(migration.from, migration.to)
+  console.log(`renamed ${migration.from} to ${migration.to}`)
+}
+
+async function imageBuild(platform: IPlatform, request: ImageRequest): Promise<void> {
+  renameOldBase(platform.hypervisor)
+  const {steps} = platform.image
+  await platform.image.session(baseName(platform.name), request, async session => {
+    const facts = session.facts()
+    const plan = planImageBuild(steps, facts.markers, facts.inputs, {checkout: facts.checkout, now: new Date()})
+    plan.skipped.forEach(skip => console.log(`skipping ${skip.step}: ${skip.reason}`))
+    for (const step of plan.run) {
+      console.log(`==> vm image ${step}`)
+      await session.run(step)
+    }
+  })
+}
+
+async function imageStep(platform: IPlatform, step: string, request: ImageRequest): Promise<string> {
+  if (!platform.image.steps.some(policy => policy.step === step)) throw new VmError(`${platform.name} has no image step ${step}`, EXIT.usage)
+  refuseOldBase(platform.hypervisor.listVms())
+  const base = baseName(platform.name)
+  await platform.image.runStep(base, step, request)
+  return base
+}
+
+const imageStepName = (kind: `image-${string}`): string => kind.slice('image-'.length)
+
 export function commandPlatform(command: Command): PlatformName | undefined {
   switch (command.kind) {
     case 'up':
@@ -412,28 +469,25 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       list(platform.hypervisor)
       return 0
     case 'image-build':
-      await platform.image.build({checkout: command.checkout, profile: readProfile()})
+      await imageBuild(platform, {checkout: command.checkout, profile: imageProfile(readProfile())})
       return 0
-    case 'image-provision':
-      await platform.image.runStep('provision', {checkout: undefined, profile: readProfile()})
-      console.log(`provisioned ${LEGACY_BASE}. Next: vm image grant mac`)
+    case 'image-provision': {
+      const base = await imageStep(platform, imageStepName(command.kind), {checkout: undefined, profile: imageProfile(readProfile())})
+      console.log(`provisioned ${base}. Next: vm image grant ${platform.name}`)
       return 0
+    }
     case 'image-grant':
-      await platform.image.runStep('grant', {checkout: undefined, profile: readProfile()})
-      return 0
     case 'image-approve':
-      await platform.image.runStep('approve', {checkout: undefined, profile: readProfile()})
-      return 0
     case 'image-signin':
-      await platform.image.runStep('signin', {checkout: undefined, profile: readProfile()})
+      await imageStep(platform, imageStepName(command.kind), {checkout: undefined, profile: imageProfile(readProfile())})
       return 0
     case 'image-audio':
       throw new VmError('vm image audio is not available in this build', EXIT.unavailable)
     case 'image-warm': {
       const profile = readProfile()
       if (profile.warm === undefined) throw new VmError(`the vm profile defines no warm step for ${platform.name}, so there is nothing to warm`, EXIT.config)
-      await platform.image.runStep('warm', {checkout: command.checkout, profile})
-      console.log(`warmed ${LEGACY_BASE}`)
+      const base = await imageStep(platform, imageStepName(command.kind), {checkout: command.checkout, profile: imageProfile(profile)})
+      console.log(`warmed ${base}`)
       return 0
     }
     case 'session-inject-electron': {

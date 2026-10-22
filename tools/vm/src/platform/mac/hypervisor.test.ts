@@ -4,7 +4,7 @@ import {VmError} from '../../errors'
 import {createFakeTart} from '../../test-support/fake-tart'
 import {vmErrorFrom} from '../../test-support/vm-error'
 import type {IHypervisor} from '../types'
-import {AGENT_PROBE_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from '../time-bounds'
+import {AGENT_PROBE_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_RENAME_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from '../time-bounds'
 import {createMacHypervisor} from './hypervisor'
 
 describe('listVms', () => {
@@ -59,6 +59,21 @@ describe('destroy', () => {
     const tart = createFakeTart({'pr-qa-1': 'stopped'}, {delete: 'fails', list: 'cannot-start'})
     const error = vmErrorFrom(() => createMacHypervisor(tart.runner).destroy('pr-qa-1'))
     expect(error.cause instanceof VmError && error.cause.message).toBe('tart list could not start: Executable not found in $PATH: "tart"')
+  })
+})
+
+describe('rename', () => {
+  test('moves the VM to its new name in tart', () => {
+    const tart = createFakeTart({'pr-qa-base': 'stopped'})
+    createMacHypervisor(tart.runner).rename('pr-qa-base', 'pr-qa-base-mac')
+    expect([...tart.table]).toEqual([['pr-qa-base-mac', 'stopped']])
+  })
+
+  test('exits 69 with the tart error when the new name is taken', () => {
+    const tart = createFakeTart({'pr-qa-base': 'stopped', 'pr-qa-base-mac': 'stopped'})
+    const error = vmErrorFrom(() => createMacHypervisor(tart.runner).rename('pr-qa-base', 'pr-qa-base-mac'))
+    expect({exitCode: error.exitCode, message: error.message}).toEqual({exitCode: EXIT.unavailable, message: 'tart rename pr-qa-base pr-qa-base-mac failed: the VM "pr-qa-base-mac" already exists'})
+    expect([...tart.table.keys()]).toEqual(['pr-qa-base', 'pr-qa-base-mac'])
   })
 })
 
@@ -154,9 +169,10 @@ describe('waitForAgent', () => {
 describe('tart commands under a time bound', () => {
   const hung = [
     {verb: 'list', bound: TART_LIST_TIMEOUT_MS, act: (hypervisor: IHypervisor) => hypervisor.listVms(), message: `tart list --format json ran longer than its ${TART_LIST_TIMEOUT_MS / 1000} s bound, so vm killed it`},
-    {verb: 'clone', bound: TART_CLONE_TIMEOUT_MS, act: (hypervisor: IHypervisor) => hypervisor.clone('pr-qa-base', 'pr-qa-1-mac'), message: `pr-qa-1-mac: tart clone pr-qa-base pr-qa-1-mac ran longer than its ${TART_CLONE_TIMEOUT_MS / 1000} s bound, so vm killed it`},
+    {verb: 'clone', bound: TART_CLONE_TIMEOUT_MS, act: (hypervisor: IHypervisor) => hypervisor.clone('pr-qa-base-mac', 'pr-qa-1-mac'), message: `pr-qa-1-mac: tart clone pr-qa-base-mac pr-qa-1-mac ran longer than its ${TART_CLONE_TIMEOUT_MS / 1000} s bound, so vm killed it`},
     {verb: 'stop', bound: TART_STOP_TIMEOUT_MS, act: (hypervisor: IHypervisor) => hypervisor.stop('pr-qa-1-mac'), message: `pr-qa-1-mac: tart stop pr-qa-1-mac ran longer than its ${TART_STOP_TIMEOUT_MS / 1000} s bound, so vm killed it`},
-    {verb: 'delete', bound: TART_DELETE_TIMEOUT_MS, act: (hypervisor: IHypervisor) => hypervisor.destroy('pr-qa-1-mac'), message: `pr-qa-1-mac: tart delete pr-qa-1-mac ran longer than its ${TART_DELETE_TIMEOUT_MS / 1000} s bound, so vm killed it`}
+    {verb: 'delete', bound: TART_DELETE_TIMEOUT_MS, act: (hypervisor: IHypervisor) => hypervisor.destroy('pr-qa-1-mac'), message: `pr-qa-1-mac: tart delete pr-qa-1-mac ran longer than its ${TART_DELETE_TIMEOUT_MS / 1000} s bound, so vm killed it`},
+    {verb: 'rename', bound: TART_RENAME_TIMEOUT_MS, act: (hypervisor: IHypervisor) => hypervisor.rename('pr-qa-1-mac', 'pr-qa-2-mac'), message: `pr-qa-1-mac: tart rename pr-qa-1-mac pr-qa-2-mac ran longer than its ${TART_RENAME_TIMEOUT_MS / 1000} s bound, so vm killed it`}
   ] as const
 
   for (const {verb, bound, act, message} of hung) {

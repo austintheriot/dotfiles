@@ -1,15 +1,17 @@
 import {userInfo} from 'node:os'
-import {quitChrome, startChrome} from '../platform/mac/chrome'
-import {EXIT, SESSION_KEY_SERVICE} from '../config'
-import type {PlatformProfile} from '../profile-core'
-import {VmError} from '../errors'
-import {CHROME_PORT} from '../platform/mac/constants'
-import {warn} from '../proc'
+import {quitChrome, startChrome} from './chrome'
+import {EXIT, SESSION_KEY_SERVICE} from '../../config'
+import {readBaseImageState, updateBaseImageState} from '../../image/host-state'
+import {MAC_BASE} from '../../naming'
+import type {ImageProfile} from '../types'
+import {VmError} from '../../errors'
+import {CHROME_PORT} from './constants'
+import {warn} from '../../proc'
 import {terminalRefusal, waitForEnter} from './approve'
-import {readHostImageState, updateHostImageState, writeMarker} from './base-image'
+import {writeMarker} from './base-image'
 import {copyGuestTools, exportCookies, importCookies, openTab, probeGoogle} from './guest-tools'
-import {selectSessionCookies, type GoogleSessionState, type KeepCookie} from './session'
-import {loadSession, saveSession, type StoredSession} from './session-store'
+import {selectSessionCookies, type GoogleSessionState, type KeepCookie} from '../../image/session'
+import {loadSession, saveSession, type StoredSession} from '../../image/session-store'
 
 // Spike S1 (2026-10-15): Google read the restored cookies as signed out at once, so signin always guides.
 export const RESTORE_ENABLED = false
@@ -32,8 +34,8 @@ export function expiryMessage(
 
 const causeOf = (error: unknown): string => (error instanceof Error ? error.message : 'unknown error')
 
-function recordGoogleState(state: GoogleSessionState): void {
-  updateHostImageState(current => ({...current, google: {state, at: new Date().toISOString()}}))
+function recordGoogleState(base: string, state: GoogleSessionState): void {
+  updateBaseImageState(base, current => ({...current, google: {state, at: new Date().toISOString()}}))
 }
 
 function exportSession(vm: string, keep: readonly KeepCookie[]): void {
@@ -54,7 +56,7 @@ function loadStoredSession(): StoredSession {
 
 const GOOGLE_SIGN_IN = 'https://accounts.google.com'
 
-export function signinGuide(signin: PlatformProfile['signin']): {tabs: string[]; lines: string[]; prompt: string} {
+export function signinGuide(signin: ImageProfile['signin']): {tabs: string[]; lines: string[]; prompt: string} {
   const steps = ['Sign in to Google with your account in the accounts.google.com tab.', ...signin.steps]
   return {
     tabs: [GOOGLE_SIGN_IN, ...signin.tabs],
@@ -63,12 +65,12 @@ export function signinGuide(signin: PlatformProfile['signin']): {tabs: string[];
   }
 }
 
-export async function signinStep(vm: string, profile: PlatformProfile): Promise<void> {
-  const keep = profile.session.keepCookies
+export async function signinStep(vm: string, profile: ImageProfile): Promise<void> {
+  const keep = profile.keepCookies
   const stored = loadStoredSession()
   copyGuestTools(vm)
   quitChrome(vm)
-  if (!startChrome(vm, profile.chrome.mediaOrigins)) throw new VmError(`Chrome in ${vm} did not open its debugging port`, EXIT.unavailable)
+  if (!startChrome(vm, profile.mediaOrigins)) throw new VmError(`Chrome in ${vm} did not open its debugging port`, EXIT.unavailable)
   const plan = planSignin(stored, RESTORE_ENABLED)
   if (plan.warning) warn(plan.warning)
   if (plan.restore && stored.kind === 'found') {
@@ -91,19 +93,19 @@ export async function signinStep(vm: string, profile: PlatformProfile): Promise<
 function finish(vm: string, how: string, keep: readonly KeepCookie[]): void {
   exportSession(vm, keep)
   if (!quitChrome(vm)) warn(`Chrome in ${vm} did not quit, so the profile on disk can miss the newest cookies`)
-  recordGoogleState('signed-in')
+  recordGoogleState(vm, 'signed-in')
   writeMarker(vm, 'signin', {})
   console.log(`Google session in ${vm}: ${how}`)
 }
 
-// Only a fresh clone is a copy of pr-qa-base. A restarted clone can be signed out by QA itself,
+// Only a fresh clone is a copy of the base. A restarted clone can be signed out by QA itself,
 // so its probe is reported but never recorded as the image's state.
 export function reportGoogleSession(vm: string, options: {record: boolean}): void {
   try {
     copyGuestTools(vm)
-    const previous = options.record ? readHostImageState().google?.state : undefined
+    const previous = options.record ? readBaseImageState(MAC_BASE).google?.state : undefined
     const state = probeGoogle(vm)
-    if (options.record) recordGoogleState(state)
+    if (options.record) recordGoogleState(MAC_BASE, state)
     const message = expiryMessage(state, {vm, previous})
     if (message) warn(message.text)
   } catch (error) {

@@ -26,9 +26,9 @@ describe('planSignin', () => {
 
 describe('expiryMessage', () => {
   test('says expired when the last check found the session signed in', () => {
-    expect(expiryMessage('signed-out', {vm: 'pr-qa-base', previous: 'signed-in'})).toEqual({
+    expect(expiryMessage('signed-out', {vm: 'pr-qa-base-mac', previous: 'signed-in'})).toEqual({
       level: 'warn',
-      text: 'Google session in pr-qa-base expired: it was signed in at the last check. Run vm image signin mac.'
+      text: 'Google session in pr-qa-base-mac expired: it was signed in at the last check. Run vm image signin mac.'
     })
   })
 

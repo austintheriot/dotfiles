@@ -182,7 +182,7 @@ describe('describeVms', () => {
   })
 
   test('lists only QA VMs', () => {
-    const vms: HypervisorVm[] = [{name: 'pr-qa-1-mac', state: 'running'}, {name: 'pr-qa-base', state: 'stopped'}]
+    const vms: HypervisorVm[] = [{name: 'pr-qa-1-mac', state: 'running'}, {name: 'pr-qa-base-mac', state: 'stopped'}]
     expect(describeVms(vms, [], []).map(row => row.vm)).toEqual(['pr-qa-1-mac'])
   })
 })
@@ -565,15 +565,15 @@ describe('qaVms', () => {
 
 describe('baseState', () => {
   test('is stopped only when the base is exactly stopped', () => {
-    expect(baseState([{name: 'pr-qa-base', state: 'stopped'}], 'pr-qa-base')).toBe('stopped')
+    expect(baseState([{name: 'pr-qa-base-mac', state: 'stopped'}], 'pr-qa-base-mac')).toBe('stopped')
   })
 
   test('treats a suspended, running, paused, or transitioning base as running, so up refuses it', () => {
-    for (const state of ['suspended', 'running', 'paused', 'transitioning'] as const) expect(baseState([{name: 'pr-qa-base', state}], 'pr-qa-base')).toBe('running')
+    for (const state of ['suspended', 'running', 'paused', 'transitioning'] as const) expect(baseState([{name: 'pr-qa-base-mac', state}], 'pr-qa-base-mac')).toBe('running')
   })
 
   test('is missing when no VM has the base name', () => {
-    expect(baseState([{name: 'pr-qa-1', state: 'stopped'}], 'pr-qa-base')).toBe('missing')
+    expect(baseState([{name: 'pr-qa-1', state: 'stopped'}], 'pr-qa-base-mac')).toBe('missing')
   })
 })
 

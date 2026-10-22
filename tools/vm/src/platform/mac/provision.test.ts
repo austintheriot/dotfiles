@@ -2,8 +2,8 @@ import {afterEach, describe, expect, test} from 'bun:test'
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {EXIT} from '../config'
-import {VmError} from '../errors'
+import {EXIT} from '../../config'
+import {VmError} from '../../errors'
 import {readProvisionFiles} from './provision'
 
 const dirs: string[] = []

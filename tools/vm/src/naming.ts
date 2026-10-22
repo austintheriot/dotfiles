@@ -9,6 +9,7 @@ export type VmId = {pr: number; platform: PlatformName}
 export type ParsedVmName = {kind: 'current' | 'legacy'; id: VmId}
 
 export const LEGACY_BASE = 'pr-qa-base'
+export const MAC_BASE = 'pr-qa-base-mac'
 
 const CURRENT_PATTERN = /^pr-qa-([1-9][0-9]*)-(mac|win)$/
 const LEGACY_PATTERN = /^pr-qa-([1-9][0-9]*)$/
@@ -35,7 +36,7 @@ export function parseVmName(name: string): ParsedVmName | undefined {
 }
 
 export function baseName(platform: PlatformName, slot?: number): string {
-  if (platform === 'mac') return 'pr-qa-base-mac'
+  if (platform === 'mac') return MAC_BASE
   if (slot === undefined) throw new VmError('a win base image needs a slot number', EXIT.usage)
   if (!Number.isSafeInteger(slot) || slot < 1) throw new VmError(`a win base slot must be a positive integer, got ${slot}`, EXIT.usage)
   return `pr-qa-base-win-${slot}`

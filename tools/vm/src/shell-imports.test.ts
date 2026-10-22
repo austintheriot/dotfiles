@@ -13,25 +13,7 @@ const SHELL_RULES: GraphRules = {label: 'mac platform code', forbiddenFiles: [],
 
 const COMPOSITION_ROOT: ModuleException = {file: 'src/main.ts', module: 'src/platform/mac/index.ts'}
 
-// Task 12 moves the image steps into the mac platform and empties this list. A stale entry fails the test.
-export const IMAGE_EXCEPTIONS: ModuleException[] = [
-  {file: 'src/image/approve.ts', module: 'src/platform/mac/chrome.ts'},
-  {file: 'src/image/approve.ts', module: 'src/platform/mac/tart-exec.ts'},
-  {file: 'src/image/base-image.ts', module: 'src/platform/mac/agent-retry.ts'},
-  {file: 'src/image/base-image.ts', module: 'src/platform/mac/boot.ts'},
-  {file: 'src/image/base-image.ts', module: 'src/platform/mac/chrome.ts'},
-  {file: 'src/image/base-image.ts', module: 'src/platform/mac/tart-exec.ts'},
-  {file: 'src/image/grant.ts', module: 'src/platform/mac/tart-exec.ts'},
-  {file: 'src/image/guest-tools.ts', module: 'src/platform/mac/agent-retry.ts'},
-  {file: 'src/image/guest-tools.ts', module: 'src/platform/mac/constants.ts'},
-  {file: 'src/image/provision.ts', module: 'src/platform/mac/agent-retry.ts'},
-  {file: 'src/image/provision.ts', module: 'src/platform/mac/tart-exec.ts'},
-  {file: 'src/image/signin.ts', module: 'src/platform/mac/chrome.ts'},
-  {file: 'src/image/signin.ts', module: 'src/platform/mac/constants.ts'},
-  {file: 'src/image/warm.ts', module: 'src/platform/mac/agent-retry.ts'},
-  {file: 'src/image/warm.ts', module: 'src/platform/mac/checkout.ts'},
-  {file: 'src/image/warm.ts', module: 'src/platform/mac/tart-exec.ts'}
-]
+export const IMAGE_EXCEPTIONS: ModuleException[] = []
 
 type Tree = {readSource: ReadSource; isDirectory: IsDirectory; imageFiles: readonly string[]}
 
@@ -58,7 +40,7 @@ describe('shell files reach the mac platform only through IPlatform', () => {
     expect(boundaryProblems(DISK)).toEqual([])
   })
 
-  test('a shell file cannot reach the mac platform through an image file that holds a pinned exception', () => {
+  test('a shell file cannot reach the mac platform through an image file', () => {
     const tree: Tree = {
       readSource: sourceTable({
         'src/commands.ts': "import {approve} from './image/approve'\n",
@@ -151,7 +133,7 @@ describe('platform and image code never reach the profile loader', () => {
 
   test('the rule sees the files it guards', () => {
     expect(PLATFORM_AND_IMAGE_FILES).toContain('src/platform/mac/image.ts')
-    expect(PLATFORM_AND_IMAGE_FILES).toContain('src/image/signin.ts')
+    expect(PLATFORM_AND_IMAGE_FILES).toContain('src/image/host-state.ts')
     expect(PLATFORM_AND_IMAGE_FILES).not.toContain(PROFILE_LOADER)
   })
 

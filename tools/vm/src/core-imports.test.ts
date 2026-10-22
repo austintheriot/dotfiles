@@ -16,6 +16,7 @@ export const CORE_FILES = [
   'src/args.ts',
   'src/vm-types.ts',
   'src/naming.ts',
+  'src/base-migration.ts',
   'src/lease.ts',
   'src/admission.ts',
   'src/teardown.ts',

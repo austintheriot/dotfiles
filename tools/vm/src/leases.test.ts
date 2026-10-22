@@ -51,7 +51,7 @@ const v1Lease = (pr: number, owner: Owner): StoredLease => stored(macLease(pr, o
 const macRequest = (pr: number): UpRequest => ({platform: 'mac', pr, audio: BOOTED_AUDIO, window: false})
 const winRequest = (pr: number): UpRequest => ({platform: 'win', pr, audio: WIN_AUDIO, window: false})
 
-const MAC_PLACEMENT: Placement = {capacity: {kind: 'guests', max: 2}, base: () => 'pr-qa-base'}
+const MAC_PLACEMENT: Placement = {capacity: {kind: 'guests', max: 2}, base: () => 'pr-qa-base-mac'}
 const winPlacement = (winCapacity: WinCapacity): Placement => ({capacity: {kind: 'slots'}, winCapacity, base: slot => baseName('win', slot)})
 
 const ADMITTER: Owner = {pid: 500, started: STARTED}

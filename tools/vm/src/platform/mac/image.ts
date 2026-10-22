@@ -1,71 +1,82 @@
-import {approveStep} from '../../image/approve'
-import {readMarkers, withBaseImage} from '../../image/base-image'
 import {chromePolicyDigest} from '../../image/grants'
-import {agentPath, grantStep, LOCAL_NETWORK_SCRIPTED} from '../../image/grant'
-import {planImageBuild} from '../../image/plan'
-import {BUN_VERSION, provisionStep, readProvisionFiles} from '../../image/provision'
-import {signinStep} from '../../image/signin'
-import {IMAGE_STEPS, type ImageStep} from '../../image/steps'
-import {planWarm, warmStep, type WarmPlan} from '../../image/warm'
+import {MAC_STEPS, type StepInputs} from '../../image/steps'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
-import type {IImageBuilder, ImageRequest} from '../types'
+import type {IImageBuilder, IImageSession, ImageProfile, ImageRequest} from '../types'
+import {approveStep} from './approve'
+import {readMarkers, withBaseImage} from './base-image'
+import {agentPath, grantStep, LOCAL_NETWORK_SCRIPTED} from './grant'
+import {BUN_VERSION, provisionStep, readProvisionFiles} from './provision'
+import {signinStep} from './signin'
 import {tartExec} from './tart-exec'
+import {planWarm, warmStep, type WarmPlan} from './warm'
 
-// The warm plan reads the secrets and hashes the lockfiles, so it runs before the boot and fails early.
-// readProvisionFiles runs inside the provision step instead: markers live in the guest, so only the booted
-// image says whether provision is due, and a build that does not need provision never needs the files.
-async function build({checkout, profile}: ImageRequest): Promise<void> {
-  if (checkout !== undefined && profile.warm === undefined) console.log('skipping warm: the vm profile defines no warm step for mac')
-  const warm: WarmPlan | undefined = checkout === undefined || profile.warm === undefined ? undefined : planWarm(checkout, profile.warm)
-  const origins = profile.chrome.mediaOrigins
-  await withBaseImage({window: true}, async vm => {
-    const chrome = tartExec(vm, 'defaults read "/Applications/Google Chrome.app/Contents/Info" CFBundleShortVersionString').stdout.trim()
-    const current = {
-      provision: {bun: BUN_VERSION},
-      grant: {agent: agentPath(vm), localNetwork: String(LOCAL_NETWORK_SCRIPTED), policy: chromePolicyDigest(origins)},
-      approve: {chrome},
-      ...(warm === undefined ? {} : {warm: warm.inputs})
-    }
-    const plan = planImageBuild(readMarkers(vm), current, {checkout: warm !== undefined, now: new Date()})
-    plan.skipped.forEach(skip => console.log(`skipping ${skip.step}: ${skip.reason}`))
-    for (const step of plan.run) {
-      console.log(`==> vm image ${step}`)
-      if (step === 'provision') provisionStep(vm, readProvisionFiles(profile.provision.files))
-      else if (step === 'grant') grantStep(vm, origins)
-      else if (step === 'approve') await approveStep(vm, origins)
-      else if (step === 'warm' && warm !== undefined) warmStep(vm, warm, profile.worktree.paths)
-      else if (step === 'signin') await signinStep(vm, profile)
-    }
-  })
+type MacStep = 'provision' | 'grant' | 'approve' | 'warm' | 'signin'
+
+const MAC_STEP_NAMES: readonly MacStep[] = ['provision', 'grant', 'approve', 'warm', 'signin']
+
+const WINDOWED: ReadonlySet<MacStep> = new Set(['approve', 'signin'])
+
+function parseStep(step: string): MacStep {
+  const known = MAC_STEP_NAMES.find(name => name === step)
+  if (known === undefined) throw new VmError(`mac has no image step ${step}; its steps are ${MAC_STEP_NAMES.join(', ')}`, EXIT.usage)
+  return known
 }
 
-async function runStep(step: ImageStep, {checkout, profile}: ImageRequest): Promise<void> {
-  const origins = profile.chrome.mediaOrigins
+const chromeVersion = (vm: string): string => tartExec(vm, 'defaults read "/Applications/Google Chrome.app/Contents/Info" CFBundleShortVersionString').stdout.trim()
+
+// readProvisionFiles runs inside the provision step: markers live in the guest, so only the booted image says
+// whether provision is due, and a build that does not need provision never needs the files.
+async function runMacStep(vm: string, step: MacStep, profile: ImageProfile, warm: WarmPlan | undefined): Promise<void> {
   switch (step) {
-    case 'provision': {
-      const files = readProvisionFiles(profile.provision.files)
-      await withBaseImage({window: false}, vm => provisionStep(vm, files))
-      return
-    }
+    case 'provision':
+      return provisionStep(vm, readProvisionFiles(profile.provisionFiles))
     case 'grant':
-      await withBaseImage({window: false}, vm => grantStep(vm, origins))
-      return
+      return grantStep(vm, profile.mediaOrigins)
     case 'approve':
-      await withBaseImage({window: true}, vm => approveStep(vm, origins))
-      return
+      return approveStep(vm, profile.mediaOrigins)
+    case 'warm':
+      if (warm === undefined) throw new VmError('the warm step needs a checkout and a warm step in the vm profile', EXIT.usage)
+      return warmStep(vm, warm, profile.worktreePaths)
     case 'signin':
-      await withBaseImage({window: true}, vm => signinStep(vm, profile))
-      return
-    case 'warm': {
-      if (checkout === undefined || profile.warm === undefined) throw new VmError('the warm step needs a checkout and a warm step in the vm profile', EXIT.usage)
-      const plan = planWarm(checkout, profile.warm)
-      await withBaseImage({window: false}, vm => warmStep(vm, plan, profile.worktree.paths))
-      return
-    }
+      return signinStep(vm, profile)
+    default:
+      return step satisfies never
   }
 }
 
+function currentInputs(vm: string, profile: ImageProfile, warm: WarmPlan | undefined): Partial<Record<MacStep, StepInputs>> {
+  return {
+    provision: {bun: BUN_VERSION},
+    grant: {agent: agentPath(vm), localNetwork: String(LOCAL_NETWORK_SCRIPTED), policy: chromePolicyDigest(profile.mediaOrigins)},
+    approve: {chrome: chromeVersion(vm)},
+    ...(warm === undefined ? {} : {warm: warm.inputs})
+  }
+}
+
+// The warm plan reads the secrets and hashes the lockfiles, so it runs before the boot and fails early.
+function warmPlanFor({checkout, profile}: ImageRequest): WarmPlan | undefined {
+  if (checkout !== undefined && profile.warm === undefined) console.log('skipping warm: the vm profile defines no warm step for mac')
+  return checkout === undefined || profile.warm === undefined ? undefined : planWarm(checkout, profile.warm)
+}
+
+async function session(base: string, request: ImageRequest, use: (session: IImageSession) => Promise<void>): Promise<void> {
+  const warm = warmPlanFor(request)
+  await withBaseImage(base, {window: true}, vm =>
+    use({
+      facts: () => ({markers: readMarkers(vm), inputs: currentInputs(vm, request.profile, warm), checkout: warm !== undefined}),
+      run: step => runMacStep(vm, parseStep(step), request.profile, warm)
+    })
+  )
+}
+
+async function runStep(base: string, step: string, request: ImageRequest): Promise<void> {
+  const macStep = parseStep(step)
+  const warm = macStep === 'warm' ? warmPlanFor(request) : undefined
+  if (macStep === 'warm' && warm === undefined) throw new VmError('the warm step needs a checkout and a warm step in the vm profile', EXIT.usage)
+  await withBaseImage(base, {window: WINDOWED.has(macStep)}, vm => runMacStep(vm, macStep, request.profile, warm))
+}
+
 export function createMacImageBuilder(): IImageBuilder {
-  return {steps: IMAGE_STEPS.map(step => ({step})), build, runStep}
+  return {steps: MAC_STEPS, session, runStep}
 }

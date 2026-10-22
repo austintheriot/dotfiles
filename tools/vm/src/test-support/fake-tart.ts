@@ -8,6 +8,7 @@ export type TartFailures = {
   delete: 'works' | 'fails' | 'fails-after-removing' | 'hangs' | 'killed-once'
   launch: 'works' | 'exits-at-limit' | 'exits' | 'hangs'
   agent: 'answers' | 'silent' | 'hangs'
+  rename: 'works' | 'hangs'
 }
 
 export type FakeTart = {
@@ -21,7 +22,7 @@ export type FakeTart = {
   bounds: TartBound[]
 }
 
-type BoundVerb = 'list' | 'clone' | 'stop' | 'delete' | 'exec'
+type BoundVerb = 'list' | 'clone' | 'stop' | 'delete' | 'exec' | 'rename'
 export type TartBound = {verb: BoundVerb; timeoutMs: number | undefined}
 
 const MAC_GUEST_LIMIT = 2
@@ -43,7 +44,7 @@ function hangUntilBound(command: string[], options: RunOptions | undefined): Run
 
 export function createFakeTart(vms: Record<string, string>, failures: Partial<TartFailures> = {}): FakeTart {
   const table = new Map(Object.entries(vms))
-  const toggles: TartFailures = {list: 'works', clone: 'works', stop: 'works', delete: 'works', launch: 'works', agent: 'answers', ...failures}
+  const toggles: TartFailures = {list: 'works', clone: 'works', stop: 'works', delete: 'works', launch: 'works', agent: 'answers', rename: 'works', ...failures}
   const runs = new Map<string, TartRun>()
   const launched: {vm: string; flags: string[]}[] = []
   const bounds: TartBound[] = []
@@ -99,6 +100,15 @@ export function createFakeTart(vms: Record<string, string>, failures: Partial<Ta
     return exited(0)
   }
 
+  const rename = (vm: string, to: string): RunResult => {
+    const state = table.get(vm)
+    if (state === undefined) return exited(1, '', `the specified VM "${vm}" does not exist\n`)
+    if (table.has(to)) return exited(1, '', `the VM "${to}" already exists\n`)
+    table.delete(vm)
+    table.set(to, state)
+    return exited(0)
+  }
+
   const toggleOf = (verb: BoundVerb): string => toggles[verb === 'exec' ? 'agent' : verb]
   const killed = new Set<BoundVerb>()
 
@@ -114,7 +124,7 @@ export function createFakeTart(vms: Record<string, string>, failures: Partial<Ta
 
   const runner: Runner = (command, options) => {
     const [program, verb, ...rest] = command
-    if (program === 'tart' && (verb === 'list' || verb === 'clone' || verb === 'stop' || verb === 'delete' || verb === 'exec')) {
+    if (program === 'tart' && (verb === 'list' || verb === 'clone' || verb === 'stop' || verb === 'delete' || verb === 'exec' || verb === 'rename')) {
       bounds.push({verb, timeoutMs: options?.timeoutMs})
       if (killedOnce(verb)) return {code: 1, stdout: '', stderr: '', signal: 'SIGINT'}
       if (hangs(verb)) return hangUntilBound(command, options)
@@ -124,6 +134,7 @@ export function createFakeTart(vms: Record<string, string>, failures: Partial<Ta
     if (program === 'tart' && verb === 'clone' && rest.length === 2 && rest[1] !== undefined) return clone(rest[1])
     if (program === 'tart' && verb === 'exec' && rest.length === 2 && rest[0] !== undefined && rest[1] === 'true') return exec(rest[0])
     if (program === 'tart' && verb === 'delete' && rest.length === 1 && rest[0] !== undefined) return remove(rest[0])
+    if (program === 'tart' && verb === 'rename' && rest.length === 2 && rest[0] !== undefined && rest[1] !== undefined) return rename(rest[0], rest[1])
     throw new Error(`the fake tart does not answer: ${command.join(' ')}`)
   }
 

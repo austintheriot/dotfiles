@@ -1,11 +1,11 @@
 import {existsSync, readFileSync, statSync} from 'node:fs'
 import {homedir} from 'node:os'
-import {EXIT} from '../config'
-import {expandHome, type PlatformProfile} from '../profile-core'
-import {VmError} from '../errors'
-import {tartExec} from '../platform/mac/tart-exec'
+import {EXIT} from '../../config'
+import {expandHome, type PlatformProfile} from '../../profile-core'
+import {VmError} from '../../errors'
+import {tartExec} from './tart-exec'
 import {writeMarker} from './base-image'
-import {tartRun} from '../platform/mac/agent-retry'
+import {tartRun} from './agent-retry'
 
 export const BUN_VERSION = '1.3.14'
 

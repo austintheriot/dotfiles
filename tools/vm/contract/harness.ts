@@ -3,7 +3,7 @@ import {homedir, tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {z} from 'zod'
 import {LEASE_DIR, PULL_DIR} from '../src/config'
-import {vmName} from '../src/naming'
+import {MAC_BASE, vmName} from '../src/naming'
 
 export const CONTRACT_PR = 990001
 export type Target = {platform: 'mac' | 'win'}
@@ -12,7 +12,7 @@ export type VmResult = {code: number; stdout: Uint8Array; stderr: string}
 const VM_ROOT = join(import.meta.dir, '..')
 const VM_BIN = join(VM_ROOT, 'bin', 'vm')
 export const RESERVED_VM = vmName({pr: CONTRACT_PR, platform: 'mac'})
-const BASE_VM = 'pr-qa-base'
+const BASE_VM = MAC_BASE
 const LEASE_FILE = join(LEASE_DIR, `${RESERVED_VM}.json`)
 const MIN_FREE_BYTES = 60 * 1024 ** 3
 const MAC_GUEST_LIMIT = 2

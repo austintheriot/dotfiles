@@ -57,7 +57,7 @@ describe('admit on mac', () => {
   })
 
   test('counts a running base image against the limit, because it is a mac guest too', () => {
-    const decision = admit(input({id: MAC_3, vms: [vm('pr-qa-base'), vm('pr-qa-1-mac')], leases: [macLease(1, OTHER)]}))
+    const decision = admit(input({id: MAC_3, vms: [vm('pr-qa-base-mac'), vm('pr-qa-1-mac')], leases: [macLease(1, OTHER)]}))
     expect(decision).toMatchObject({kind: 'refuse', code: EXIT.tempFail})
   })
 
@@ -190,6 +190,11 @@ describe('planSlotRelease', () => {
   test('releases a slot whose owner is dead and whose base is stopped after an image step died', () => {
     const slot: Slot = {slot: 2, vm: 'pr-qa-base-win-2', owner: DEAD}
     expect(planSlotRelease([slot], [vm('pr-qa-base-win-2', 'stopped')], LIVE).map(entry => entry.slot)).toEqual([slot])
+  })
+
+  test('releases a slot whose owner is dead and whose mac base is stopped, so the base rule follows pr-qa-base-mac', () => {
+    const slot: Slot = {slot: 1, vm: 'pr-qa-base-mac', owner: DEAD}
+    expect(planSlotRelease([slot], [vm('pr-qa-base-mac', 'stopped')], LIVE).map(entry => entry.slot)).toEqual([slot])
   })
 
   test('keeps the slot of a registered clone that is stopped, because a clone holds its slot in every state except missing', () => {

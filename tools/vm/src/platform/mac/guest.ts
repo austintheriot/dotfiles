@@ -1,7 +1,7 @@
 import {spawn} from 'node:child_process'
 import {EXIT, PULL_DIR} from '../../config'
 import {VmError} from '../../errors'
-import {copyGuestTools, importCookies} from '../../image/guest-tools'
+import {copyGuestTools, importCookies} from './guest-tools'
 import {copyCheckout} from './checkout'
 import {COPY_COMPLETE, type GuestCommand} from '../../vm-types'
 import type {IGuest} from '../types'

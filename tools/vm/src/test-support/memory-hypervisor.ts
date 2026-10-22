@@ -27,6 +27,13 @@ export function createMemoryHypervisor(vms: Record<string, VmState>): MemoryHype
     destroy: vm => {
       if (table.get(vm) === 'running') throw new VmError(`${vm} is running`, EXIT.unavailable)
       table.delete(vm)
+    },
+    rename: (vm, to) => {
+      const state = table.get(vm)
+      if (state === undefined) throw new VmError(`${vm} does not exist`, EXIT.unavailable)
+      if (table.has(to)) throw new VmError(`${to} already exists`, EXIT.unavailable)
+      table.delete(vm)
+      table.set(to, state)
     }
   }
   return {table, hypervisor}

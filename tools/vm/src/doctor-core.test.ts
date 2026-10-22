@@ -111,6 +111,11 @@ describe('diagnose', () => {
     })
   })
 
+  test('names pr-qa-base-mac in the base image row', () => {
+    expect(diagnose(healthy).find(check => check.name === 'base image')?.detail).toBe('pr-qa-base-mac')
+    expect(diagnose({...healthy, baseImage: false}).find(check => check.name === 'base image')?.detail).toBe('pr-qa-base-mac not found')
+  })
+
   test('keeps an approve marker that is 27 days old', () => {
     const steps = {...healthy.image.steps, approve: marker('2026-09-17T12:00:00.000Z')}
     expect(diagnose({...healthy, image: {...healthy.image, steps}}).find(check => check.name === 'image approve')?.ok).toBe(true)

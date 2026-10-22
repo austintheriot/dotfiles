@@ -1,5 +1,6 @@
-import {APPROVE_MAX_AGE_DAYS, markerAgeDays} from './image/plan'
-import type {HostImageState, ImageStep} from './image/steps'
+import {isCurrentAge, markerAgeDays} from './image/plan'
+import {MAC_STEPS, type BaseImageState, type StepPolicy} from './image/steps'
+import {MAC_BASE} from './naming'
 import type {ProfileStatus} from './profile-core'
 
 export const MIN_BUN = '1.2.0'
@@ -14,7 +15,7 @@ export type MacHostFacts = {
   chrome: boolean
   baseImage: boolean
   onPath: boolean
-  image: HostImageState
+  image: BaseImageState
   sessionStored: boolean
 }
 
@@ -31,15 +32,16 @@ export function bunTooOld(version: string, minimum: string): boolean {
 
 const check = (name: string, ok: boolean, detail: string, fix: string): Check => ({name, ok, detail, fix})
 
-const DOCTOR_STEPS: readonly ImageStep[] = ['provision', 'grant', 'approve', 'signin']
+const DOCTOR_STEPS: readonly string[] = ['provision', 'grant', 'approve', 'signin']
 
-function stepCheck(step: ImageStep, facts: HostFacts, now: Date): Check {
+function stepCheck(policy: StepPolicy, facts: HostFacts, now: Date): Check {
+  const {step, maxAgeDays} = policy
   const marker = facts.image.steps[step]
   const fix = `vm image ${step} mac`
   if (marker === undefined) return check(`image ${step}`, false, 'not done', fix)
   const age = markerAgeDays(marker.at, now)
-  if (step === 'approve' && !(age <= APPROVE_MAX_AGE_DAYS))
-    return check(`image ${step}`, false, Number.isFinite(age) ? `done ${Math.floor(age)} days ago, and the approval lapses after ${APPROVE_MAX_AGE_DAYS}` : `done at an unreadable date: ${marker.at}`, fix)
+  if (maxAgeDays !== undefined && !isCurrentAge(age, maxAgeDays))
+    return check(`image ${step}`, false, Number.isFinite(age) ? `done ${Math.floor(age)} days ago, and the step lapses after ${maxAgeDays}` : `done at an unreadable date: ${marker.at}`, fix)
   return check(`image ${step}`, true, `done ${marker.at}`, fix)
 }
 
@@ -58,8 +60,8 @@ export function diagnose(facts: HostFacts, now: Date): Check[] {
     ),
     check('ffmpeg', facts.ffmpeg && facts.ffprobe, facts.ffmpeg && facts.ffprobe ? 'found' : 'ffmpeg or ffprobe not found', 'brew install ffmpeg'),
     check('Google Chrome', facts.chrome, facts.chrome ? 'found' : 'not found', 'install Google Chrome: the video editor draws its overlays with it'),
-    check('base image', facts.baseImage, facts.baseImage ? 'pr-qa-base' : 'pr-qa-base not found', 'vm image build mac (see setup/README.md)'),
-    ...DOCTOR_STEPS.map(step => stepCheck(step, facts, now)),
+    check('base image', facts.baseImage, facts.baseImage ? MAC_BASE : `${MAC_BASE} not found`, 'vm image build mac (see setup/README.md)'),
+    ...MAC_STEPS.filter(policy => DOCTOR_STEPS.includes(policy.step)).map(policy => stepCheck(policy, facts, now)),
     googleSessionCheck(facts),
     check('vm on PATH', facts.onPath, facts.onPath ? 'found' : 'not found', './install.sh')
   ]

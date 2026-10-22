@@ -8,7 +8,7 @@ describe('baseImageState', () => {
   })
 
   test('treats a failed lookup as missing', () => {
-    expect(baseImageState({code: 1, stdout: '', stderr: 'VM "pr-qa-base" not found'})).toBe('missing')
+    expect(baseImageState({code: 1, stdout: '', stderr: 'VM "pr-qa-base-mac" not found'})).toBe('missing')
   })
 
   test('treats unreadable output as running, so nothing boots twice', () => {

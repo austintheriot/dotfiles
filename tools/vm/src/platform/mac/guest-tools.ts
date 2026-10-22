@@ -1,10 +1,10 @@
 import {z} from 'zod'
-import {EXIT, GUEST_TOOL_FILES} from '../config'
-import {VmError} from '../errors'
-import {CHROME_PORT, GUEST_DIR, VM_BUN, VM_GUEST_TOOLS} from '../platform/mac/constants'
-import {zsh} from '../proc'
-import {CdpCookie, classifyGoogleSession, toCookieParam, type GoogleSessionState} from './session'
-import {tartRun} from '../platform/mac/agent-retry'
+import {EXIT, GUEST_TOOL_FILES} from '../../config'
+import {VmError} from '../../errors'
+import {CHROME_PORT, GUEST_DIR, VM_BUN, VM_GUEST_TOOLS} from './constants'
+import {zsh} from '../../proc'
+import {CdpCookie, classifyGoogleSession, toCookieParam, type GoogleSessionState} from '../../image/session'
+import {tartRun} from './agent-retry'
 
 export function copyGuestTools(vm: string): void {
   const copied = zsh(`set -o pipefail; tar -C "$1" -cf - ${GUEST_TOOL_FILES.join(' ')} | tart exec -i "$2" zsh -c "rm -rf $3 && mkdir -p $3 && tar -xf - -C $3"`, [GUEST_DIR, vm, VM_GUEST_TOOLS])

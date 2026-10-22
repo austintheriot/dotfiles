@@ -54,7 +54,8 @@ const platform: IPlatform = {
     destroy: vm => {
       if (stateOf(vm) === 'running') throw new VmError(`${vm} is running`, EXIT.unavailable)
       rmSync(join(vmsDir, vm), {force: true})
-    }
+    },
+    rename: unused('rename')
   },
   guest: {
     exec: unused('exec'),
@@ -75,7 +76,7 @@ const platform: IPlatform = {
     browser: unused('browser')
   },
   recorder: {start: unused('start'), stop: unused('stop'), pause: unused('pause'), resume: unused('resume'), mark: unused('mark'), segmentIndex: unused('segmentIndex')},
-  image: {steps: [], build: unused('build'), runStep: unused('runStep')},
+  image: {steps: [], session: unused('session'), runStep: unused('runStep')},
   doctorFacts: unused('doctorFacts')
 }
 

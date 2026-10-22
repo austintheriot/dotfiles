@@ -11,7 +11,9 @@ import {VmError} from './errors'
 import {leaseId, type Audio, type Lease, type Owner, type Proc, type StoredLease} from './lease'
 import {callerFrom} from './leases'
 import {vmName, type VmId} from './naming'
-import type {IHypervisor, IPlatform, ImageRequest} from './platform/types'
+import type {IHypervisor, IImageBuilder, IPlatform, ImageFacts, ImageRequest} from './platform/types'
+import {MAC_STEPS, type Markers} from './image/steps'
+import {createMemoryHypervisor} from './test-support/memory-hypervisor'
 import {DEFAULT_PROFILE, profileFor, type Profile} from './profile-core'
 import {createMacHypervisor} from './platform/mac/hypervisor'
 import {createMacRecorder} from './platform/mac/recorder'
@@ -235,7 +237,8 @@ const fakeHypervisor = (vms: FakeVms, failures: {launch?: boolean; agent?: boole
     if (failures.destroy) throw new VmError(`tart delete ${vm} failed: resource busy`, EXIT.unavailable)
     if (vms.get(vm) === 'running') throw new VmError(`tart delete ${vm} failed: the VM is running`, EXIT.unavailable)
     vms.delete(vm)
-  }
+  },
+  rename: unused('rename')
 })
 
 const quietPlatform = (hypervisor: IHypervisor): IPlatform => ({
@@ -798,7 +801,7 @@ const unused = (member: string) => (): never => {
 const untouchedPlatform: IPlatform = {
   name: 'mac',
   capacity: {kind: 'guests', max: 2},
-  hypervisor: {listVms: unused('listVms'), clone: unused('clone'), launch: unused('launch'), waitForAgent: unused('waitForAgent'), stop: unused('stop'), destroy: unused('destroy')},
+  hypervisor: {listVms: unused('listVms'), clone: unused('clone'), launch: unused('launch'), waitForAgent: unused('waitForAgent'), stop: unused('stop'), destroy: unused('destroy'), rename: unused('rename')},
   guest: {
     exec: unused('exec'),
     push: unused('push'),
@@ -812,7 +815,7 @@ const untouchedPlatform: IPlatform = {
     browser: unused('browser')
   },
   recorder: {start: unused('start'), stop: unused('stop'), pause: unused('pause'), resume: unused('resume'), mark: unused('mark'), segmentIndex: unused('segmentIndex')},
-  image: {steps: [], build: unused('build'), runStep: unused('runStep')},
+  image: {steps: [], session: unused('session'), runStep: unused('runStep')},
   doctorFacts: unused('doctorFacts')
 }
 
@@ -902,18 +905,174 @@ describe('printed hints use the pr and platform form', () => {
   })
 })
 
-describe('execute hands the platform its own projection of the profile', () => {
-  test('image build receives a profile with no platforms key and only the mac entries', async () => {
-    let received: ImageRequest | undefined
-    const platform: IPlatform = {...untouchedPlatform, image: {steps: [], build: async request => void (received = request), runStep: unused('runStep')}}
+const IMAGE_DONE: Markers = {
+  provision: {at: '2026-10-14T10:00:00.000Z', inputs: {bun: '1'}},
+  grant: {at: '2026-10-14T10:00:00.000Z', inputs: {}},
+  approve: {at: '2026-10-14T10:00:00.000Z', inputs: {chrome: '141'}},
+  warm: {at: '2026-10-14T10:00:00.000Z', inputs: {}},
+  signin: {at: '2026-10-14T10:00:00.000Z', inputs: {}}
+}
+
+type ImageWorld = {booted: string[]; ran: string[]; requests: ImageRequest[]; builder: IImageBuilder}
+
+// A working image builder: a session reports the markers it was given and records every step it runs.
+function fakeImageBuilder(facts: ImageFacts): ImageWorld {
+  const world: ImageWorld = {booted: [], ran: [], requests: [], builder: {steps: MAC_STEPS, session: unused('session'), runStep: unused('runStep')}}
+  const run = async (step: string): Promise<void> => {
+    if (!MAC_STEPS.some(policy => policy.step === step)) throw new VmError(`no step ${step}`, EXIT.usage)
+    world.ran.push(step)
+  }
+  world.builder = {
+    steps: MAC_STEPS,
+    session: async (base, request, use) => {
+      world.booted.push(base)
+      world.requests.push(request)
+      await use({facts: () => facts, run})
+    },
+    runStep: async (base, step, request) => {
+      world.booted.push(base)
+      world.requests.push(request)
+      await run(step)
+    }
+  }
+  return world
+}
+
+const imagePlatform = (vms: Record<string, VmState>, facts: ImageFacts = {markers: IMAGE_DONE, inputs: {}, checkout: true}) => {
+  const memory = createMemoryHypervisor(vms)
+  const image = fakeImageBuilder(facts)
+  return {table: memory.table, image, platform: {...untouchedPlatform, hypervisor: memory.hypervisor, image: image.builder}}
+}
+
+const quiet = async <Result>(action: () => Promise<Result>): Promise<Result> => {
+  const log = spyOn(console, 'log').mockImplementation(() => {})
+  try {
+    return await action()
+  } finally {
+    log.mockRestore()
+  }
+}
+
+describe('vm image build', () => {
+  test('renames the old base once, then builds on pr-qa-base-mac', async () => {
+    const world = imagePlatform({'pr-qa-base': 'stopped'})
+    await quiet(() => execute({kind: 'image-build', platform: 'mac', checkout: undefined}, {}, () => DEFAULT_PROFILE, world.platform))
+    expect([...world.table.keys()]).toEqual(['pr-qa-base-mac'])
+    expect(world.image.booted).toEqual(['pr-qa-base-mac'])
+  })
+
+  test('leaves both bases alone when the new name already exists', async () => {
+    const world = imagePlatform({'pr-qa-base': 'stopped', 'pr-qa-base-mac': 'stopped'})
+    await quiet(() => execute({kind: 'image-build', platform: 'mac', checkout: undefined}, {}, () => DEFAULT_PROFILE, world.platform))
+    expect([...world.table.keys()].sort()).toEqual(['pr-qa-base', 'pr-qa-base-mac'])
+    expect(world.image.booted).toEqual(['pr-qa-base-mac'])
+  })
+
+  test('refuses with 73 and renames nothing while the old base runs', async () => {
+    const world = imagePlatform({'pr-qa-base': 'running'})
+    const error = await rejectionOf(() => execute({kind: 'image-build', platform: 'mac', checkout: undefined}, {}, () => DEFAULT_PROFILE, world.platform))
+    expect(error.exitCode).toBe(EXIT.inUse)
+    expect([...world.table.keys()]).toEqual(['pr-qa-base'])
+    expect(world.image.booted).toEqual([])
+  })
+
+  test('runs the steps the planner picks from the markers the session reports', async () => {
+    const {approve, ...markers} = IMAGE_DONE
+    const world = imagePlatform({'pr-qa-base-mac': 'stopped'}, {markers, inputs: {}, checkout: true})
+    await quiet(() => execute({kind: 'image-build', platform: 'mac', checkout: undefined}, {}, () => DEFAULT_PROFILE, world.platform))
+    expect(approve).toBeDefined()
+    expect(world.image.ran).toEqual(['approve', 'signin'])
+  })
+
+  test('skips a due step that needs a checkout when the session has none', async () => {
+    const {warm, ...markers} = IMAGE_DONE
+    const world = imagePlatform({'pr-qa-base-mac': 'stopped'}, {markers, inputs: {}, checkout: false})
+    const lines = await captured('log', () => execute({kind: 'image-build', platform: 'mac', checkout: undefined}, {}, () => DEFAULT_PROFILE, world.platform))
+    expect(warm).toBeDefined()
+    expect(world.image.ran).toEqual(['signin'])
+    expect(lines).toContain('skipping warm: no --checkout given')
+  })
+
+  test('hands the platform only the image fields of the mac projection of the profile', async () => {
+    const world = imagePlatform({'pr-qa-base-mac': 'stopped'})
     const raw: Profile = {
       ...DEFAULT_PROFILE,
       platforms: {mac: {}, win: {licenses: 1}},
-      inputShims: ['everywhere.mjs', {path: 'win-only.mjs', platforms: ['win']}]
+      provision: {files: [{host: '~/.npmrc', guest: '.npmrc'}, {host: '~/win.txt', guest: 'win.txt', platforms: ['win']}]}
     }
-    await execute({kind: 'image-build', platform: 'mac', checkout: undefined}, {}, () => raw, platform)
-    expect(received?.profile.inputShims).toEqual(['everywhere.mjs'])
-    expect(Object.keys(received?.profile ?? {})).not.toContain('platforms')
+    await quiet(() => execute({kind: 'image-build', platform: 'mac', checkout: '/c'}, {}, () => raw, world.platform))
+    expect(world.image.requests).toEqual([
+      {
+        checkout: '/c',
+        profile: {
+          mediaOrigins: DEFAULT_PROFILE.chrome.mediaOrigins,
+          provisionFiles: [{host: '~/.npmrc', guest: '.npmrc'}],
+          warm: undefined,
+          worktreePaths: DEFAULT_PROFILE.worktree.paths,
+          signin: DEFAULT_PROFILE.signin,
+          keepCookies: DEFAULT_PROFILE.session.keepCookies
+        }
+      }
+    ])
+  })
+})
+
+describe('vm image steps on their own', () => {
+  test('a step runs alone on pr-qa-base-mac', async () => {
+    const world = imagePlatform({'pr-qa-base-mac': 'stopped'})
+    await quiet(() => execute({kind: 'image-grant', platform: 'mac'}, {}, () => DEFAULT_PROFILE, world.platform))
+    expect(world.image.booted).toEqual(['pr-qa-base-mac'])
+    expect(world.image.ran).toEqual(['grant'])
+  })
+
+  test('a step refuses with 66 and names the rename command when only the old base exists', async () => {
+    const world = imagePlatform({'pr-qa-base': 'stopped'})
+    const error = await rejectionOf(() => execute({kind: 'image-grant', platform: 'mac'}, {}, () => DEFAULT_PROFILE, world.platform))
+    expect(error.exitCode).toBe(EXIT.noInput)
+    expect(error.message).toContain('tart rename pr-qa-base pr-qa-base-mac')
+    expect(world.image.ran).toEqual([])
+  })
+
+  test('a step the platform does not list exits 64 and boots nothing', async () => {
+    const world = imagePlatform({'pr-qa-base-mac': 'stopped'})
+    const platform = {...world.platform, image: {...world.image.builder, steps: MAC_STEPS.filter(policy => policy.step !== 'grant')}}
+    const error = await rejectionOf(() => execute({kind: 'image-grant', platform: 'mac'}, {}, () => DEFAULT_PROFILE, platform))
+    expect(error.exitCode).toBe(EXIT.usage)
+    expect(world.image.booted).toEqual([])
+  })
+})
+
+describe('vm up and the base rename', () => {
+  test('exits 66 and prints the rename command when only the old base exists', async () => {
+    await withWorktree(async worktree => {
+      const vms: FakeVms = new Map([['pr-qa-base', 'stopped']])
+      const world = upShell([])
+      const error = await rejectionOf(() => up(quietPlatform(fakeHypervisor(vms)), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell))
+      expect(error.exitCode).toBe(EXIT.noInput)
+      expect(error.message).toContain('tart rename pr-qa-base pr-qa-base-mac')
+      expect([...vms.keys()]).toEqual(['pr-qa-base'])
+      expect([...world.files.keys()]).toEqual([])
+    })
+  })
+
+  test('clones from pr-qa-base-mac', async () => {
+    await withWorktree(async worktree => {
+      const vms: FakeVms = new Map([['pr-qa-base-mac', 'stopped']])
+      const sources: string[] = []
+      const hypervisor = fakeHypervisor(vms)
+      const recording: IHypervisor = {...hypervisor, clone: (base, vm) => (sources.push(base), hypervisor.clone(base, vm))}
+      await quiet(() => up(quietPlatform(recording), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, upShell([]).shell))
+      expect(sources).toEqual(['pr-qa-base-mac'])
+    })
+  })
+
+  test('refuses with 73 while pr-qa-base-mac runs', async () => {
+    await withWorktree(async worktree => {
+      const vms: FakeVms = new Map([['pr-qa-base-mac', 'running']])
+      const error = await rejectionOf(() => up(quietPlatform(fakeHypervisor(vms)), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, upShell([]).shell))
+      expect(error.exitCode).toBe(EXIT.inUse)
+      expect(error.message).toContain('pr-qa-base-mac is running')
+    })
   })
 })
 

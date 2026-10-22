@@ -1,7 +1,7 @@
 import {EXIT} from '../../config'
 import {errorText, VmError} from '../../errors'
 import {run, type RunOptions, type RunResult, type Runner} from '../../proc'
-import {AGENT_PROBE_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from '../time-bounds'
+import {AGENT_PROBE_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_RENAME_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from '../time-bounds'
 import type {IHypervisor} from '../types'
 import type {HypervisorVm} from '../../vm-types'
 import {startTartRun, SYSTEM_CLOCK, tartRunFlags, watchAgent, watchLaunch, type Clock, type StartTartRun, type TartRun} from './boot'
@@ -82,6 +82,10 @@ export function createMacHypervisor(runner: Runner = run, deps: LaunchDeps = SYS
       if (deleted.code === 0) return
       const failure = new VmError(`tart delete ${vm} failed: ${deleted.stderr.trim()}`, 1)
       if (confirmStillListed(vm, failure)) throw failure
+    },
+    rename(vm, to) {
+      const renamed = bounded(runner, ['tart', 'rename', vm, to], TART_RENAME_TIMEOUT_MS, vm)
+      if (renamed.code !== 0) throw new VmError(`tart rename ${vm} ${to} failed: ${renamed.stderr.trim()}`, EXIT.unavailable)
     }
   }
 }

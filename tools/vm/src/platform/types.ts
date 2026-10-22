@@ -1,12 +1,21 @@
 import type {MarkKind} from '../args'
 import type {CdpCookie} from '../image/session'
-import type {ImageStep} from '../image/steps'
-import type {PlatformProfile} from '../profile-core'
+import type {Markers, StepInputs, StepPolicy} from '../image/steps'
+import type {KeepCookie, PlatformProfile, WarmConfig} from '../profile-core'
 import type {PlatformName} from '../naming'
 import type {Capacity, CopyComplete, GuestCommand, GuestRun, GuestSetup, HypervisorVm, InboxFile, OsAction, PlatformFacts, StopOutcome} from '../vm-types'
 
-export type StepPolicy = {step: string}
-export type ImageRequest = {checkout: string | undefined; profile: PlatformProfile}
+export type ImageProfile = {
+  mediaOrigins: readonly string[]
+  provisionFiles: PlatformProfile['provision']['files']
+  warm: WarmConfig | undefined
+  worktreePaths: readonly string[]
+  signin: PlatformProfile['signin']
+  keepCookies: readonly KeepCookie[]
+}
+export type ImageRequest = {checkout: string | undefined; profile: ImageProfile}
+// checkout says whether the steps that need a checkout can run in this session.
+export type ImageFacts = {markers: Markers; inputs: Partial<Record<string, StepInputs>>; checkout: boolean}
 export type SessionTarget = {port: number; url: string | undefined}
 
 export interface IHypervisor {
@@ -18,6 +27,7 @@ export interface IHypervisor {
   waitForAgent(vm: string): Promise<void>
   stop(vm: string): StopOutcome
   destroy(vm: string): void
+  rename(vm: string, to: string): void
 }
 
 export type Hypervisors = Partial<Record<PlatformName, IHypervisor>>
@@ -50,10 +60,18 @@ export interface IRecorder {
   segmentIndex(file: string): number | undefined
 }
 
+export interface IImageSession {
+  facts(): ImageFacts
+  // Throws a VmError with exit 64 (EXIT.usage) for a step that is not in IImageBuilder.steps.
+  run(step: string): Promise<void>
+}
+
 export interface IImageBuilder {
   steps: readonly StepPolicy[]
-  build(request: ImageRequest): Promise<void>
-  runStep(step: ImageStep, request: ImageRequest): Promise<void>
+  // Boots the base once for a whole build and stops it on every exit path, including a signal.
+  session(base: string, request: ImageRequest, use: (session: IImageSession) => Promise<void>): Promise<void>
+  // Boots the base for one step. Throws a VmError with exit 64 (EXIT.usage) for a step that is not in steps.
+  runStep(base: string, step: string, request: ImageRequest): Promise<void>
 }
 
 export interface IPlatform {

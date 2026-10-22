@@ -1,12 +1,12 @@
-# Build the pr-qa-base image
+# Build the pr-qa-base-mac image
 
-Every `vm up` clones `pr-qa-base`. Build it once per Mac with `vm image build`.
+Every `vm up` clones `pr-qa-base-mac`. Build it once per Mac with `vm image build`.
 
 1. **Download the macOS base image**:
 
    ```sh
-   tart clone ghcr.io/cirruslabs/macos-tahoe-base:latest pr-qa-base
-   tart set pr-qa-base --display 1680x1050pt
+   tart clone ghcr.io/cirruslabs/macos-tahoe-base:latest pr-qa-base-mac
+   tart set pr-qa-base-mac --display 1680x1050pt
    ```
 
    The desktop app opens at 1440x900, so a smaller screen cuts off its window.
@@ -48,6 +48,6 @@ Each step is also a command: `vm image provision`, `vm image grant`, `vm image a
 | Toolchains are out of date | `vm image build`. `provision` runs again only when the Bun version changes |
 | Prompts appear after a `tart-guest-agent` upgrade | `vm image grant` |
 | `vm doctor` says the approval is older than 28 days | `vm image approve` |
-| `vm up` prints `Google session in pr-qa-base expired` | `vm image signin` |
+| `vm up` prints `Google session in pr-qa-base-mac expired` | `vm image signin` |
 | A lockfile the profile names changed | `vm image warm <checkout>` |
 | Softnet is missing or lost its setuid bit | `./install-softnet.sh` |

@@ -4,6 +4,8 @@ export const TART_LIST_TIMEOUT_MS = 30_000
 export const TART_CLONE_TIMEOUT_MS = 120_000
 export const TART_STOP_TIMEOUT_MS = 90_000
 export const TART_DELETE_TIMEOUT_MS = 60_000
+// Not measured: tart rename moves one directory in its VM store, so the list bound covers it with room to spare.
+export const TART_RENAME_TIMEOUT_MS = 30_000
 
 // vm up launches under the host admission lock, so this bound caps how long one launch can hold every other vm up.
 export const LAUNCH_TIMEOUT_MS = 30_000

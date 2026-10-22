@@ -1,18 +1,25 @@
-import {LEGACY_BASE} from '../naming'
-import {IMAGE_STEPS, type ImageStep, type Marker, type Markers, type StepInputs} from './steps'
+import type {Marker, Markers, StepInputs, StepPolicy} from './steps'
 
-export const APPROVE_MAX_AGE_DAYS = 28
 const DAY_MS = 24 * 60 * 60 * 1000
 
 export const markerAgeDays = (at: string, now: Date): number => (now.getTime() - Date.parse(at)) / DAY_MS
 
-export const isCurrentAge = (age: number): boolean => age >= 0 && age <= APPROVE_MAX_AGE_DAYS
+export const isCurrentAge = (age: number, maxAgeDays: number): boolean => age >= 0 && age <= maxAgeDays
 
-export function approvalWarning(marker: Marker | undefined, now: Date): string | undefined {
-  const age = marker === undefined ? undefined : markerAgeDays(marker.at, now)
-  if (age !== undefined && isCurrentAge(age)) return undefined
-  const state = age === undefined ? 'missing' : Number.isFinite(age) ? `${Math.floor(age)} days old` : 'unreadable'
-  return `WARNING: the screen-capture approval in ${LEGACY_BASE} is ${state}; recordings can show a permission prompt. Run vm image approve mac.`
+const isLapsed = (policy: StepPolicy, marker: Marker, now: Date): boolean => policy.maxAgeDays !== undefined && !isCurrentAge(markerAgeDays(marker.at, now), policy.maxAgeDays)
+
+function markerState(policy: StepPolicy, marker: Marker | undefined, now: Date): string | undefined {
+  if (marker === undefined) return 'missing'
+  if (!isLapsed(policy, marker, now)) return undefined
+  const age = markerAgeDays(marker.at, now)
+  return Number.isFinite(age) ? `${Math.floor(age)} days old` : 'unreadable'
+}
+
+export function stepWarnings(policies: readonly StepPolicy[], markers: Markers, now: Date): string[] {
+  return policies.flatMap(policy => {
+    const state = policy.warning === undefined ? undefined : markerState(policy, markers[policy.step], now)
+    return policy.warning === undefined || state === undefined ? [] : [policy.warning.replace('{state}', state)]
+  })
 }
 
 const sameInputs = (left: StepInputs, right: StepInputs) => {
@@ -20,26 +27,28 @@ const sameInputs = (left: StepInputs, right: StepInputs) => {
   return [...keys].every(key => left[key] === right[key])
 }
 
+export type ImagePlan = {run: string[]; skipped: {step: string; reason: string}[]}
+
+type PlanState = ImagePlan & {invalidated: boolean}
+
 export function planImageBuild(
+  policies: readonly StepPolicy[],
   markers: Markers,
-  current: Partial<Record<ImageStep, StepInputs>>,
+  current: Partial<Record<string, StepInputs>>,
   options: {checkout: boolean; now: Date}
-): {run: ImageStep[]; skipped: {step: ImageStep; reason: string}[]} {
-  const run: ImageStep[] = []
-  const skipped: {step: ImageStep; reason: string}[] = []
-  let provisioned = false
-  for (const step of IMAGE_STEPS) {
-    const marker = markers[step]
-    const inputs = current[step]
-    const lapsed = step === 'approve' && marker !== undefined && !isCurrentAge(markerAgeDays(marker.at, options.now))
-    const due = step === 'signin' || provisioned || marker === undefined || lapsed || (inputs !== undefined && !sameInputs(marker.inputs, inputs))
-    if (!due) continue
-    if (step === 'warm' && !options.checkout) {
-      skipped.push({step, reason: 'no --checkout given'})
-      continue
-    }
-    run.push(step)
-    if (step === 'provision') provisioned = true
+): ImagePlan {
+  const isDue = (policy: StepPolicy, invalidated: boolean): boolean => {
+    const marker = markers[policy.step]
+    const inputs = current[policy.step]
+    return policy.rerun === 'always' || invalidated || marker === undefined || isLapsed(policy, marker, options.now) || (inputs !== undefined && !sameInputs(marker.inputs, inputs))
   }
-  return {run, skipped}
+  const planned = policies.reduce<PlanState>(
+    (state, policy) => {
+      if (!isDue(policy, state.invalidated)) return state
+      if (policy.needsCheckout === true && !options.checkout) return {...state, skipped: [...state.skipped, {step: policy.step, reason: 'no --checkout given'}]}
+      return {...state, run: [...state.run, policy.step], invalidated: state.invalidated || policy.invalidatesLater === true}
+    },
+    {run: [], skipped: [], invalidated: false}
+  )
+  return {run: planned.run, skipped: planned.skipped}
 }

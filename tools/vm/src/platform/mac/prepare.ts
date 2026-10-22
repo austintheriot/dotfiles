@@ -1,12 +1,13 @@
 import {mkdirSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {PULL_DIR, VIDEO_DIR} from '../../config'
-import {LEGACY_BASE} from '../../naming'
+import {MAC_BASE} from '../../naming'
 import {startChrome} from './chrome'
-import {readHostImageState} from '../../image/base-image'
-import {rewriteReplaydApproval} from '../../image/grant'
-import {approvalWarning} from '../../image/plan'
-import {reportGoogleSession} from '../../image/signin'
+import {readBaseImageState} from '../../image/host-state'
+import {stepWarnings} from '../../image/plan'
+import {MAC_STEPS} from '../../image/steps'
+import {rewriteReplaydApproval} from './grant'
+import {reportGoogleSession} from './signin'
 import {errorText} from '../../errors'
 import {warn, zsh} from '../../proc'
 import type {GuestSetup} from '../../vm-types'
@@ -19,7 +20,7 @@ import {tartExec} from './tart-exec'
 // Core Audio, so getUserMedia never resolves. The VM runs with --no-audio and BlackHole 2ch as its only input.
 function ensureLoopbackMic(vm: string): void {
   if (tartExec(vm, 'system_profiler SPAudioDataType 2>/dev/null | grep -q BlackHole').code === 0) return
-  console.error(`installing BlackHole 2ch in ${vm}; rebuild ${LEGACY_BASE} to bake it into the image`)
+  console.error(`installing BlackHole 2ch in ${vm}; rebuild ${MAC_BASE} to bake it into the image`)
   tartExec(vm, 'brew install --quiet --cask blackhole-2ch && sudo killall coreaudiod')
   if (tartExec(vm, 'sleep 3; system_profiler SPAudioDataType 2>/dev/null | grep -q BlackHole').code !== 0)
     warn(`${vm} has no BlackHole input, so desktop recording steps will hang at getUserMedia`)
@@ -75,12 +76,11 @@ function stopTips(vm: string): void {
   if (stopped.code !== 0) warn(`could not stop the Tips agent in ${vm}, so Tips notifications can cover recordings`)
 }
 
-function reportApprovalAge(): void {
+function reportStepWarnings(): void {
   try {
-    const warning = approvalWarning(readHostImageState().steps.approve, new Date())
-    if (warning) console.error(warning)
+    stepWarnings(MAC_STEPS, readBaseImageState(MAC_BASE).steps, new Date()).forEach(warning => console.error(warning))
   } catch (error) {
-    warn(`could not check the screen-capture approval age: ${errorText(error)}`)
+    warn(`could not check the image step markers of ${MAC_BASE}: ${errorText(error)}`)
   }
 }
 
@@ -114,5 +114,5 @@ export function prepareGuest(vm: string, setup: GuestSetup): void {
     reportGoogleSession(vm, {record: setup.freshClone})
   } else console.error(`${vm} ready. WARNING: Chrome did not open port ${CHROME_PORT}, so qa-browser will fail`)
   reportImage(vm)
-  reportApprovalAge()
+  reportStepWarnings()
 }

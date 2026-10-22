@@ -1,12 +1,13 @@
-import {quitChrome, startChrome} from '../platform/mac/chrome'
-import {EXIT} from '../config'
-import {VmError} from '../errors'
-import {warn} from '../proc'
-import {tartExec} from '../platform/mac/tart-exec'
+import {quitChrome, startChrome} from './chrome'
+import {EXIT} from '../../config'
+import {VmError} from '../../errors'
+import {warn} from '../../proc'
+import {tartExec} from './tart-exec'
 import {readMarkers, writeMarker} from './base-image'
 import {agentPath, LOCAL_NETWORK_SCRIPTED, REPLAYD_SCRIPTED} from './grant'
-import {lastAlertedScript} from './grants'
-import {isCurrentAge, markerAgeDays} from './plan'
+import {lastAlertedScript} from '../../image/grants'
+import {isCurrentAge, markerAgeDays} from '../../image/plan'
+import {APPROVE_MAX_AGE_DAYS} from '../../image/steps'
 
 export function remainingPrompts(scripted: {replayd: boolean; localNetwork: boolean}): string[] {
   return [
@@ -35,7 +36,7 @@ export function planApprove(facts: {
   approvedBefore: boolean
   now: Date
 }): {prompts: string[]} {
-  const current = facts.lastAlerted !== undefined && isCurrentAge(markerAgeDays(facts.lastAlerted.toISOString(), facts.now))
+  const current = facts.lastAlerted !== undefined && isCurrentAge(markerAgeDays(facts.lastAlerted.toISOString(), facts.now), APPROVE_MAX_AGE_DAYS)
   return {prompts: remainingPrompts({replayd: facts.scripted.replayd || current, localNetwork: facts.scripted.localNetwork || facts.approvedBefore})}
 }
 

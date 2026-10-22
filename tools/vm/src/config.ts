@@ -10,7 +10,8 @@ export const VIDEO_DIR = join(import.meta.dir, '..', 'video')
 
 export const SESSION_FILE = join(homedir(), '.config/vm/google-session.enc')
 export const SESSION_KEY_SERVICE = 'vm-qa-google-session-key'
-export const IMAGE_STATE_FILE = join(homedir(), '.cache/pr-review/vm-image-state.json')
+export const imageStateFileFor = (home: string): string => join(home, '.cache/pr-review/vm-image-state.json')
+export const IMAGE_STATE_FILE = imageStateFileFor(homedir())
 export const GUEST_TOOL_FILES = ['cdp-session.ts']
 export const ELECTRON_PORT = 9224
 

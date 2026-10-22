@@ -271,6 +271,7 @@ Every refusal exits 64, except a missing file, which exits 66, and a guest recor
 - With `--to <dir>`, `<dir>` must already exist. Its real path (after `realpath`) must be under `/tmp/pr-review-qa/` or under a root that the profile lists in [`hostRoots`](#project-profile). A root that does not exist is ignored. When the profile is invalid, `vm pull` warns and accepts only `/tmp/pr-review-qa/`.
 - `vm pull` runs outside the agent sandbox, so it never writes to a path on its deny list, whatever `hostRoots` says. It refuses a target directory that is one of these paths or is inside one, and a target file that is one of them. It exits 64. The deny list is:
   - the lease directory `~/.cache/pr-review/vm-leases`
+  - the image state file `~/.cache/pr-review/vm-image-state.json`
   - the root of `vm` itself: the directory that holds the running code, and `~/tools/vm`
   - `~/.local/bin`, `~/.bun`, and `~/Library/LaunchAgents`
   - `~/.claude` and `~/.config`

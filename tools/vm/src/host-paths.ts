@@ -1,5 +1,5 @@
 import {join, normalize} from 'node:path'
-import {leaseDirFor, PULL_DIR} from './config'
+import {imageStateFileFor, leaseDirFor, PULL_DIR} from './config'
 
 export type FileKind = 'none' | 'regular' | 'hardlink' | 'symlink' | 'other'
 export type DirectoryKind = 'none' | 'directory' | 'symlink' | 'other'
@@ -36,7 +36,7 @@ const DENIED_HOME_DIRS = ['.local/bin', '.bun', 'Library/LaunchAgents', '.claude
 // later unsandboxed process runs, so no --to and no hostRoot may reach them, whatever the profile says.
 export function pullDenyList(input: {home: string; vmRoots: readonly string[]}): string[] {
   const {home, vmRoots} = input
-  return [leaseDirFor(home), join(home, 'tools/vm'), ...vmRoots, ...[...DENIED_HOME_DIRS, ...SHELL_RC_FILES].map(path => join(home, path))]
+  return [leaseDirFor(home), imageStateFileFor(home), join(home, 'tools/vm'), ...vmRoots, ...[...DENIED_HOME_DIRS, ...SHELL_RC_FILES].map(path => join(home, path))]
 }
 
 // APFS ignores letter case, so ~/.CLAUDE is ~/.claude. normalize removes dot segments and a trailing slash.

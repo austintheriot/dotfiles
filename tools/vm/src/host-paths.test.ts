@@ -181,9 +181,10 @@ const VM_ROOT = '/Users/qa/.worktrees/cfg/tools/vm'
 const DENIED = pullDenyList({home: HOME, vmRoots: [VM_ROOT]})
 
 describe('pullDenyList', () => {
-  test('names the lease directory, the vm roots, the install and config directories, and the shell rc files', () => {
+  test('names the lease directory, the image state file, the vm roots, the install and config directories, and the shell rc files', () => {
     expect(DENIED).toEqual([
       '/Users/qa/.cache/pr-review/vm-leases',
+      '/Users/qa/.cache/pr-review/vm-image-state.json',
       '/Users/qa/tools/vm',
       VM_ROOT,
       '/Users/qa/.local/bin',
@@ -212,6 +213,8 @@ describe('deniedPathDecision', () => {
     ['a directory inside ~/.config', '/Users/qa/.config/vm'],
     ['~/.claude in another letter case', '/Users/qa/.CLAUDE/hooks'],
     ['~/Library/LaunchAgents in another letter case', '/users/QA/library/launchagents'],
+    ['the image state file', '/Users/qa/.cache/pr-review/vm-image-state.json'],
+    ['the image state file in another letter case', '/Users/qa/.cache/PR-review/VM-image-state.json'],
     ['the target file ~/.zshrc', '/Users/qa/.zshrc'],
     ['the target file ~/.bash_profile', '/Users/qa/.bash_profile'],
     ['a path with a trailing slash', '/Users/qa/.bun/'],
@@ -233,6 +236,7 @@ describe('deniedPathDecision', () => {
     ['the home directory', '/Users/qa'],
     ['a sibling whose name starts with a denied name', '/Users/qa/.bunny'],
     ['a file next to an rc file', '/Users/qa/.zshrc.bak'],
+    ['a file next to the image state file', '/Users/qa/.cache/pr-review/vm-image-state.json.bak'],
     ['another directory in ~/.cache/pr-review', '/Users/qa/.cache/pr-review/shots'],
     ['a directory named like a .git file', '/Users/qa/projects/app/.github']
   ]
@@ -255,6 +259,7 @@ describe('hostRootOverlapDecision', () => {
     ['a root that contains the rc files', '/Users/qa'],
     ['the file system root', '/'],
     ['a root that contains the vm root', '/Users/qa/.worktrees'],
+    ['a root equal to the image state file', '/Users/qa/.cache/pr-review/vm-image-state.json'],
     ['a root in another letter case', '/users/qa/.CONFIG/vm'],
     ['a root inside a .git directory', '/Users/qa/projects/app/.git']
   ]

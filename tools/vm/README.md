@@ -260,7 +260,7 @@ Every refusal exits 64, except a missing file, which exits 66, a guest recording
 ### Reads in a directory that the agent can write
 
 - `vm` opens each file that it reads or copies in such a directory once, with `O_NOFOLLOW` and `O_NONBLOCK`. It uses the file only when the open file is a regular file with one link. So a symlink, a hard link, or a FIFO at the name is refused, and a FIFO never makes `vm` wait.
-- This rule covers the lease files in `~/.cache/pr-review/vm-leases/`, the sources that `vm record stop` reads, and the font files that `vm up` copies. A lease that `vm` refuses exits 69, so the VM is left alone. A refused font prints the reason, and the videos use the system fonts.
+- This rule covers the lease files in `~/.cache/pr-review/vm-leases/`, the sources that `vm record stop` reads, and the font files that `vm up` copies. A lease file that `vm` refuses exits 69, so the VM is left alone. A lease directory that is a symlink or not a directory exits 64. A refused font prints the reason, and the videos use the system fonts.
 
 ### vm push
 

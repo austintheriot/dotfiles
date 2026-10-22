@@ -1,9 +1,7 @@
 import {spawn} from 'node:child_process'
-import {basename} from 'node:path'
 import {EXIT, PULL_DIR} from '../../config'
 import {VmError} from '../../errors'
 import {copyGuestTools, importCookies} from '../../image/guest-tools'
-import {zsh} from '../../proc'
 import {copyCheckout} from './checkout'
 import type {GuestCommand} from '../../vm-types'
 import type {IGuest} from '../types'
@@ -51,13 +49,13 @@ export function createMacGuest(): IGuest {
     exec(vm, command) {
       return runExecWithRetry(['tart', 'exec', ...(command.stdinPiped ? ['-i'] : []), vm, 'zsh', '-lc', execScript(command)], command.stdinPiped)
     },
-    push(vm, hostFile, guestDir) {
-      const pushed = zsh('tart exec -i "$1" zsh -c "$2" zsh "$3" "$4" < "$5"', [vm, PUSH_SCRIPT, guestDir ?? TRANSFER_DIR, basename(hostFile), hostFile])
-      if (pushed.code !== 0) throw new VmError(`could not copy ${hostFile} into ${vm}: ${pushed.stderr.trim()}`, EXIT.unavailable)
+    push(vm, file, guestDir) {
+      const pushed = tartRun(['tart', 'exec', '-i', vm, 'zsh', '-c', PUSH_SCRIPT, 'zsh', guestDir ?? TRANSFER_DIR, file.name], {stdin: {fd: file.fd}})
+      if (pushed.code !== 0) throw new VmError(`could not copy ${file.name} into ${vm}: ${pushed.stderr.trim()}`, EXIT.unavailable)
       return pushed.stdout.trim()
     },
-    pull(vm, guestPath, hostFile) {
-      const copied = tartRun(['tart', 'exec', vm, 'cat', guestPath], {stdout: {file: hostFile}})
+    pull(vm, guestPath, hostFd) {
+      const copied = tartRun(['tart', 'exec', vm, 'cat', guestPath], {stdout: {fd: hostFd}})
       if (copied.code !== 0) throw new VmError(`could not read ${guestPath} in ${vm}: ${copied.stderr.trim()}`, EXIT.noInput)
     },
     copyCheckout(vm, checkout, paths) {

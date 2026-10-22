@@ -3,7 +3,7 @@ import type {Writable} from 'node:stream'
 import {VmError} from './errors'
 
 type Io = 'inherit' | 'pipe' | 'ignore'
-export type RunOptions = {stdin?: string | 'inherit'; stdout?: Io | {file: string}; stderr?: Io; env?: Record<string, string>; timeoutMs?: number}
+export type RunOptions = {stdin?: string | 'inherit' | {fd: number}; stdout?: Io | {file: string} | {fd: number}; stderr?: Io; env?: Record<string, string>; timeoutMs?: number}
 export type RunResult = {code: number; stdout: string; stderr: string; timedOut?: boolean}
 export type Runner = (command: string[], options?: RunOptions) => RunResult
 
@@ -105,12 +105,16 @@ export async function runStreaming(
   return {code: await child.exited, stderr, wroteStdout, stdoutClosed}
 }
 
+const stdinOf = (stdin: RunOptions['stdin']) => (stdin === undefined ? 'ignore' : stdin === 'inherit' ? 'inherit' : typeof stdin === 'object' ? stdin.fd : Buffer.from(stdin))
+
+// A {file} stdout is opened and closed here. A {fd} stdout belongs to the caller, which opened it and closes it.
 export function run(command: string[], options: RunOptions = {}): RunResult {
-  const fd = typeof options.stdout === 'object' ? openSync(options.stdout.file, 'w') : undefined
+  const fd = typeof options.stdout === 'object' && 'file' in options.stdout ? openSync(options.stdout.file, 'w') : undefined
+  const callerFd = typeof options.stdout === 'object' && 'fd' in options.stdout ? options.stdout.fd : undefined
   try {
     const result = Bun.spawnSync(command, {
-      stdin: options.stdin === undefined ? 'ignore' : options.stdin === 'inherit' ? 'inherit' : Buffer.from(options.stdin),
-      stdout: fd ?? (typeof options.stdout === 'string' ? options.stdout : 'pipe'),
+      stdin: stdinOf(options.stdin),
+      stdout: fd ?? callerFd ?? (typeof options.stdout === 'string' ? options.stdout : 'pipe'),
       stderr: options.stderr ?? 'pipe',
       env: {...process.env, ...options.env},
       ...(options.timeoutMs === undefined ? {} : {timeout: options.timeoutMs, killSignal: 'SIGKILL'})

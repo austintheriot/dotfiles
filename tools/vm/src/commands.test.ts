@@ -1,5 +1,5 @@
 import {describe, expect, spyOn, test} from 'bun:test'
-import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
+import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import type {Command} from './args'
@@ -628,95 +628,162 @@ describe('image warm on a platform with no warm installs', () => {
   })
 })
 
-const printedBy = async (action: () => Promise<unknown>): Promise<string[]> => {
-  const log = spyOn(console, 'log').mockImplementation(() => {})
+const captured = async (stream: 'log' | 'error', action: () => Promise<unknown>): Promise<string[]> => {
+  const spy = spyOn(console, stream).mockImplementation(() => {})
   try {
-    await action()
-    return log.mock.calls.map(call => String(call[0]))
+    await action().catch(() => undefined)
+    return spy.mock.calls.map(call => String(call[0]))
   } finally {
-    log.mockRestore()
+    spy.mockRestore()
   }
 }
 
 const profileWithRoots = (hostRoots: string[]) => (): Profile => ({...DEFAULT_PROFILE, hostRoots})
 
+const badProfile = (): Profile => {
+  throw new VmError('the vm profile /p is invalid: not JSON', EXIT.config)
+}
+
+type PullWorld = {pullDir: string; base: string; cleanup: () => void}
+
+function pullWorld(): PullWorld {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'vm-commands-pull-')))
+  const pullDir = join(base, 'pr-review-qa')
+  mkdirSync(pullDir)
+  return {pullDir, base, cleanup: () => rmSync(base, {recursive: true, force: true})}
+}
+
+const guestPulling = (bytes: string, pulled: string[] = []): IPlatform => {
+  const pull: IPlatform['guest']['pull'] = (vm, guestPath, hostFd) => {
+    pulled.push(`${vm} ${guestPath}`)
+    writeSync(hostFd, bytes)
+  }
+  return {...untouchedPlatform, guest: {...untouchedPlatform.guest, pull}}
+}
+
+const pullCommand = (to: string | undefined): Extract<Command, {kind: 'pull'}> => ({kind: 'pull', id: MAC_7, path: '/tmp/shot.png', to})
+
 describe('execute pull', () => {
-  test('writes the guest file under a host root and prints the host path', async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'vm-pull-root-')))
+  test('without --to, writes the guest file into the pull directory and prints its path', async () => {
+    const world = pullWorld()
     try {
       const pulled: string[] = []
-      const pull: IPlatform['guest']['pull'] = (vm, guestPath, hostFile) => {
-        pulled.push(`${vm} ${guestPath}`)
-        writeFileSync(hostFile, 'guest bytes')
-      }
-      const platform: IPlatform = {...untouchedPlatform, guest: {...untouchedPlatform.guest, pull}}
-      const printed = await printedBy(() => execute({kind: 'pull', id: MAC_7, path: '/tmp/shot.png', to: root}, {}, profileWithRoots([root]), platform, () => {}))
+      const printed = await captured('log', () => execute(pullCommand(undefined), {}, noProfile, guestPulling('guest bytes', pulled), () => {}, undefined, world.pullDir))
       expect(pulled).toEqual(['pr-qa-7-mac /tmp/shot.png'])
+      expect(printed).toEqual([join(world.pullDir, 'pr-qa-7-mac-shot.png')])
+      expect(readFileSync(join(world.pullDir, 'pr-qa-7-mac-shot.png'), 'utf8')).toBe('guest bytes')
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('writes the guest file under a host root and prints the host path', async () => {
+    const world = pullWorld()
+    const root = join(world.base, 'review')
+    mkdirSync(root)
+    try {
+      const printed = await captured('log', () => execute(pullCommand(root), {}, profileWithRoots([root]), guestPulling('guest bytes'), () => {}, undefined, world.pullDir))
       expect(printed).toEqual([join(root, 'shot.png')])
       expect(readFileSync(join(root, 'shot.png'), 'utf8')).toBe('guest bytes')
     } finally {
-      rmSync(root, {recursive: true, force: true})
+      world.cleanup()
     }
   })
 
   test('exits 64 and never reads the guest when --to is outside every root', async () => {
-    const outside = realpathSync(mkdtempSync(join(tmpdir(), 'vm-pull-outside-')))
+    const world = pullWorld()
     try {
-      const error = await rejectionOf(() => execute({kind: 'pull', id: MAC_7, path: '/tmp/shot.png', to: outside}, {}, profileWithRoots([]), untouchedPlatform, () => {}))
+      const error = await rejectionOf(() => execute(pullCommand(world.base), {}, profileWithRoots([]), untouchedPlatform, () => {}, undefined, world.pullDir))
       expect(error.exitCode).toBe(EXIT.usage)
-      expect(error.message).toContain(outside)
+      expect(error.message).toContain(world.base)
     } finally {
-      rmSync(outside, {recursive: true, force: true})
+      world.cleanup()
     }
   })
 
-  test('falls back to the pull directory alone when the profile is invalid', async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'vm-pull-root-')))
+  test('exits 64 and never reads the guest when the guest file is named .git', async () => {
+    const world = pullWorld()
     try {
-      const badProfile = (): Profile => {
-        throw new VmError('the vm profile /p is invalid: not JSON', EXIT.config)
-      }
-      const error = await rejectionOf(() => execute({kind: 'pull', id: MAC_7, path: '/tmp/shot.png', to: root}, {}, badProfile, untouchedPlatform, () => {}))
+      const command: Extract<Command, {kind: 'pull'}> = {kind: 'pull', id: MAC_7, path: '/tmp/x/.GIT', to: world.pullDir}
+      const error = await rejectionOf(() => execute(command, {}, profileWithRoots([]), untouchedPlatform, () => {}, undefined, world.pullDir))
       expect(error.exitCode).toBe(EXIT.usage)
     } finally {
-      rmSync(root, {recursive: true, force: true})
+      world.cleanup()
+    }
+  })
+
+  test('with an invalid profile, warns and accepts only the pull directory', async () => {
+    const world = pullWorld()
+    const root = join(world.base, 'review')
+    mkdirSync(root)
+    try {
+      const error = await rejectionOf(() => execute(pullCommand(root), {}, badProfile, untouchedPlatform, () => {}, undefined, world.pullDir))
+      expect(error.exitCode).toBe(EXIT.usage)
+      const warnings = await captured('error', () => execute(pullCommand(root), {}, badProfile, untouchedPlatform, () => {}, undefined, world.pullDir))
+      expect(warnings.filter(line => line.startsWith('WARNING:'))).toEqual([
+        `WARNING: the vm profile /p is invalid: not JSON; vm pull --to accepts only ${world.pullDir} until the profile is fixed`
+      ])
+    } finally {
+      world.cleanup()
     }
   })
 })
 
 describe('execute push', () => {
-  const PUSH_ID = {pr: 990123, platform: 'mac'} as const
-  const inbox = inboxDir(vmName(PUSH_ID))
+  const inboxIn = (world: PullWorld) => {
+    const inbox = inboxDir('pr-qa-7-mac', world.pullDir)
+    mkdirSync(inbox, {recursive: true})
+    return inbox
+  }
 
   test('copies a file from the inbox into the VM and prints only the guest path', async () => {
-    mkdirSync(inbox, {recursive: true})
+    const world = pullWorld()
     try {
-      writeFileSync(join(inbox, 'shot.png'), 'x')
+      writeFileSync(join(inboxIn(world), 'shot.png'), 'inbox bytes')
       const pushed: string[] = []
-      const push: IPlatform['guest']['push'] = (vm, hostFile, guestDir) => {
-        pushed.push(`${vm} ${hostFile} ${String(guestDir)}`)
+      const push: IPlatform['guest']['push'] = (vm, file, guestDir) => {
+        pushed.push(`${vm} ${file.name} ${readFileSync(file.fd, 'utf8')} ${String(guestDir)}`)
         return '/Users/admin/xfer/shot.png'
       }
       const platform: IPlatform = {...untouchedPlatform, guest: {...untouchedPlatform.guest, push}}
-      const printed = await printedBy(() => execute({kind: 'push', id: PUSH_ID, name: 'shot.png'}, {}, noProfile, platform, () => {}))
-      expect(pushed).toEqual([`pr-qa-990123-mac ${join(inbox, 'shot.png')} undefined`])
+      const printed = await captured('log', () => execute({kind: 'push', id: MAC_7, name: 'shot.png'}, {}, noProfile, platform, () => {}, undefined, world.pullDir))
+      expect(pushed).toEqual(['pr-qa-7-mac shot.png inbox bytes undefined'])
       expect(printed).toEqual(['/Users/admin/xfer/shot.png'])
     } finally {
-      rmSync(join(inbox, '..'), {recursive: true, force: true})
+      world.cleanup()
+    }
+  })
+
+  test('pushes the checked bytes when the inbox name becomes a symlink before the guest copy', async () => {
+    const world = pullWorld()
+    try {
+      const name = join(inboxIn(world), 'shot.png')
+      writeFileSync(name, 'inbox bytes')
+      writeFileSync(join(world.base, 'secret'), 'secret')
+      const sent: string[] = []
+      const push: IPlatform['guest']['push'] = (_vm, file) => {
+        unlinkSync(name)
+        symlinkSync(join(world.base, 'secret'), name)
+        sent.push(readFileSync(file.fd, 'utf8'))
+        return '/Users/admin/xfer/shot.png'
+      }
+      const platform: IPlatform = {...untouchedPlatform, guest: {...untouchedPlatform.guest, push}}
+      await captured('log', () => execute({kind: 'push', id: MAC_7, name: 'shot.png'}, {}, noProfile, platform, () => {}, undefined, world.pullDir))
+      expect(sent).toEqual(['inbox bytes'])
+    } finally {
+      world.cleanup()
     }
   })
 
   test('exits 64 and copies nothing when the inbox entry is a symlink', async () => {
-    mkdirSync(inbox, {recursive: true})
-    const outside = mkdtempSync(join(tmpdir(), 'vm-push-outside-'))
+    const world = pullWorld()
     try {
-      writeFileSync(join(outside, 'secret'), 'x')
-      symlinkSync(join(outside, 'secret'), join(inbox, 'shot.png'))
-      const error = await rejectionOf(() => execute({kind: 'push', id: PUSH_ID, name: 'shot.png'}, {}, noProfile, untouchedPlatform, () => {}))
+      writeFileSync(join(world.base, 'secret'), 'x')
+      symlinkSync(join(world.base, 'secret'), join(inboxIn(world), 'shot.png'))
+      const error = await rejectionOf(() => execute({kind: 'push', id: MAC_7, name: 'shot.png'}, {}, noProfile, untouchedPlatform, () => {}, undefined, world.pullDir))
       expect(error.exitCode).toBe(EXIT.usage)
     } finally {
-      rmSync(join(inbox, '..'), {recursive: true, force: true})
-      rmSync(outside, {recursive: true, force: true})
+      world.cleanup()
     }
   })
 })

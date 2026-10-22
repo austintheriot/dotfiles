@@ -3,7 +3,7 @@ import type {CdpCookie} from '../image/session'
 import type {ImageStep} from '../image/steps'
 import type {PlatformProfile} from '../profile-core'
 import type {PlatformName} from '../naming'
-import type {Capacity, GuestCommand, GuestRun, GuestSetup, HypervisorVm, OsAction, PlatformFacts, StopOutcome} from '../vm-types'
+import type {Capacity, GuestCommand, GuestRun, GuestSetup, HypervisorVm, InboxFile, OsAction, PlatformFacts, StopOutcome} from '../vm-types'
 
 export type StepPolicy = {step: string}
 export type ImageRequest = {checkout: string | undefined; profile: PlatformProfile}
@@ -23,8 +23,10 @@ export type Hypervisors = Partial<Record<PlatformName, IHypervisor>>
 
 export interface IGuest {
   exec(vm: string, command: GuestCommand): Promise<GuestRun>
-  push(vm: string, hostFile: string, guestDir: string | undefined): string
-  pull(vm: string, guestPath: string, hostFile: string): void
+  // file.fd is open for reading and owned by the caller. Returns the guest path.
+  push(vm: string, file: InboxFile, guestDir: string | undefined): string
+  // hostFd is open for writing and owned by the caller.
+  pull(vm: string, guestPath: string, hostFd: number): void
   copyCheckout(vm: string, checkout: string, paths: readonly string[]): void
   prepare(vm: string, setup: GuestSetup): void
   sync(vm: string): void

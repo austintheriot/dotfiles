@@ -29,6 +29,11 @@ describe('canRetryTartRun', () => {
     expect(canRetryTartRun(['tart', 'exec', '-i', 'pr-qa-1', 'cat'], {stdin: 'inherit'})).toBe(false)
   })
 
+  test('never retries a tart exec that reads or writes a file descriptor, because the first attempt may have moved its offset', () => {
+    expect(canRetryTartRun(['tart', 'exec', '-i', 'pr-qa-1', 'cat'], {stdin: {fd: 3}})).toBe(false)
+    expect(canRetryTartRun(['tart', 'exec', 'pr-qa-1', 'cat', '/x'], {stdout: {fd: 3}})).toBe(false)
+  })
+
   test('never retries a tart exec whose stderr is not captured, because the agent error cannot be read', () => {
     expect(canRetryTartRun(['tart', 'exec', 'pr-qa-1', 'true'], {stderr: 'inherit'})).toBe(false)
     expect(canRetryTartRun(['tart', 'exec', 'pr-qa-1', 'true'], {stderr: 'ignore'})).toBe(false)

@@ -1,10 +1,10 @@
 import {describe, expect, test} from 'bun:test'
-import {mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
+import {linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT, PULL_DIR} from './config'
-import {confinedPullDir, readInbox, writeNoFollow} from './host-files'
-import {fileTargetDecision, inboxDir, pullTargetDecision} from './host-paths'
+import {confinedPullDir, withInboxFile, writeNoFollow} from './host-files'
+import {fileNameDecision, fileTargetDecision, inboxDir, inboxFileDecision, pullTargetDecision, realDirectoryDecision} from './host-paths'
 import {vmErrorFrom} from './test-support/vm-error'
 
 const ROOTS = ['/tmp/pr-review-qa', '/Users/qa/projects']
@@ -45,6 +45,12 @@ describe('pullTargetDecision', () => {
     }
   })
 
+  test('refuses a .GIT or .Claude segment in any letter case, because APFS ignores case', () => {
+    for (const canonicalDir of ['/Users/qa/projects/x/.GIT/hooks', '/Users/qa/projects/x/.Claude']) {
+      expect(pullTargetDecision({canonicalDir, isDirectory: true, allowedRoots: ROOTS}).ok).toBe(false)
+    }
+  })
+
   test('allows a segment that only contains .git in its name', () => {
     expect(pullTargetDecision({canonicalDir: '/Users/qa/projects/x.github', isDirectory: true, allowedRoots: ROOTS}).ok).toBe(true)
   })
@@ -68,6 +74,65 @@ describe('fileTargetDecision', () => {
   test('refuses a symlink and any other kind of file', () => {
     expect(fileTargetDecision({existing: 'symlink'}).ok).toBe(false)
     expect(fileTargetDecision({existing: 'other'}).ok).toBe(false)
+  })
+})
+
+
+describe('fileNameDecision', () => {
+  test('allows a plain file name', () => {
+    expect(fileNameDecision('shot.png')).toEqual({ok: true, name: 'shot.png'})
+    expect(fileNameDecision('x.github')).toEqual({ok: true, name: 'x.github'})
+  })
+
+  test('refuses an empty name, a dot name, and a name with a slash, NUL, or line break', () => {
+    for (const name of ['', '.', '..', 'a/b', '../x', 'a\0b', 'a\nb', 'a\rb']) expect(fileNameDecision(name).ok).toBe(false)
+  })
+
+  test('refuses .git and .claude as the file name in any letter case', () => {
+    for (const name of ['.git', '.GIT', '.Git', '.claude', '.CLAUDE']) {
+      const decision = fileNameDecision(name)
+      expect(decision.ok ? 'allowed' : decision.reason).toContain('.git or .claude')
+    }
+  })
+})
+
+describe('realDirectoryDecision', () => {
+  test('allows a real directory that this user owns', () => {
+    expect(realDirectoryDecision({path: '/tmp/pr-review-qa', kind: 'directory', ownedBySelf: true})).toEqual({ok: true})
+  })
+
+  test('refuses a symlink, another kind of file, a missing path, and a directory another user owns', () => {
+    expect(realDirectoryDecision({path: '/p', kind: 'symlink', ownedBySelf: true}).ok).toBe(false)
+    expect(realDirectoryDecision({path: '/p', kind: 'other', ownedBySelf: true}).ok).toBe(false)
+    expect(realDirectoryDecision({path: '/p', kind: 'none', ownedBySelf: false}).ok).toBe(false)
+    expect(realDirectoryDecision({path: '/p', kind: 'directory', ownedBySelf: false}).ok).toBe(false)
+  })
+})
+
+describe('inboxFileDecision', () => {
+  const INBOX = '/tmp/pr-review-qa/pr-qa-7-mac/inbox'
+  const good = {kind: 'regular', links: 1, sameFile: true, resolvedDir: INBOX, expectedDir: INBOX} as const
+
+  test('allows a regular file with one link that resolves into the inbox', () => {
+    expect(inboxFileDecision(good)).toEqual({ok: true})
+  })
+
+  test('refuses a file that is not regular', () => {
+    expect(inboxFileDecision({...good, kind: 'other'}).ok).toBe(false)
+  })
+
+  test('refuses a hard link, because it can point at a file the sandbox hides', () => {
+    const decision = inboxFileDecision({...good, links: 2})
+    expect(decision.ok ? 'allowed' : decision.reason).toContain('hard link')
+  })
+
+  test('refuses a file that was swapped between the checks', () => {
+    expect(inboxFileDecision({...good, sameFile: false}).ok).toBe(false)
+  })
+
+  test('refuses a file that resolves outside the inbox', () => {
+    const decision = inboxFileDecision({...good, resolvedDir: '/Users/qa/.ssh'})
+    expect(decision.ok ? 'allowed' : decision.reason).toContain('/Users/qa/.ssh')
   })
 })
 
@@ -140,6 +205,21 @@ describe('confinedPullDir', () => {
     }
   })
 
+  test('refuses a pull directory that is a symlink, with and without --to', () => {
+    const tree = makeTree()
+    try {
+      const root = join(tree.base, 'linked-pull')
+      symlinkSync(tree.outside, root)
+      for (const to of [undefined, root]) {
+        const error = vmErrorFrom(() => confinedPullDir(to, [], root, tree.home))
+        expect(error.exitCode).toBe(EXIT.usage)
+        expect(error.message).toContain('symlink')
+      }
+    } finally {
+      tree.cleanup()
+    }
+  })
+
   test('refuses a --to that is a file', () => {
     const tree = makeTree()
     try {
@@ -152,14 +232,17 @@ describe('confinedPullDir', () => {
   })
 })
 
+const tempFilesIn = (dir: string) => readdirSync(dir).filter(entry => entry.includes('.vm-'))
+
 describe('writeNoFollow', () => {
-  test('writes a new file through a temp file and leaves no temp file behind', () => {
+  test('writes a new file through a temp file, mode 0600, and leaves no temp file behind', () => {
     const tree = makeTree()
     try {
-      const target = join(tree.pullRoot, 'shot.png')
-      writeNoFollow(target, temp => writeFileSync(temp, 'bytes'))
+      const target = writeNoFollow(tree.pullRoot, 'shot.png', fd => void writeSync(fd, 'bytes'))
+      expect(target).toBe(join(tree.pullRoot, 'shot.png'))
       expect(readFileSync(target, 'utf8')).toBe('bytes')
-      expect(Bun.spawnSync(['ls', '-A', tree.pullRoot]).stdout.toString().trim()).toBe('shot.png')
+      expect(lstatSync(target).mode & 0o777).toBe(0o600)
+      expect(readdirSync(tree.pullRoot)).toEqual(['shot.png'])
     } finally {
       tree.cleanup()
     }
@@ -168,10 +251,9 @@ describe('writeNoFollow', () => {
   test('replaces an existing regular file', () => {
     const tree = makeTree()
     try {
-      const target = join(tree.pullRoot, 'shot.png')
-      writeFileSync(target, 'old')
-      writeNoFollow(target, temp => writeFileSync(temp, 'new'))
-      expect(readFileSync(target, 'utf8')).toBe('new')
+      writeFileSync(join(tree.pullRoot, 'shot.png'), 'old')
+      writeNoFollow(tree.pullRoot, 'shot.png', fd => void writeSync(fd, 'new'))
+      expect(readFileSync(join(tree.pullRoot, 'shot.png'), 'utf8')).toBe('new')
     } finally {
       tree.cleanup()
     }
@@ -182,10 +264,9 @@ describe('writeNoFollow', () => {
     try {
       const victim = join(tree.outside, 'victim')
       writeFileSync(victim, 'keep')
-      const target = join(tree.pullRoot, 'shot.png')
-      symlinkSync(victim, target)
-      const filled: string[] = []
-      const error = vmErrorFrom(() => writeNoFollow(target, temp => void filled.push(temp)))
+      symlinkSync(victim, join(tree.pullRoot, 'shot.png'))
+      const filled: number[] = []
+      const error = vmErrorFrom(() => writeNoFollow(tree.pullRoot, 'shot.png', fd => void filled.push(fd)))
       expect(error.exitCode).toBe(EXIT.usage)
       expect(filled).toEqual([])
       expect(readFileSync(victim, 'utf8')).toBe('keep')
@@ -197,9 +278,49 @@ describe('writeNoFollow', () => {
   test('refuses a directory at the target name', () => {
     const tree = makeTree()
     try {
-      const target = join(tree.pullRoot, 'shot.png')
-      mkdirSync(target)
-      expect(vmErrorFrom(() => writeNoFollow(target, temp => writeFileSync(temp, 'x'))).exitCode).toBe(EXIT.usage)
+      mkdirSync(join(tree.pullRoot, 'shot.png'))
+      expect(vmErrorFrom(() => writeNoFollow(tree.pullRoot, 'shot.png', fd => void writeSync(fd, 'x'))).exitCode).toBe(EXIT.usage)
+    } finally {
+      tree.cleanup()
+    }
+  })
+
+  test('a temp file swapped for a symlink during the fill never writes through the symlink, and nothing is renamed', () => {
+    const tree = makeTree()
+    try {
+      const victim = join(tree.outside, 'victim')
+      writeFileSync(victim, 'keep')
+      const error = vmErrorFrom(() =>
+        writeNoFollow(tree.pullRoot, 'shot.png', fd => {
+          const [temp] = tempFilesIn(tree.pullRoot)
+          if (temp === undefined) throw new Error('no temp file to swap')
+          unlinkSync(join(tree.pullRoot, temp))
+          symlinkSync(victim, join(tree.pullRoot, temp))
+          writeSync(fd, 'guest bytes')
+        })
+      )
+      expect(error.exitCode).toBe(EXIT.usage)
+      expect(readFileSync(victim, 'utf8')).toBe('keep')
+      expect(lstatSync(join(tree.pullRoot, 'shot.png'), {throwIfNoEntry: false})).toBeUndefined()
+    } finally {
+      tree.cleanup()
+    }
+  })
+
+  test('a pull directory swapped for a symlink during the fill is refused before the rename', () => {
+    const tree = makeTree()
+    try {
+      const dir = join(tree.pullRoot, 'unit')
+      mkdirSync(dir)
+      const error = vmErrorFrom(() =>
+        writeNoFollow(dir, 'shot.png', fd => {
+          renameSync(dir, join(tree.pullRoot, 'moved'))
+          symlinkSync(tree.outside, dir)
+          writeSync(fd, 'guest bytes')
+        })
+      )
+      expect(error.exitCode).toBe(EXIT.usage)
+      expect(readdirSync(tree.outside)).toEqual([])
     } finally {
       tree.cleanup()
     }
@@ -208,30 +329,48 @@ describe('writeNoFollow', () => {
   test('removes the temp file when filling it fails', () => {
     const tree = makeTree()
     try {
-      const target = join(tree.pullRoot, 'shot.png')
       expect(() =>
-        writeNoFollow(target, temp => {
-          writeFileSync(temp, 'partial')
+        writeNoFollow(tree.pullRoot, 'shot.png', fd => {
+          writeSync(fd, 'partial')
           throw new Error('guest read failed')
         })
       ).toThrow('guest read failed')
-      expect(Bun.spawnSync(['ls', '-A', tree.pullRoot]).stdout.toString().trim()).toBe('')
+      expect(readdirSync(tree.pullRoot)).toEqual([])
     } finally {
       tree.cleanup()
     }
   })
 })
 
-describe('readInbox', () => {
+describe('withInboxFile', () => {
   const VM = 'pr-qa-7-mac'
   const inboxOf = (tree: Tree) => join(tree.pullRoot, VM, 'inbox')
+  const readThrough = (tree: Tree, name: string) => withInboxFile(VM, name, tree.pullRoot, file => readFileSync(file.fd, 'utf8'))
 
-  test('returns the path of a regular file in the inbox', () => {
+  test('hands over an open file of a regular file in the inbox', () => {
     const tree = makeTree()
     try {
       mkdirSync(inboxOf(tree), {recursive: true})
-      writeFileSync(join(inboxOf(tree), 'shot.png'), 'x')
-      expect(readInbox(VM, 'shot.png', tree.pullRoot)).toBe(join(inboxOf(tree), 'shot.png'))
+      writeFileSync(join(inboxOf(tree), 'shot.png'), 'inbox bytes')
+      expect(withInboxFile(VM, 'shot.png', tree.pullRoot, file => ({name: file.name, bytes: readFileSync(file.fd, 'utf8')}))).toEqual({name: 'shot.png', bytes: 'inbox bytes'})
+    } finally {
+      tree.cleanup()
+    }
+  })
+
+  test('reads the file it checked, even when the name is swapped for a symlink after the checks', () => {
+    const tree = makeTree()
+    try {
+      mkdirSync(inboxOf(tree), {recursive: true})
+      const name = join(inboxOf(tree), 'shot.png')
+      writeFileSync(name, 'inbox bytes')
+      writeFileSync(join(tree.outside, 'secret'), 'secret')
+      const read = withInboxFile(VM, 'shot.png', tree.pullRoot, file => {
+        unlinkSync(name)
+        symlinkSync(join(tree.outside, 'secret'), name)
+        return readFileSync(file.fd, 'utf8')
+      })
+      expect(read).toBe('inbox bytes')
     } finally {
       tree.cleanup()
     }
@@ -240,9 +379,28 @@ describe('readInbox', () => {
   test('exits 66 when the file is not in the inbox', () => {
     const tree = makeTree()
     try {
-      const error = vmErrorFrom(() => readInbox(VM, 'shot.png', tree.pullRoot))
+      mkdirSync(inboxOf(tree), {recursive: true})
+      const error = vmErrorFrom(() => readThrough(tree, 'shot.png'))
       expect(error.exitCode).toBe(EXIT.noInput)
       expect(error.message).toContain(inboxOf(tree))
+    } finally {
+      tree.cleanup()
+    }
+  })
+
+  test('exits 66 when the inbox does not exist', () => {
+    const tree = makeTree()
+    try {
+      expect(vmErrorFrom(() => readThrough(tree, 'shot.png')).exitCode).toBe(EXIT.noInput)
+    } finally {
+      tree.cleanup()
+    }
+  })
+
+  test('refuses a name that is a path before it touches the file system', () => {
+    const tree = makeTree()
+    try {
+      for (const name of ['../shot.png', 'a\nb', '.git']) expect(vmErrorFrom(() => readThrough(tree, name)).exitCode).toBe(EXIT.usage)
     } finally {
       tree.cleanup()
     }
@@ -254,7 +412,32 @@ describe('readInbox', () => {
       mkdirSync(inboxOf(tree), {recursive: true})
       writeFileSync(join(tree.outside, 'secret'), 'x')
       symlinkSync(join(tree.outside, 'secret'), join(inboxOf(tree), 'shot.png'))
-      expect(vmErrorFrom(() => readInbox(VM, 'shot.png', tree.pullRoot)).exitCode).toBe(EXIT.usage)
+      expect(vmErrorFrom(() => readThrough(tree, 'shot.png')).exitCode).toBe(EXIT.usage)
+    } finally {
+      tree.cleanup()
+    }
+  })
+
+  test('refuses a hard link to a file outside the inbox', () => {
+    const tree = makeTree()
+    try {
+      mkdirSync(inboxOf(tree), {recursive: true})
+      writeFileSync(join(tree.outside, 'secret'), 'x')
+      linkSync(join(tree.outside, 'secret'), join(inboxOf(tree), 'shot.png'))
+      const error = vmErrorFrom(() => readThrough(tree, 'shot.png'))
+      expect(error.exitCode).toBe(EXIT.usage)
+      expect(error.message).toContain('hard link')
+    } finally {
+      tree.cleanup()
+    }
+  })
+
+  test('refuses a FIFO without blocking on it', () => {
+    const tree = makeTree()
+    try {
+      mkdirSync(inboxOf(tree), {recursive: true})
+      expect(Bun.spawnSync(['mkfifo', join(inboxOf(tree), 'shot.png')]).exitCode).toBe(0)
+      expect(vmErrorFrom(() => readThrough(tree, 'shot.png')).exitCode).toBe(EXIT.usage)
     } finally {
       tree.cleanup()
     }
@@ -264,7 +447,7 @@ describe('readInbox', () => {
     const tree = makeTree()
     try {
       mkdirSync(join(inboxOf(tree), 'shot.png'), {recursive: true})
-      expect(vmErrorFrom(() => readInbox(VM, 'shot.png', tree.pullRoot)).exitCode).toBe(EXIT.usage)
+      expect(vmErrorFrom(() => readThrough(tree, 'shot.png')).exitCode).toBe(EXIT.usage)
     } finally {
       tree.cleanup()
     }
@@ -276,9 +459,23 @@ describe('readInbox', () => {
       mkdirSync(join(tree.pullRoot, VM), {recursive: true})
       writeFileSync(join(tree.outside, 'shot.png'), 'x')
       symlinkSync(tree.outside, inboxOf(tree))
-      const error = vmErrorFrom(() => readInbox(VM, 'shot.png', tree.pullRoot))
+      const error = vmErrorFrom(() => readThrough(tree, 'shot.png'))
       expect(error.exitCode).toBe(EXIT.usage)
-      expect(error.message).toContain(tree.outside)
+      expect(error.message).toContain('symlink')
+    } finally {
+      tree.cleanup()
+    }
+  })
+
+  test('refuses a pull directory that is a symlink, even when the inbox under it is real', () => {
+    const tree = makeTree()
+    try {
+      mkdirSync(join(tree.outside, VM, 'inbox'), {recursive: true})
+      writeFileSync(join(tree.outside, VM, 'inbox', 'shot.png'), 'x')
+      const root = join(tree.base, 'linked-pull')
+      symlinkSync(tree.outside, root)
+      const error = vmErrorFrom(() => withInboxFile(VM, 'shot.png', root, file => file.name))
+      expect(error.exitCode).toBe(EXIT.usage)
     } finally {
       tree.cleanup()
     }

@@ -15,7 +15,7 @@ import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn} from './proc'
 import {readRecordingStep} from './recording-step'
 import type {GuestSetup} from './vm-types'
 import {fontCopies} from './fonts'
-import {confinedPullDir, readInbox, writeNoFollow} from './host-files'
+import {confinedPullDir, withInboxFile, writeNoFollow} from './host-files'
 
 type Env = Record<string, string | undefined>
 
@@ -170,28 +170,31 @@ export function down(hypervisor: IHypervisor, id: VmId, env: Env, shell: DownShe
 }
 
 // A bad profile must not break a pull, so it falls back to the default roots: only PULL_DIR, which fails closed.
-function hostRootsOf(loadProfile: () => Profile): readonly string[] {
+function hostRootsOf(loadProfile: () => Profile, pullDir: string): readonly string[] {
   try {
     return loadProfile().hostRoots
   } catch (error) {
     if (!(error instanceof VmError)) throw error
-    warn(`${error.message}; vm pull --to accepts only ${PULL_DIR} until the profile is fixed`)
+    warn(`${error.message}; vm pull --to accepts only ${pullDir} until the profile is fixed`)
     return DEFAULT_PROFILE.hostRoots
   }
 }
 
-function pull(platform: IPlatform, id: VmId, path: string, to: string | undefined, loadProfile: () => Profile): void {
+type PullRequest = {path: string; to: string | undefined; loadProfile: () => Profile; pullDir: string}
+
+function pull(platform: IPlatform, id: VmId, request: PullRequest): void {
+  const {path, to, loadProfile, pullDir} = request
   const vm = vmName(id)
-  const dir = confinedPullDir(to, to === undefined ? [] : hostRootsOf(loadProfile))
   const name = to === undefined ? `${vm}-${basename(path)}` : basename(path)
-  writeNoFollow(join(dir, name), tempFile => platform.guest.pull(vm, path, tempFile))
+  const dir = confinedPullDir(to, to === undefined ? [] : hostRootsOf(loadProfile, pullDir), pullDir)
+  writeNoFollow(dir, name, hostFd => platform.guest.pull(vm, path, hostFd))
   // stdout keeps the path the caller named, not the canonical one (/tmp, not /private/tmp), so callers can match it.
-  console.log(join(to ?? PULL_DIR, name))
+  console.log(join(to ?? pullDir, name))
 }
 
-function push(platform: IPlatform, id: VmId, name: string, to: string | undefined): void {
+function push(platform: IPlatform, id: VmId, name: string, to: string | undefined, pullDir: string): void {
   const vm = vmName(id)
-  console.log(platform.guest.push(vm, readInbox(vm, name), to))
+  console.log(withInboxFile(vm, name, pullDir, file => platform.guest.push(vm, file, to)))
 }
 
 export function orderedSegments(files: readonly string[], segmentIndex: IPlatform['recorder']['segmentIndex']): string[] {
@@ -315,7 +318,8 @@ export async function execute(
   loadProfile: () => Profile,
   platform: IPlatform,
   guard: (id: VmId) => void = id => guardOwner(id, env),
-  hypervisors: Hypervisors = hypervisorOf(platform)
+  hypervisors: Hypervisors = hypervisorOf(platform),
+  pullDir: string = PULL_DIR
 ): Promise<number> {
   const readProfile = () => profileFor(loadProfile(), platform.name)
   const unbuilt = unbuiltOptionRefusal(command)
@@ -338,10 +342,10 @@ export async function execute(
           return command.target satisfies never
       }
     case 'pull':
-      pull(platform, command.id, command.path, command.to, loadProfile)
+      pull(platform, command.id, {path: command.path, to: command.to, loadProfile, pullDir})
       return 0
     case 'push':
-      push(platform, command.id, command.name, command.to)
+      push(platform, command.id, command.name, command.to, pullDir)
       return 0
     case 'record-start':
       return platform.recorder.start(vmName(command.id), command.step, command.caption)

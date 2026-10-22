@@ -14,3 +14,4 @@ export type OsAction =
   | {kind: 'move'; point: Point}
   | {kind: 'key'; key: string}
   | {kind: 'type'; text: string; submit: boolean; field?: Point}
+export type InboxFile = {fd: number; name: string}

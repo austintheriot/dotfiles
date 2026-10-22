@@ -106,9 +106,7 @@ export type OverlayJob = {name: string; html: string; width: number; height: num
 
 export const RENDER_TIMEOUT_MS = 30_000
 
-// 'none' is for tests on a loaded host, where Chrome can take longer than the production bound to write its PNG.
-export type RenderDeadline = {kind: 'after'; ms: number} | {kind: 'none'}
-export const RENDER_DEADLINE: RenderDeadline = {kind: 'after', ms: RENDER_TIMEOUT_MS}
+export type GroupExit = {code: number; killedAtDeadline: boolean}
 
 function killGroup(pid: number) {
   try {
@@ -122,23 +120,27 @@ function killGroup(pid: number) {
 
 // A file, not a pipe: chrome_crashpad_handler inherits stderr and outlives Chrome, so a pipe never reaches EOF.
 // The child leads its own process group, so killing the group removes every helper it left behind.
-export async function runInOwnGroup(argv: string[], stderrPath: string, deadline: RenderDeadline = RENDER_DEADLINE): Promise<number> {
+export async function runInOwnGroup(argv: string[], stderrPath: string, deadlineMs = RENDER_TIMEOUT_MS): Promise<GroupExit> {
   const child = Bun.spawn(argv, {stdout: 'ignore', stderr: Bun.file(stderrPath), detached: true})
-  const timer = deadline.kind === 'after' ? setTimeout(() => killGroup(child.pid), deadline.ms) : undefined
+  const deadline = {hit: false}
+  const timer = setTimeout(() => {
+    deadline.hit = true
+    killGroup(child.pid)
+  }, deadlineMs)
   try {
-    return await child.exited
+    return {code: await child.exited, killedAtDeadline: deadline.hit}
   } finally {
     clearTimeout(timer)
     killGroup(child.pid)
   }
 }
 
-async function renderPng(job: OverlayJob, outDir: string, profileRoot: string, deadline: RenderDeadline): Promise<readonly [string, string]> {
+async function renderPng(job: OverlayJob, outDir: string, profileRoot: string, deadlineMs: number): Promise<readonly [string, string]> {
   const htmlPath = join(outDir, `${job.name}.html`)
   const pngPath = join(outDir, `${job.name}.png`)
   const logPath = join(outDir, `${job.name}.chrome.log`)
   writeFileSync(htmlPath, job.html)
-  const code = await runInOwnGroup(
+  const exit = await runInOwnGroup(
     [
       CHROME,
       '--headless=new',
@@ -154,22 +156,25 @@ async function renderPng(job: OverlayJob, outDir: string, profileRoot: string, d
       `file://${htmlPath}`
     ],
     logPath,
-    deadline
+    deadlineMs
   )
   // Chrome 155 can crash in teardown ("Teardown watchdog expired", exit 2) after it wrote the screenshot.
   if (existsSync(pngPath) && statSync(pngPath).size > 0) return [job.name, pngPath] as const
+  if (exit.killedAtDeadline) {
+    throw new Error(`headless Chrome ran past its ${deadlineMs / 1000} s deadline while rendering ${job.name}, so vm killed it. Run vm record rerender for this step to render it again`)
+  }
   const tail = readFileSync(logPath, 'utf8').trim().split('\n').slice(-3).join('\n')
-  throw new Error(`headless Chrome exited with ${code} and wrote no PNG while rendering ${job.name}\n${tail}`)
+  throw new Error(`headless Chrome exited with ${exit.code} and wrote no PNG while rendering ${job.name}\n${tail}`)
 }
 
-export async function renderPngs(jobs: OverlayJob[], outDir: string, scratchRoot = tmpdir(), deadline: RenderDeadline = RENDER_DEADLINE): Promise<Record<string, string>> {
+export async function renderPngs(jobs: OverlayJob[], outDir: string, scratchRoot = tmpdir(), deadlineMs = RENDER_TIMEOUT_MS): Promise<Record<string, string>> {
   const profileRoot = mkdtempSync(join(scratchRoot, 'qa-video-chrome-'))
   try {
     const batches = Array.from({length: Math.ceil(jobs.length / CHROME_CONCURRENCY)}, (_unused, index) =>
       jobs.slice(index * CHROME_CONCURRENCY, (index + 1) * CHROME_CONCURRENCY)
     )
     const rendered: Array<readonly [string, string]> = []
-    for (const batch of batches) rendered.push(...(await Promise.all(batch.map(job => renderPng(job, outDir, profileRoot, deadline)))))
+    for (const batch of batches) rendered.push(...(await Promise.all(batch.map(job => renderPng(job, outDir, profileRoot, deadlineMs)))))
     return Object.fromEntries(rendered)
   } finally {
     rmSync(profileRoot, {recursive: true, force: true})

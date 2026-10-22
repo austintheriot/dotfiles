@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {joinSegments, renderVideo} from './render'
 
 const STARTED_AT = 1_700_000_000
-// Only a hang guard: these renders run Chrome with no deadline, so a loaded host slows them without failing them.
+// A hang guard above the 150 s Chrome deadline these renders get, because a loaded host can keep Chrome past 30 s.
 const RENDER_BUDGET_MS = 180_000
 
 const scratchDirs: string[] = []
@@ -49,7 +49,7 @@ test('cuts idle time, adds the caption band, and writes a web-ready H.264 file',
       {kind: 'key', label: 'Pressed', text: '⌘ K', keys: ['⌘', 'K'], at: STARTED_AT + 15, endAt: STARTED_AT + 15.1}
     ],
     fonts: {ui: '/missing/ui.woff2', uiBold: '/missing/bold.woff2', mono: '/missing/mono.woff2'},
-    renderDeadline: {kind: 'none'},
+    renderDeadlineMs: 150_000,
     out
   })
 
@@ -88,7 +88,7 @@ test('keeps still stretches of a capture that only writes frames when the screen
     recording: {step: 1, caption: 'Still screen', startedAt: STARTED_AT},
     events: [{kind: 'click', label: 'Click', text: 'Save', point: {x: 300, y: 200}, at: STARTED_AT + 10, endAt: STARTED_AT + 10.2}],
     fonts: {ui: '/missing/ui.woff2', uiBold: '/missing/bold.woff2', mono: '/missing/mono.woff2'},
-    renderDeadline: {kind: 'none'},
+    renderDeadlineMs: 150_000,
     out
   })
 

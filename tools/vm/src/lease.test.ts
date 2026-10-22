@@ -11,6 +11,7 @@ import {
   occupied,
   parseLease,
   parseProcessTable,
+  planAbandoned,
   planReclaim,
   checkVmOwner,
   parseStoredLease,
@@ -214,6 +215,40 @@ describe('findOwner', () => {
 
   test('stops at a parent loop', () => {
     expect(findOwner([proc(1, 2, 'zsh'), proc(2, 1, 'zsh')], 1)).toBeUndefined()
+  })
+})
+
+const reservation = (pr: number, owner: number | undefined, admitter: number): StoredLease =>
+  stored({version: 2, platform: 'mac', pr, audio: BOOTED_AUDIO, admitter: {pid: admitter, started: STARTED}, ...(owner === undefined ? {} : {owner: {pid: owner, started: STARTED}})})
+
+describe('the admitter of a lease', () => {
+  test('parseLease keeps the vm up process that wrote a reservation', () => {
+    const text = JSON.stringify({version: 2, platform: 'mac', pr: 4, audio: BOOTED_AUDIO, owner: {pid: 100, started: STARTED}, admitter: {pid: 500, started: STARTED}})
+    expect(parseLease(text)).toEqual({version: 2, platform: 'mac', pr: 4, audio: BOOTED_AUDIO, owner: {pid: 100, started: STARTED}, admitter: {pid: 500, started: STARTED}})
+  })
+
+  test('restartLease drops the admitter, because a restarted VM is no longer a reservation', () => {
+    expect(restartLease(mac(4), [reservation(4, 100, 500)], {pid: 100, started: STARTED}, {platform: 'mac', pr: 4, audio: BOOTED_AUDIO})).toEqual(raw(4, 100))
+  })
+})
+
+describe('planAbandoned', () => {
+  const table = [proc(100, 1, 'claude'), proc(500, 100, 'bun')]
+
+  test('keeps a reservation whose vm up still runs', () => {
+    expect(planAbandoned([reservation(4, 100, 500)], table)).toEqual([])
+  })
+
+  test('abandons a reservation whose vm up exited, even while its owner runs', () => {
+    expect(planAbandoned([reservation(4, 100, 600)], table)).toEqual([{vm: 'pr-qa-4-mac', id: mac(4), reason: 'its vm up, pid 600, exited before the VM was ready'}])
+  })
+
+  test('abandons an ownerless reservation whose vm up exited', () => {
+    expect(planAbandoned([reservation(4, undefined, 600)], table)).toEqual([{vm: 'pr-qa-4-mac', id: mac(4), reason: 'its vm up, pid 600, exited before the VM was ready'}])
+  })
+
+  test('ignores a lease with no admitter, because vm up finished it', () => {
+    expect(planAbandoned([lease(4, 300), ownerless(5)], table)).toEqual([])
   })
 })
 

@@ -21,14 +21,48 @@ async function withTempDir<Result>(body: (root: string) => Result | Promise<Resu
   }
 }
 
+const ADMITTER: Owner = {pid: 500, started: STARTED}
+
 describe('slot files', () => {
+  test('a slot file records the vm up process that admitted it, next to the owner', async () => {
+    await withTempDir(root => {
+      const dir = join(root, 'vm-slots')
+      takeSlot(dir, {slot: 1, vm: 'pr-qa-5-win', admitter: ADMITTER})
+      expect(readSlots(dir)).toStrictEqual([{slot: 1, vm: 'pr-qa-5-win', admitter: ADMITTER}])
+    })
+  })
+
+  test('a slot file appears only with its whole content, so a crash before the publish leaves no slot file', async () => {
+    await withTempDir(root => {
+      const dir = join(root, 'vm-slots')
+      const seen: unknown[] = []
+      const crash = (tempPath: string) => {
+        seen.push(readSlots(dir), JSON.parse(readFileSync(tempPath, 'utf8')))
+        throw new Error('vm up crashed before the publish')
+      }
+      expect(() => takeSlot(dir, {slot: 1, vm: 'pr-qa-5-win', owner: SELF}, crash)).toThrow('vm up crashed before the publish')
+      expect(seen).toEqual([[], {version: 1, vm: 'pr-qa-5-win', owner: SELF}])
+      expect(readdirSync(dir)).toEqual([])
+      expect(takeSlot(dir, {slot: 1, vm: 'pr-qa-6-win', owner: OTHER})).toBe(true)
+    })
+  })
+
+  test('a take leaves only the slot file in the directory', async () => {
+    await withTempDir(root => {
+      const dir = join(root, 'vm-slots')
+      takeSlot(dir, {slot: 1, vm: 'pr-qa-5-win', owner: SELF})
+      expect(takeSlot(dir, {slot: 1, vm: 'pr-qa-6-win', owner: OTHER})).toBe(false)
+      expect(readdirSync(dir)).toEqual(['win-1.json'])
+    })
+  })
+
   test('a slot write that fails for a reason other than a full disk exits 69, not 74', async () => {
     await withTempDir(root => {
       const dir = join(root, 'vm-slots')
       mkdirSync(dir, {mode: 0o500})
       const failure = (() => {
         try {
-          takeSlot(dir, 1, 'pr-qa-5-win', SELF)
+          takeSlot(dir, {slot: 1, vm: 'pr-qa-5-win', owner: SELF})
           return undefined
         } catch (error) {
           return error
@@ -50,8 +84,8 @@ describe('slot files', () => {
   test('two takes of slot 1 give true, then false', async () => {
     await withTempDir(root => {
       const dir = join(root, 'vm-slots')
-      expect(takeSlot(dir, 1, 'pr-qa-5-win', SELF)).toBe(true)
-      expect(takeSlot(dir, 1, 'pr-qa-6-win', OTHER)).toBe(false)
+      expect(takeSlot(dir, {slot: 1, vm: 'pr-qa-5-win', owner: SELF})).toBe(true)
+      expect(takeSlot(dir, {slot: 1, vm: 'pr-qa-6-win', owner: OTHER})).toBe(false)
       expect(readSlots(dir)).toEqual([{slot: 1, vm: 'pr-qa-5-win', owner: SELF}])
     })
   })
@@ -59,8 +93,8 @@ describe('slot files', () => {
   test('readSlots returns what was written, including a slot with no owner', async () => {
     await withTempDir(root => {
       const dir = join(root, 'vm-slots')
-      takeSlot(dir, 2, 'pr-qa-6-win', undefined)
-      takeSlot(dir, 1, 'pr-qa-5-win', SELF)
+      takeSlot(dir, {slot: 2, vm: 'pr-qa-6-win'})
+      takeSlot(dir, {slot: 1, vm: 'pr-qa-5-win', owner: SELF})
       expect(readSlots(dir)).toStrictEqual([
         {slot: 1, vm: 'pr-qa-5-win', owner: SELF},
         {slot: 2, vm: 'pr-qa-6-win'}
@@ -72,9 +106,9 @@ describe('slot files', () => {
   test('releaseSlot frees the slot, so the next take succeeds', async () => {
     await withTempDir(root => {
       const dir = join(root, 'vm-slots')
-      takeSlot(dir, 1, 'pr-qa-5-win', SELF)
+      takeSlot(dir, {slot: 1, vm: 'pr-qa-5-win', owner: SELF})
       releaseSlot(dir, 1)
-      expect(takeSlot(dir, 1, 'pr-qa-6-win', OTHER)).toBe(true)
+      expect(takeSlot(dir, {slot: 1, vm: 'pr-qa-6-win', owner: OTHER})).toBe(true)
       expect(readSlots(dir)).toEqual([{slot: 1, vm: 'pr-qa-6-win', owner: OTHER}])
     })
   })
@@ -109,10 +143,10 @@ describe('slot files', () => {
     await withTempDir(root => {
       const dir = join(root, 'vm-slots')
       const store = fileSlotStore(dir)
-      store.take(1, 'pr-qa-5-win', SELF)
+      store.take({slot: 1, vm: 'pr-qa-5-win', owner: SELF})
       const checked = store.read()
       releaseSlot(dir, 1)
-      store.take(1, 'pr-qa-6-win', OTHER)
+      store.take({slot: 1, vm: 'pr-qa-6-win', owner: OTHER})
       checked.forEach(slot => store.release(slot))
       expect(store.read()).toEqual([{slot: 1, vm: 'pr-qa-6-win', owner: OTHER}])
       store.read().forEach(slot => store.release(slot))

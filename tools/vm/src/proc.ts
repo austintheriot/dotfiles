@@ -3,8 +3,8 @@ import type {Writable} from 'node:stream'
 import {VmError} from './errors'
 
 type Io = 'inherit' | 'pipe' | 'ignore'
-export type RunOptions = {stdin?: string | 'inherit'; stdout?: Io | {file: string}; stderr?: Io; env?: Record<string, string>}
-export type RunResult = {code: number; stdout: string; stderr: string}
+export type RunOptions = {stdin?: string | 'inherit'; stdout?: Io | {file: string}; stderr?: Io; env?: Record<string, string>; timeoutMs?: number}
+export type RunResult = {code: number; stdout: string; stderr: string; timedOut?: boolean}
 export type Runner = (command: string[], options?: RunOptions) => RunResult
 
 export type StdinKind = 'fifo' | 'file' | 'socket' | 'character-device' | 'other' | 'closed'
@@ -112,9 +112,10 @@ export function run(command: string[], options: RunOptions = {}): RunResult {
       stdin: options.stdin === undefined ? 'ignore' : options.stdin === 'inherit' ? 'inherit' : Buffer.from(options.stdin),
       stdout: fd ?? (typeof options.stdout === 'string' ? options.stdout : 'pipe'),
       stderr: options.stderr ?? 'pipe',
-      env: {...process.env, ...options.env}
+      env: {...process.env, ...options.env},
+      ...(options.timeoutMs === undefined ? {} : {timeout: options.timeoutMs, killSignal: 'SIGKILL'})
     })
-    return {code: result.exitCode ?? 1, stdout: result.stdout?.toString() ?? '', stderr: result.stderr?.toString() ?? ''}
+    return {code: result.exitCode ?? 1, stdout: result.stdout?.toString() ?? '', stderr: result.stderr?.toString() ?? '', timedOut: result.exitedDueToTimeout === true}
   } finally {
     if (fd !== undefined) closeSync(fd)
   }

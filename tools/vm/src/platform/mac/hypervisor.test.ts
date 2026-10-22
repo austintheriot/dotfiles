@@ -3,7 +3,8 @@ import {EXIT} from '../../config'
 import {VmError} from '../../errors'
 import {createFakeTart} from '../../test-support/fake-tart'
 import {vmErrorFrom} from '../../test-support/vm-error'
-import {createMacHypervisor} from './hypervisor'
+import type {IHypervisor} from '../types'
+import {createMacHypervisor, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from './hypervisor'
 
 describe('listVms', () => {
   test('reports every VM with its state', () => {
@@ -117,4 +118,22 @@ describe('waitForAgent', () => {
     expect(error.exitCode).toBe(EXIT.unavailable)
     expect(error.message).toContain('pr-qa-1-mac did not start')
   })
+})
+
+describe('tart commands under a time bound', () => {
+  const hung = [
+    {verb: 'list', bound: TART_LIST_TIMEOUT_MS, act: (hypervisor: IHypervisor) => hypervisor.listVms(), message: `tart list --format json ran longer than its ${TART_LIST_TIMEOUT_MS / 1000} s bound, so vm killed it`},
+    {verb: 'clone', bound: TART_CLONE_TIMEOUT_MS, act: (hypervisor: IHypervisor) => hypervisor.clone('pr-qa-base', 'pr-qa-1-mac'), message: `pr-qa-1-mac: tart clone pr-qa-base pr-qa-1-mac ran longer than its ${TART_CLONE_TIMEOUT_MS / 1000} s bound, so vm killed it`},
+    {verb: 'stop', bound: TART_STOP_TIMEOUT_MS, act: (hypervisor: IHypervisor) => hypervisor.stop('pr-qa-1-mac'), message: `pr-qa-1-mac: tart stop pr-qa-1-mac ran longer than its ${TART_STOP_TIMEOUT_MS / 1000} s bound, so vm killed it`},
+    {verb: 'delete', bound: TART_DELETE_TIMEOUT_MS, act: (hypervisor: IHypervisor) => hypervisor.destroy('pr-qa-1-mac'), message: `pr-qa-1-mac: tart delete pr-qa-1-mac ran longer than its ${TART_DELETE_TIMEOUT_MS / 1000} s bound, so vm killed it`}
+  ] as const
+
+  for (const {verb, bound, act, message} of hung) {
+    test(`exits 69 and names the command, the bound, and the VM when tart ${verb} hangs`, () => {
+      const tart = createFakeTart({'pr-qa-1-mac': 'running'}, {[verb]: 'hangs'})
+      const error = vmErrorFrom(() => act(createMacHypervisor(tart.runner, tart)))
+      expect({exitCode: error.exitCode, message: error.message}).toEqual({exitCode: EXIT.unavailable, message})
+      expect(tart.bounds.filter(call => call.verb === verb)).toEqual([{verb, timeoutMs: bound}])
+    })
+  }
 })

@@ -71,16 +71,35 @@ For web QA, add `vm browser <pr>` to an MCP config as a stdio server. It is a Pl
 | 0 | Success | |
 | 64 | Bad arguments | Read the usage line it prints |
 | 66 | A file to read is missing (`pull`, `rerender`), the VM does not exist (`restart`), `pr-qa-base` is missing (image steps), a provision file is missing (`vm image provision`), a required warm lockfile is missing (`vm image warm`), or the stored Google session is missing or invalid (`vm session inject-electron`) | Check the path. For `restart`, run `vm up`. For the image steps, follow [setup/README.md](setup/README.md). For the session, run `vm image signin` |
-| 69 | The VM did not boot, `restart` could not stop it, `up` could not delete the old clone of that PR (it releases the lease), `up`, `restart`, `list`, or `down` could not read the VM list (`tart list` failed, could not start, or printed an unexpected shape), a command that acts on a PR's VM could not read the process table or a lease file (so ownership is unproven and the VM is left alone), Bun is missing or too old, a guest step of `vm image provision` failed, `vm image approve` or `vm image signin` has no terminal, SIP is on in the guest (`vm image grant`), `vm image approve` was not confirmed, or the Keychain read failed (`vm image signin`) | Read the reason it prints, then run `vm doctor`. For a missing terminal, run the command yourself in a terminal |
+| 69 | The VM did not boot, a `tart` command ran longer than its time bound (see [Admission](#admission)), `restart` could not stop it, `up` could not delete the old clone of that PR (it releases the lease), `up`, `restart`, `list`, or `down` could not read the VM list (`tart list` failed, could not start, or printed an unexpected shape), a command that acts on a PR's VM could not read the process table or a lease file (so ownership is unproven and the VM is left alone), Bun is missing or too old, a guest step of `vm image provision` failed, `vm image approve` or `vm image signin` has no terminal, SIP is on in the guest (`vm image grant`), `vm image approve` was not confirmed, or the Keychain read failed (`vm image signin`) | Read the reason it prints, then run `vm doctor`. For a missing terminal, run the command yourself in a terminal |
 | 73 | Another live session owns that PR's VM (`up`, `restart`, `exec`, `pull`, `record`, `browser`, `session inject-electron`, `down`), `up` or `restart` found the VM in any state except stopped (running, suspended, or transitioning) with no lease, a lease has a newer version than this `vm` reads, another `vm` command held the lock of that VM for 30 s, or `pr-qa-base` is running (every image step and `vm up`) | Wait for it, or ask its owner (`vm list`) |
-| 74 | `record stop` or `rerender` found a file named like a kept segment (`segment-<n>.mov`) with no segment number, so the render cannot order it | Delete or rename that file in the step directory, then run `vm record rerender` |
-| 75 | The host already runs two macOS VMs, the most macOS allows | Retry later. Never stop another session's VM |
+| 74 | `vm up` (mac and win) found 10 GB or less of spare disk. Spare disk is free disk minus 5 GB for each running Windows clone. `up` reclaims abandoned VMs first, so their space counts as free. Or `record stop` or `rerender` found a file named like a kept segment (`segment-<n>.mov`) with no segment number, so the render cannot order it | For `up`: free disk space, then retry. For `record`: delete or rename that file in the step directory, then run `vm record rerender` |
+| 75 | The host already runs two macOS VMs, the most macOS allows, or `up` waited 300 s for the admission lock | Retry later. Never stop another session's VM |
 | 78 | The profile is invalid (`up`, `restart`, every image step), or it has no `warm` section (`vm image warm`) | Read the reason it prints, then fix the profile. `vm doctor` shows the same reason |
 | 141 | `exec`: the host reader of stdout closed (for example `vm exec ... \| head`); the guest command was stopped | Nothing; this is the shell's closed-pipe code |
 
 ## VM ownership
 
 macOS runs at most two macOS VMs at a time, so an abandoned VM blocks everyone. `vm up` writes a lease to `~/.cache/pr-review/vm-leases/` that names the owner: the nearest `claude` session above the caller, or the process in `QA_VM_OWNER_PID`. Before it clones, `up` deletes stopped VMs whose owner has exited and stopped VMs with no lease. It never deletes an occupied VM. Every command that acts on a PR's VM refuses with exit 73 when a different live session holds its lease. A lease whose owner exited blocks nobody, because a resumed session gets a new pid. Leases are schema v2 files named `pr-qa-<pr>-<platform>.json`. `vm` also reads the v1 files (`pr-qa-<pr>.json`) that older installs write, as mac leases, and never deletes them. `up`, `restart`, and `down` hold a lock directory per VM in `~/.cache/pr-review/vm-leases.locks/` while they check and change a lease. The installed older `vm` takes no lock, so a race between it and this `vm` on one VM cannot be closed.
+
+## Admission
+
+`vm up` decides under one host lock, `~/.cache/pr-review/vm-leases/admission.lock`. Under the lock, `up` reclaims abandoned VMs on every enabled platform, checks the guest limit and the disk, writes the lease (and the Windows slot), clones, and launches. It releases the lock when `tart run` reports the VM running. It waits for the guest agent after it releases the lock. `vm restart` holds the same lock from the stop until the launch reports the VM running, so no `up` takes the guest that the restart frees for that moment.
+
+When another `vm up` or `vm restart` holds the lock, `up` waits. After 300 s, it exits 75.
+
+The disk check refuses with 74 when spare disk is 10 GB or less. A lower floor of 3 GB is for `exec`, `push`, and `record`. This build does not check that floor yet.
+
+A hung `tart` command under the lock would block every other `vm up`. So `vm` gives each one a time bound:
+
+| Command | Bound |
+|---|---|
+| `tart list` | 30 s |
+| `tart clone` | 120 s |
+| `tart stop` | 90 s |
+| `tart delete` | 60 s |
+
+When a command runs past its bound, `vm` kills it and exits 69. The message names the command, the bound, and the VM. The lease and the slot of a failed `up` name that `up` process. When `up` cannot delete the clone, the next `vm up` sees that process gone and deletes the clone, the lease, and the slot. The same cleanup runs after a crash of `vm up` at any step.
 
 ## Environment
 

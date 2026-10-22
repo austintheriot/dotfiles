@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {runStreaming, shouldDiagnoseNetwork, stdinCarriesData, stdinKind} from './proc'
+import {run, runStreaming, shouldDiagnoseNetwork, stdinCarriesData, stdinKind} from './proc'
 import {brokenPipeSink, collectingSink} from './test-support/sinks'
 
 describe('stdinKind', () => {
@@ -71,5 +71,17 @@ describe('runStreaming', () => {
     expect(result.stderr.length).toBeLessThanOrEqual(65536)
     expect(result.stderr.endsWith('END\n')).toBe(true)
     expect(err.bytes()).toBe(300004)
+  })
+})
+
+describe('run with a time bound', () => {
+  test('kills a child that outlives its bound and reports the timeout', () => {
+    const startedMs = performance.now()
+    const result = run(['sleep', '30'], {timeoutMs: 200})
+    expect({timedOut: result.timedOut, endedEarly: performance.now() - startedMs < 10_000}).toEqual({timedOut: true, endedEarly: true})
+  })
+
+  test('reports no timeout for a child that ends inside its bound', () => {
+    expect(run(['true'], {timeoutMs: 10_000})).toEqual({code: 0, stdout: '', stderr: '', timedOut: false})
   })
 })

@@ -44,7 +44,8 @@ const leaseShell = (leases: StoredLease[]) => {
 
 const upShell = (leases: StoredLease[]) => {
   const world = leaseShell(leases)
-  return {...world, shell: {...world.shell, admission: createMemoryAdmission().admission, slots: createMemorySlots([]).store, freeBytes: () => 100 * 2 ** 30}}
+  const admission = createMemoryAdmission()
+  return {...world, admissionQueue: admission.queue, shell: {...world.shell, admission: admission.admission, slots: createMemorySlots([]).store, freeBytes: () => 100 * 2 ** 30, selfPid: 4242}}
 }
 
 const rejectionOf = async (action: () => Promise<unknown>): Promise<VmError> => {
@@ -263,10 +264,10 @@ describe('restart', () => {
     ['v1 file listed first', [v1Lease(12, exited), stored(macLease(12, exited, hostAudio))]],
     ['v2 file listed first', [stored(macLease(12, exited, hostAudio)), v1Lease(12, exited)]]
   ] as const) {
-    test(`takes the v2 lease with its audio and keeps the v1 file, ${order}`, () => {
+    test(`takes the v2 lease with its audio and keeps the v1 file, ${order}`, async () => {
       const vms: FakeVms = new Map([['pr-qa-12-mac', 'running']])
-      const world = leaseShell([...leases])
-      restart(quietPlatform(fakeHypervisor(vms)), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell)
+      const world = upShell([...leases])
+      await restart(quietPlatform(fakeHypervisor(vms)), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell)
       expect(world.files.get('pr-qa-12-mac.json')).toEqual(stored(macLease(12, SELF, hostAudio)))
       expect(world.files.get('pr-qa-12.json')).toEqual(v1Lease(12, exited))
       expect([...vms]).toEqual([['pr-qa-12-mac', 'running']])
@@ -274,20 +275,69 @@ describe('restart', () => {
     })
   }
 
-  test('launches the VM again and exits 69 when its guest agent never answers', () => {
+  test('launches the VM again and exits 69 when its guest agent never answers', async () => {
     const vms: FakeVms = new Map([['pr-qa-12-mac', 'running']])
-    const world = leaseShell([stored(macLease(12, SELF))])
-    const error = vmErrorFrom(() => restart(quietPlatform(fakeHypervisor(vms, {agent: true})), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell))
+    const world = upShell([stored(macLease(12, SELF))])
+    const error = await rejectionOf(() => restart(quietPlatform(fakeHypervisor(vms, {agent: true})), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell))
     expect(error.exitCode).toBe(EXIT.unavailable)
     expect(error.message).toBe('guest agent in pr-qa-12-mac never answered')
     expect([...vms]).toEqual([['pr-qa-12-mac', 'running']])
   })
 
-  test('refuses with exit 73 and writes nothing when another live session holds the lease', () => {
+  test('holds the admission lock through the launch and waits for the guest agent after releasing it', async () => {
     const vms: FakeVms = new Map([['pr-qa-12-mac', 'running']])
-    const world = leaseShell([stored(macLease(12, OTHER))])
-    expect(vmErrorFrom(() => restart(quietPlatform(fakeHypervisor(vms)), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell)).exitCode).toBe(EXIT.inUse)
+    const world = upShell([stored(macLease(12, SELF))])
+    const hypervisor = fakeHypervisor(vms)
+    const heldDuring: Record<string, boolean> = {}
+    const watched: IHypervisor = {
+      ...hypervisor,
+      launch: (vm, options) => {
+        heldDuring.launch = world.admissionQueue.holding
+        hypervisor.launch(vm, options)
+      },
+      waitForAgent: vm => {
+        heldDuring.agentWait = world.admissionQueue.holding
+        hypervisor.waitForAgent(vm)
+      }
+    }
+    await restart(quietPlatform(watched), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell)
+    expect(heldDuring).toEqual({launch: true, agentWait: false})
+  })
+
+  test('refuses with exit 73 and writes nothing when another live session holds the lease', async () => {
+    const vms: FakeVms = new Map([['pr-qa-12-mac', 'running']])
+    const world = upShell([stored(macLease(12, OTHER))])
+    expect((await rejectionOf(() => restart(quietPlatform(fakeHypervisor(vms)), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell))).exitCode).toBe(EXIT.inUse)
     expect([...world.files.values()]).toEqual([stored(macLease(12, OTHER))])
+  })
+})
+
+describe('restart and up racing for the last macOS guest', () => {
+  test('admits the restart and refuses the up with 75 from admission while tart keeps two guests', async () => {
+    await withWorktree(async worktree => {
+      const tart = createFakeTart({'pr-qa-12-mac': 'running', 'pr-qa-5-mac': 'running'})
+      const world = upShell([stored(macLease(12, SELF)), stored(macLease(5, OTHER))])
+      const hypervisor = createMacHypervisor(tart.runner, tart)
+      const racing: {up?: Promise<void>} = {}
+      const stopThenRace: IHypervisor = {
+        ...hypervisor,
+        stop: vm => {
+          const result = hypervisor.stop(vm)
+          if (racing.up === undefined) racing.up = up(quietPlatform(hypervisor), MAC_7, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)
+          return result
+        }
+      }
+      await restart(quietPlatform(stopThenRace), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell)
+      const raced = racing.up
+      if (raced === undefined) throw new Error('the restart never stopped its VM')
+      const refusal = await rejectionOf(() => raced)
+      expect({exitCode: refusal.exitCode, fromAdmission: refusal.message.includes('macOS guests')}).toEqual({exitCode: EXIT.tempFail, fromAdmission: true})
+      expect([...tart.table].sort()).toEqual([
+        ['pr-qa-12-mac', 'running'],
+        ['pr-qa-5-mac', 'running']
+      ])
+      expect([...world.files.keys()].sort()).toEqual(['pr-qa-12-mac.json', 'pr-qa-5-mac.json'])
+    })
   })
 })
 
@@ -503,14 +553,14 @@ describe('a win id never reaches a mac VM', () => {
   test('up and restart refuse a win id before they name a VM', async () => {
     const platform = quietPlatform(fakeHypervisor(new Map()))
     expect((await rejectionOf(() => up(platform, WIN_7, '/tmp', false, {}, MAC_DEFAULT, upShell([]).shell))).exitCode).toBe(EXIT.unavailable)
-    expect(vmErrorFrom(() => restart(platform, WIN_7, false, {}, MAC_DEFAULT)).exitCode).toBe(EXIT.unavailable)
+    expect((await rejectionOf(() => restart(platform, WIN_7, false, {}, MAC_DEFAULT, upShell([]).shell))).exitCode).toBe(EXIT.unavailable)
   })
 })
 
 describe('printed hints use the pr and platform form', () => {
-  test('restart of a missing VM says how to run vm up', () => {
-    const world = leaseShell([])
-    const error = vmErrorFrom(() => restart(quietPlatform(fakeHypervisor(new Map())), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell))
+  test('restart of a missing VM says how to run vm up', async () => {
+    const world = upShell([])
+    const error = await rejectionOf(() => restart(quietPlatform(fakeHypervisor(new Map())), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell))
     expect(error.message).toContain('vm up 12 mac <worktree>')
   })
 })

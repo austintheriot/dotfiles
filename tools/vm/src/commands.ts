@@ -7,7 +7,8 @@ import {baseName, LEGACY_BASE, recordOutput, vmName, type PlatformName, type VmI
 import {loadSession} from './image/session-store'
 import {BOOTED_MAC_AUDIO, baseState, confirmStopped, describeVms, formatVmList, planRestart, restartLease, type LeaseRequest, type StoredLease} from './lease'
 import {FILE_LEASES, FILE_SHELL, FILE_UP_SHELL, guardOwner, prepareLease, processTable, type LeaseShell, type Placement, type UpRequest, type UpShell} from './leases'
-import type {IHypervisor, IPlatform} from './platform/types'
+import type {Hypervisors, IHypervisor, IPlatform} from './platform/types'
+import {hypervisorOf} from './platform/registry'
 import {profileFor, type PlatformProfile, type Profile} from './profile-core'
 import {errorText, VmError} from './errors'
 import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn} from './proc'
@@ -52,9 +53,9 @@ const placementFor = (platform: IPlatform, winCapacity: WinCapacity): Placement 
   base: slot => (platform.name === 'mac' ? LEGACY_BASE : baseName('win', slot))
 })
 
-async function takeLease(vm: string, request: UpRequest, env: Env, platform: IPlatform, placement: Placement, shell: UpShell): Promise<StoredLease> {
+async function takeLease(vm: string, request: UpRequest, env: Env, hypervisors: Hypervisors, placement: Placement, shell: UpShell): Promise<StoredLease> {
   try {
-    return await prepareLease(request, () => shell.readCaller(env).owner, platform.hypervisor, placement, shell)
+    return await prepareLease(request, () => shell.readCaller(env).owner, hypervisors, placement, shell)
   } catch (error) {
     if (error instanceof VmError) throw error
     throw new VmError(`could not check who owns ${vm}, so it was not replaced: ${errorText(error)}`, EXIT.unavailable, {cause: error})
@@ -73,14 +74,15 @@ export async function up(
   env: Env,
   profile: PlatformProfile,
   shell: UpShell = FILE_UP_SHELL,
-  winCapacity: WinCapacity = {kind: 'unlicensed'}
+  winCapacity: WinCapacity = {kind: 'unlicensed'},
+  hypervisors: Hypervisors = hypervisorOf(platform)
 ): Promise<void> {
   requireMac(id, 'up')
   const vm = vmName(id)
   const {hypervisor} = platform
   if (!existsSync(worktree)) throw new VmError(`no worktree at ${worktree}`, EXIT.usage)
   if (baseState(hypervisor.listVms(), LEGACY_BASE) === 'running') throw new VmError(`${LEGACY_BASE} is running (a vm image step is using it); retry when it stops`, EXIT.inUse)
-  const taken = await takeLease(vm, {platform: id.platform, pr: id.pr, audio: BOOTED_MAC_AUDIO, window}, env, platform, placementFor(platform, winCapacity), shell)
+  const taken = await takeLease(vm, {platform: id.platform, pr: id.pr, audio: BOOTED_MAC_AUDIO, window}, env, hypervisors, placementFor(platform, winCapacity), shell)
   try {
     hypervisor.waitForAgent(vm)
   } catch (error) {
@@ -111,19 +113,27 @@ function renewLease(id: VmId, env: Env, hypervisor: IHypervisor, shell: LeaseShe
   shell.store.write(restartLease(id, leases, caller.owner, macRequest(id.pr)))
 }
 
-export function restart(platform: IPlatform, id: VmId, window: boolean, env: Env, profile: PlatformProfile, shell: LeaseShell = FILE_SHELL): void {
+export type RestartShell = LeaseShell & Pick<UpShell, 'admission'>
+
+// The admission lock spans stop to launch, so no vm up takes the guest this restart frees for that moment.
+export async function restart(platform: IPlatform, id: VmId, window: boolean, env: Env, profile: PlatformProfile, shell: RestartShell = FILE_UP_SHELL): Promise<void> {
   requireMac(id, 'restart')
   const vm = vmName(id)
   const {hypervisor} = platform
   shell.lock.hold(id, () => renewLease(id, env, hypervisor, shell))
   platform.guest.sync(vm)
+  await shell.admission(async () => relaunch(hypervisor, id, window))
+  hypervisor.waitForAgent(vm)
+  console.log(`${vm} restarted, ~/wt kept`)
+  platform.guest.prepare(vm, guestSetup(profile, false))
+}
+
+function relaunch(hypervisor: IHypervisor, id: VmId, window: boolean): void {
+  const vm = vmName(id)
   const stop = hypervisor.stop(vm)
   const stopped = confirmStopped(id, hypervisor.listVms(), stop)
   if (!stopped.ok) throw new VmError(`could not restart ${vm}: ${stopped.reason}`, EXIT.unavailable)
   hypervisor.launch(vm, {window, network: 'isolated'})
-  hypervisor.waitForAgent(vm)
-  console.log(`${vm} restarted, ~/wt kept`)
-  platform.guest.prepare(vm, guestSetup(profile, false))
 }
 
 type DownShell = LeaseShell & {removeFonts: (vm: string) => void}
@@ -270,7 +280,14 @@ export function ownedVm(command: VmCommand): VmId | undefined {
 }
 
 // Only the commands that set up a VM or the image read the profile, so a bad profile never breaks exec or record.
-export async function execute(command: VmCommand, env: Env, loadProfile: () => Profile, platform: IPlatform, guard: (id: VmId) => void = id => guardOwner(id, env)): Promise<number> {
+export async function execute(
+  command: VmCommand,
+  env: Env,
+  loadProfile: () => Profile,
+  platform: IPlatform,
+  guard: (id: VmId) => void = id => guardOwner(id, env),
+  hypervisors: Hypervisors = hypervisorOf(platform)
+): Promise<number> {
   const readProfile = () => profileFor(loadProfile(), platform.name)
   const unbuilt = unbuiltOptionRefusal(command)
   if (unbuilt !== undefined) throw new VmError(unbuilt, EXIT.unavailable)
@@ -279,7 +296,7 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
   switch (command.kind) {
     case 'up': {
       const profile = loadProfile()
-      await up(platform, command.id, command.worktree, command.window, env, profileFor(profile, platform.name), FILE_UP_SHELL, parseCapacity(profile.platforms.win?.licenses ?? 0))
+      await up(platform, command.id, command.worktree, command.window, env, profileFor(profile, platform.name), FILE_UP_SHELL, parseCapacity(profile.platforms.win?.licenses ?? 0), hypervisors)
       return 0
     }
     case 'exec':
@@ -309,7 +326,7 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
     case 'record-resume':
       return platform.recorder.resume(vmName(command.id))
     case 'restart':
-      restart(platform, command.id, command.window, env, readProfile())
+      await restart(platform, command.id, command.window, env, readProfile())
       return 0
     case 'down':
       down(platform.hypervisor, command.id, env)

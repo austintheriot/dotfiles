@@ -1,6 +1,6 @@
 import {describe, expect, test} from 'bun:test'
 import type {IPlatform} from './types'
-import {buildRegistry, platformFor} from './registry'
+import {buildRegistry, enabledHypervisors, platformFor} from './registry'
 
 const unused = (member: string) => (): never => {
   throw new Error(`the registry test does not use ${member}`)
@@ -53,5 +53,15 @@ describe('platformFor', () => {
     })
     expect(built).toEqual([])
     expect(platformFor(registry, 'mac')).toEqual({refuse: 'the profile does not enable mac', code: 78})
+  })
+})
+
+describe('enabledHypervisors', () => {
+  test('names the hypervisor of every platform the registry built, so vm up can reclaim on each', () => {
+    expect(enabledHypervisors(buildRegistry(['mac', 'win'], {mac: () => stubMac}))).toEqual({mac: stubMac.hypervisor})
+  })
+
+  test('is empty when the profile enables no built platform', () => {
+    expect(enabledHypervisors(buildRegistry(['win'], {mac: () => stubMac}))).toEqual({})
   })
 })

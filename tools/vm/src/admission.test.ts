@@ -168,6 +168,20 @@ describe('the disk decision', () => {
 })
 
 describe('planSlotRelease', () => {
+  test('releases the slot of a missing VM whose vm up exited, even while its owner runs', () => {
+    const slot: Slot = {slot: 1, vm: 'pr-qa-5-win', owner: SELF, admitter: DEAD}
+    expect(planSlotRelease([slot], [], LIVE)).toEqual([{slot, reason: 'pr-qa-5-win is missing and its vm up, pid 900, exited'}])
+  })
+
+  test('releases the ownerless slot of a missing VM whose vm up exited', () => {
+    const slot: Slot = {slot: 1, vm: 'pr-qa-5-win', admitter: DEAD}
+    expect(planSlotRelease([slot], [], LIVE)).toEqual([{slot, reason: 'pr-qa-5-win is missing and its vm up, pid 900, exited'}])
+  })
+
+  test('keeps the slot of a missing VM while its vm up still runs, because that up clones next', () => {
+    expect(planSlotRelease([{slot: 1, vm: 'pr-qa-5-win', admitter: THIRD}], [], LIVE)).toEqual([])
+  })
+
   test('releases a slot whose owner is confirmed dead and whose VM is gone', () => {
     const slot: Slot = {slot: 1, vm: 'pr-qa-5-win', owner: DEAD}
     expect(planSlotRelease([slot], [], LIVE)).toEqual([{slot, reason: 'pr-qa-5-win is missing and its owner, pid 900, exited'}])

@@ -4,7 +4,7 @@ import {EXIT} from './config'
 import {doctor, printChecks} from './doctor'
 import {bunTooOld, MIN_BUN} from './doctor-core'
 import {createMacPlatform} from './platform/mac'
-import {buildRegistry, platformFor} from './platform/registry'
+import {buildRegistry, enabledHypervisors, platformFor} from './platform/registry'
 import {enabledPlatformsFor, explainRefusal, loadProfile} from './profile'
 import {VmError} from './errors'
 
@@ -25,14 +25,15 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
     return EXIT.unavailable
   }
   const {enabled, invalid} = enabledPlatformsFor(env)
-  const platform = platformFor(buildRegistry(enabled, {mac: createMacPlatform}), commandPlatform(parsed.command) ?? 'mac')
+  const registry = buildRegistry(enabled, {mac: createMacPlatform})
+  const platform = platformFor(registry, commandPlatform(parsed.command) ?? 'mac')
   if ('refuse' in platform) {
     console.error(explainRefusal(platform, invalid))
     return platform.code
   }
   if (parsed.command.kind === 'doctor') return printChecks(doctor(env, platform))
   try {
-    return await execute(parsed.command, env, () => loadProfile(env).profile, platform)
+    return await execute(parsed.command, env, () => loadProfile(env).profile, platform, undefined, enabledHypervisors(registry))
   } catch (error) {
     if (error instanceof VmError) {
       if (error.message !== '') console.error(error.message)

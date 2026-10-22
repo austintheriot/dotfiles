@@ -3,7 +3,7 @@ import {parseVmName, vmName, type PlatformName, type VmId} from './naming'
 import type {Capacity, HypervisorVm, VmState} from './vm-types'
 
 export type WinCapacity = {kind: 'unlicensed'} | {kind: 'licensed'; count: number}
-export type Slot = {slot: number; vm: string; owner?: Owner}
+export type Slot = {slot: number; vm: string; owner?: Owner; admitter?: Owner}
 export type DiskFacts = {freeBytes: number; runningClones: Record<PlatformName, number>; reclaimableBytes: number}
 export type AdmitInput = {
   id: VmId
@@ -49,15 +49,24 @@ const stateOf = (name: string, vms: readonly HypervisorVm[]): VmState => vms.fin
 
 export type SlotRelease = {slot: Slot; reason: string}
 
-// A slot with no owner stays held until vm down or the reclaim of its VM, because nothing can prove its user gone.
-// A registered clone holds its slot in every state but missing, or the clone is left with no slot file and blocks every win up. A base is an image step, so stopped frees it.
+// A slot whose VM is missing is free once the process that could still use it is gone: the vm up that
+// took it (it clones after the take), or else its owner. A slot with neither stays held until vm down.
+// A registered clone holds its slot in every state but missing, or the clone is left with no slot file and blocks every win up.
+// A base is an image step, so stopped frees it.
 const releasable = (vm: string, state: VmState): boolean => state === 'missing' || (state === 'stopped' && parseVmName(vm) === undefined)
+
+function slotHolderGone(slot: Slot, state: VmState, processes: readonly Proc[]): string | undefined {
+  if (!releasable(slot.vm, state)) return undefined
+  if (slot.admitter !== undefined && state === 'missing') return isLive(slot.admitter, processes) ? undefined : `its vm up, pid ${slot.admitter.pid}, exited`
+  if (slot.owner === undefined || isLive(slot.owner, processes)) return undefined
+  return `its owner, pid ${slot.owner.pid}, exited`
+}
 
 export const planSlotRelease = (slots: readonly Slot[], vms: readonly HypervisorVm[], processes: readonly Proc[]): SlotRelease[] =>
   slots.flatMap(slot => {
     const state = stateOf(slot.vm, vms)
-    if (slot.owner === undefined || isLive(slot.owner, processes) || !releasable(slot.vm, state)) return []
-    return [{slot, reason: `${slot.vm} is ${state} and its owner, pid ${slot.owner.pid}, exited`}]
+    const gone = slotHolderGone(slot, state, processes)
+    return gone === undefined ? [] : [{slot, reason: `${slot.vm} is ${state} and ${gone}`}]
   })
 
 const refuse = (reason: string, code: 73 | 74 | 75): Admit => ({kind: 'refuse', reason, code})

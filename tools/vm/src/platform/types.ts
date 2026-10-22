@@ -19,6 +19,8 @@ export interface IHypervisor {
   destroy(vm: string): void
 }
 
+export type Hypervisors = Partial<Record<PlatformName, IHypervisor>>
+
 export interface IGuest {
   exec(vm: string, command: GuestCommand): Promise<GuestRun>
   push(vm: string, hostFile: string, guestDir: string | undefined): string

@@ -5,7 +5,7 @@ import {VmError} from '../errors'
 import {leaseId, shouldRelease, type StoredLease} from '../lease'
 import type {ILeaseLock, ILeaseStore} from '../leases'
 import {vmName} from '../naming'
-import type {ISlotStore} from '../slots'
+import {sameSlotHolder, type ISlotStore} from '../slots'
 
 // afterRead runs after the snapshot is taken, so a test can change the files in the gap after a read.
 export function createMemoryLeases(initial: StoredLease[], afterRead: () => void = () => {}) {
@@ -61,17 +61,27 @@ export function createMemoryLock() {
 }
 
 // Serializes bodies the way the host flock does, so a test can start two ups and see the second wait.
+// A free lock runs the body at once, as a free flock does, so a body that another command starts in the
+// middle of its own work runs inside that gap unless that command holds the lock.
 export function createMemoryAdmission() {
-  const queue = {tail: Promise.resolve(), holding: false}
+  const queue = {tail: Promise.resolve(), holding: false, waiting: 0}
+  const hold = async <Result>(body: () => Promise<Result>): Promise<Result> => {
+    queue.holding = true
+    try {
+      return await body()
+    } finally {
+      queue.holding = false
+    }
+  }
   const admission: AdmissionLock = body => {
-    const result = queue.tail.then(async () => {
-      queue.holding = true
-      try {
-        return await body()
-      } finally {
-        queue.holding = false
-      }
-    })
+    const free = !queue.holding && queue.waiting === 0
+    queue.waiting += free ? 0 : 1
+    const result = free
+      ? hold(body)
+      : queue.tail.then(() => {
+          queue.waiting -= 1
+          return hold(body)
+        })
     queue.tail = result.then(
       () => undefined,
       () => undefined
@@ -85,14 +95,14 @@ export function createMemorySlots(initial: Slot[]) {
   const files = new Map(initial.map(slot => [slot.slot, slot]))
   const store: ISlotStore = {
     read: () => [...files.values()].sort((left, right) => left.slot - right.slot),
-    take: (slot, vm, owner) => {
-      if (files.has(slot)) return false
-      files.set(slot, owner === undefined ? {slot, vm} : {slot, vm, owner})
+    take: record => {
+      if (files.has(record.slot)) return false
+      files.set(record.slot, record)
       return true
     },
     release: checked => {
       const current = files.get(checked.slot)
-      if (current !== undefined && current.vm === checked.vm && current.owner?.pid === checked.owner?.pid) files.delete(checked.slot)
+      if (current !== undefined && sameSlotHolder(current, checked)) files.delete(checked.slot)
     }
   }
   return {files, store}

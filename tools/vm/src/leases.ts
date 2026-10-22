@@ -12,12 +12,14 @@ import {
   leaseId,
   parseProcessTable,
   parseStoredLease,
+  planAbandoned,
   planReclaim,
   prAndPlatform,
   sameVmId,
   shouldRelease,
   staleLeases,
   staleNotices,
+  withAdmitter,
   withOwner,
   type Audio,
   type Lease,
@@ -27,8 +29,8 @@ import {
   type Reclaim,
   type StoredLease
 } from './lease'
-import {vmName, type PlatformName, type VmId} from './naming'
-import type {IHypervisor} from './platform/types'
+import {PLATFORM_NAMES, vmName, type PlatformName, type VmId} from './naming'
+import type {Hypervisors, IHypervisor} from './platform/types'
 import {errorText, VmError} from './errors'
 import {output, warn} from './proc'
 import {FILE_SLOTS, type ISlotStore} from './slots'
@@ -296,7 +298,7 @@ function destroyed(hypervisor: IHypervisor, vm: string): boolean {
 
 export type UpRequest = {platform: PlatformName; pr: number; audio: Audio; window: boolean}
 export type Placement = {capacity: Capacity; winCapacity?: WinCapacity; base: (slot: number | undefined) => string}
-export type AdmissionShell = Pick<LeaseShell, 'store' | 'lock' | 'readTable'> & {admission: AdmissionLock; slots: ISlotStore; freeBytes: () => number}
+export type AdmissionShell = Pick<LeaseShell, 'store' | 'lock' | 'readTable'> & {admission: AdmissionLock; slots: ISlotStore; freeBytes: () => number; selfPid: number}
 export type UpShell = LeaseShell & AdmissionShell
 
 // The VM bundles live under the home directory, so its volume is the one a clone fills.
@@ -309,11 +311,16 @@ export function hostFreeBytes(): number {
   }
 }
 
-export const FILE_UP_SHELL: UpShell = {...FILE_SHELL, admission: withAdmissionLock, slots: FILE_SLOTS, freeBytes: hostFreeBytes}
+export const FILE_UP_SHELL: UpShell = {...FILE_SHELL, admission: withAdmissionLock, slots: FILE_SLOTS, freeBytes: hostFreeBytes, selfPid: process.pid}
 
 type ReclaimShell = Pick<AdmissionShell, 'store' | 'lock' | 'readTable' | 'slots'>
 
-const slotRecord = (slot: number, vm: string, owner: Owner | undefined): Slot => (owner === undefined ? {slot, vm} : {slot, vm, owner})
+const slotRecord = (slot: number, vm: string, owner: Owner | undefined, admitter: Owner | undefined): Slot => ({
+  slot,
+  vm,
+  ...(owner === undefined ? {} : {owner}),
+  ...(admitter === undefined ? {} : {admitter})
+})
 
 const releaseSlotsOf = (vm: string, slots: ISlotStore): void =>
   slots
@@ -321,10 +328,15 @@ const releaseSlotsOf = (vm: string, slots: ISlotStore): void =>
     .filter(slot => slot.vm === vm)
     .forEach(slot => slots.release(slot))
 
+type Replan = (hypervisor: IHypervisor, leases: StoredLease[], table: Proc[]) => Reclaim[]
+
+const abandonedReservations: Replan = (_hypervisor, leases, table) => planAbandoned(leases, table)
+const abandonedVms: Replan = (hypervisor, leases, table) => planReclaim(hypervisor.listVms(), leases, table)
+
 // Runs under the lock of the candidate's VM id, on a fresh read, because another vm command can take that VM after the first snapshot.
-function reclaimFresh(candidate: Reclaim, hypervisor: IHypervisor, shell: ReclaimShell, report: Report): void {
+function reclaimFresh(candidate: Reclaim, replan: Replan, hypervisor: IHypervisor, shell: ReclaimShell, report: Report): void {
   const leases = shell.store.read()
-  const fresh = planReclaim(hypervisor.listVms(), leases, shell.readTable()).find(entry => entry.vm === candidate.vm)
+  const fresh = replan(hypervisor, leases, shell.readTable()).find(entry => entry.vm === candidate.vm)
   if (fresh === undefined) return
   hypervisor.stop(fresh.vm)
   const deleted = destroyed(hypervisor, fresh.vm)
@@ -336,9 +348,14 @@ function reclaimFresh(candidate: Reclaim, hypervisor: IHypervisor, shell: Reclai
 }
 
 // The caller holds no per-VM lock during this loop, so no command holds two per-VM locks and none waits for another.
-function reclaimAbandoned(candidates: Reclaim[], hypervisor: IHypervisor, shell: ReclaimShell, report: Report): void {
+function reclaimAbandoned(candidates: Reclaim[], replan: Replan, hypervisors: Hypervisors, shell: ReclaimShell, report: Report): void {
   for (const candidate of candidates) {
-    const attempt = shell.lock.tryHold(candidate.id, () => reclaimFresh(candidate, hypervisor, shell, report))
+    const hypervisor = hypervisors[candidate.id.platform]
+    if (hypervisor === undefined) {
+      report.note(`left ${candidate.vm} alone: the ${candidate.id.platform} platform is not enabled`)
+      continue
+    }
+    const attempt = shell.lock.tryHold(candidate.id, () => reclaimFresh(candidate, replan, hypervisor, shell, report))
     if (!attempt.held) report.note(`left ${candidate.vm} alone: another vm command holds its lock`)
   }
 }
@@ -349,6 +366,20 @@ function reclaimSlots(hypervisor: IHypervisor, shell: ReclaimShell, report: Repo
     report.note(`released Windows slot ${slot.slot}: ${reason}`)
   })
 }
+
+type PlatformVms = {platform: PlatformName; hypervisor: IHypervisor; vms: HypervisorVm[]}
+
+const enabledVms = (hypervisors: Hypervisors): PlatformVms[] =>
+  PLATFORM_NAMES.flatMap(platform => {
+    const hypervisor = hypervisors[platform]
+    return hypervisor === undefined ? [] : [{platform, hypervisor, vms: hypervisor.listVms()}]
+  })
+
+const clonesRunning = (lists: PlatformVms[]): Record<PlatformName, number> =>
+  lists.reduce((total, list) => {
+    const running = runningClones(list.platform, list.vms)
+    return {mac: total.mac + running.mac, win: total.win + running.win}
+  }, {mac: 0, win: 0})
 
 function refuseUnclaimed(id: VmId, vms: HypervisorVm[], leases: StoredLease[], caller: Caller): void {
   const claim = claimVm(id, vms, leases, caller.table, caller.owner)
@@ -361,46 +392,50 @@ function leaseRequestFor(request: UpRequest, slot: number | undefined): LeaseReq
   return {platform: 'win', pr: request.pr, slot, audio: request.audio}
 }
 
-function undoClone(hypervisor: IHypervisor, vm: string, report: Report): void {
-  if (!destroyed(hypervisor, vm)) report.warn(`could not delete ${vm} after its admission failed. Run vm down for it`)
-}
+type Reservation = {vm: string; stored: StoredLease; slot: Slot | undefined; recoverable: boolean}
 
-// The slot file and the lease exist before the admission lock is released, so the next admission sees this clone as held.
-function recordAdmission(lease: Lease, vm: string, slot: number | undefined, hypervisor: IHypervisor, shell: AdmissionShell, report: Report): StoredLease {
-  if (slot !== undefined && !shell.slots.take(slot, vm, lease.owner)) {
-    undoClone(hypervisor, vm, report)
-    throw new VmError(`refusing ${vm}: another vm command took Windows slot ${slot} during the clone. Retry`, EXIT.tempFail)
-  }
+// The slot and the lease exist before the clone, so a crash at any later step leaves a reservation that names its
+// vm up. The next vm up sees that process gone and deletes whatever the crash left.
+function reserve(lease: Lease, vm: string, slot: number | undefined, shell: AdmissionShell): Reservation {
+  const record = slot === undefined ? undefined : slotRecord(slot, vm, lease.owner, lease.admitter)
+  if (record !== undefined && !shell.slots.take(record)) throw new VmError(`refusing ${vm}: another vm command took Windows slot ${record.slot}. Retry`, EXIT.tempFail)
   try {
-    return shell.store.write(lease)
+    return {vm, stored: shell.store.write(lease), slot: record, recoverable: lease.admitter !== undefined}
   } catch (error) {
-    undoClone(hypervisor, vm, report)
-    if (slot !== undefined) shell.slots.release(slotRecord(slot, vm, lease.owner))
+    if (record !== undefined) shell.slots.release(record)
     throw error
   }
 }
 
-// A launch that fails leaves no clone, lease, or slot, so the next admission sees nothing of this up.
-function launchAdmitted(stored: StoredLease, vm: string, slot: number | undefined, owner: Owner | undefined, window: boolean, hypervisor: IHypervisor, shell: AdmissionShell, report: Report): void {
+function stopQuietly(hypervisor: IHypervisor, vm: string): void {
   try {
-    hypervisor.launch(vm, {window, network: 'isolated'})
-  } catch (error) {
-    try {
-      hypervisor.stop(vm)
-    } catch {
-      // undoClone below reports the clone if it cannot be deleted, which is the failure that matters.
-    }
-    undoClone(hypervisor, vm, report)
-    shell.store.release(stored)
-    if (slot !== undefined) shell.slots.release(slotRecord(slot, vm, owner))
-    throw error
+    hypervisor.stop(vm)
+  } catch {
+    // The delete below reports the VM if it stays, which is the failure that matters.
   }
 }
 
-function cloneAdmitted(request: UpRequest, owner: Owner | undefined, hypervisor: IHypervisor, placement: Placement, shell: AdmissionShell, report: Report): StoredLease {
+// A reservation whose VM cannot be deleted stays, so the slot and the lease keep naming the VM until it is gone.
+function abandon(reservation: Reservation, hypervisor: IHypervisor, shell: AdmissionShell, report: Report): void {
+  stopQuietly(hypervisor, reservation.vm)
+  if (!destroyed(hypervisor, reservation.vm)) {
+    const remedy = reservation.recoverable ? 'The next vm up deletes it' : 'Run vm down for it'
+    report.warn(`could not delete ${reservation.vm} after its admission failed. ${remedy}`)
+    return
+  }
+  shell.store.release(reservation.stored)
+  if (reservation.slot !== undefined) shell.slots.release(reservation.slot)
+}
+
+type Admission = {request: UpRequest; owner: Owner | undefined; admitter: Owner | undefined; hypervisors: Hypervisors; target: IHypervisor; placement: Placement}
+
+// The clone is running before the admission lock is released, and its lease names no admitter from then on,
+// so the next vm up treats it as a handed-over VM and never as a crash.
+function cloneAdmitted(admission: Admission, shell: AdmissionShell, report: Report): StoredLease {
+  const {request, owner, admitter, target, placement} = admission
   const id: VmId = {pr: request.pr, platform: request.platform}
   const vm = vmName(id)
-  const vms = hypervisor.listVms()
+  const vms = target.listVms()
   const decision = admit({
     id,
     capacity: placement.capacity,
@@ -408,44 +443,59 @@ function cloneAdmitted(request: UpRequest, owner: Owner | undefined, hypervisor:
     vms,
     leases: shell.store.read(),
     processes: shell.readTable(),
-    owner: owner,
+    owner,
     slots: id.platform === 'win' ? shell.slots.read() : [],
-    disk: {freeBytes: shell.freeBytes(), runningClones: runningClones(id.platform, vms), reclaimableBytes: 0}
+    disk: {freeBytes: shell.freeBytes(), runningClones: clonesRunning(enabledVms(admission.hypervisors)), reclaimableBytes: 0}
   })
   if (decision.kind === 'refuse') throw new VmError(`refusing ${vm}: ${decision.reason}`, decision.code)
-  const lease = withOwner(leaseRequestFor(request, decision.slot), owner)
-  if (vms.some(entry => entry.name === vm)) replaceOldClone(hypervisor, vm)
+  const handedOver = withOwner(leaseRequestFor(request, decision.slot), owner)
+  if (vms.some(entry => entry.name === vm)) replaceOldClone(target, vm)
   if (id.platform === 'win') releaseSlotsOf(vm, shell.slots)
-  hypervisor.clone(placement.base(decision.slot), vm)
-  const stored = recordAdmission(lease, vm, decision.slot, hypervisor, shell, report)
-  launchAdmitted(stored, vm, decision.slot, owner, request.window, hypervisor, shell, report)
-  return stored
+  const reservation = reserve(withAdmitter(handedOver, admitter), vm, decision.slot, shell)
+  try {
+    target.clone(placement.base(decision.slot), vm)
+    target.launch(vm, {window: request.window, network: 'isolated'})
+    return shell.store.write(handedOver)
+  } catch (error) {
+    abandon(reservation, target, shell, report)
+    throw error
+  }
 }
 
-// The owner and the process table are read here, because the wait for the admission lock can outlast the owners they named.
-async function admitUnderLock(request: UpRequest, owner: Owner | undefined, hypervisor: IHypervisor, placement: Placement, shell: AdmissionShell, report: Report): Promise<StoredLease> {
+const selfIn = (table: readonly Proc[], pid: number): Owner | undefined => {
+  const entry = table.find(row => row.pid === pid)
+  return entry === undefined ? undefined : {pid: entry.pid, started: entry.started}
+}
+
+// The owner, the process table, and the admitter are read here, because the wait for the admission lock can outlast the owners they named.
+async function admitUnderLock(request: UpRequest, owner: Owner | undefined, hypervisors: Hypervisors, target: IHypervisor, placement: Placement, shell: AdmissionShell, report: Report): Promise<StoredLease> {
   const id: VmId = {pr: request.pr, platform: request.platform}
-  const caller: Caller = {table: shell.readTable(), owner}
+  const table = shell.readTable()
+  const caller: Caller = {table, owner}
+  reclaimAbandoned(planAbandoned(shell.store.read(), table), abandonedReservations, hypervisors, shell, report)
   const first = shell.lock.hold(id, () => {
-    const vms = hypervisor.listVms()
+    const vms = target.listVms()
     const leases = shell.store.read()
     refuseUnclaimed(id, vms, leases, caller)
     return {vms, leases}
   })
-  const candidates = planReclaim(first.vms, first.leases, caller.table).filter(candidate => candidate.vm !== vmName(id))
-  reclaimAbandoned(candidates, hypervisor, shell, report)
-  if (id.platform === 'win') reclaimSlots(hypervisor, shell, report)
-  staleNotices(staleLeases(first.vms, first.leases, caller.table)).forEach(report.warn)
-  return shell.lock.hold(id, () => cloneAdmitted(request, owner, hypervisor, placement, shell, report))
+  const candidates = enabledVms(hypervisors).flatMap(list => planReclaim(list.vms, first.leases, table)).filter(candidate => candidate.vm !== vmName(id))
+  reclaimAbandoned(candidates, abandonedVms, hypervisors, shell, report)
+  if (hypervisors.win !== undefined) reclaimSlots(hypervisors.win, shell, report)
+  staleNotices(staleLeases(first.vms, first.leases, table)).forEach(report.warn)
+  const admission: Admission = {request, owner, admitter: selfIn(table, shell.selfPid), hypervisors, target, placement}
+  return shell.lock.hold(id, () => cloneAdmitted(admission, shell, report))
 }
 
-// Claims, reclaims, decides, clones, writes the slot and the lease, and launches under the host admission lock, so no
-// other vm up decides on a host state this one is about to change. The clone is running before the lock is released,
-// so a waiting up never reclaims it as a stopped VM, and a full Mac guest limit refuses in admission, not in tart run.
-// The per-VM lock still guards the claim and the lease write against down and restart, which take no admission lock.
-export async function prepareLease(request: UpRequest, readOwner: () => Owner | undefined, hypervisor: IHypervisor, placement: Placement, shell: AdmissionShell, report: Report = STDERR): Promise<StoredLease> {
+// Claims, reclaims on every enabled platform, decides, reserves the slot and the lease, clones, and launches under
+// the host admission lock, so no other vm up decides on a host state this one is about to change. A full Mac guest
+// limit refuses in admission, not in tart run. The per-VM lock still guards the claim and the lease writes against
+// down and restart.
+export async function prepareLease(request: UpRequest, readOwner: () => Owner | undefined, hypervisors: Hypervisors, placement: Placement, shell: AdmissionShell, report: Report = STDERR): Promise<StoredLease> {
+  const target = hypervisors[request.platform]
+  if (target === undefined) throw new VmError(`vm up has no hypervisor for ${request.platform}`, EXIT.unavailable)
   if (shell.lock.holdsAny()) throw new VmError(`vm up broke the lock order: it holds a per-VM lock and must not wait for the admission lock`, EXIT.unavailable)
-  return shell.admission(() => admitUnderLock(request, readOwner(), hypervisor, placement, shell, report))
+  return shell.admission(() => admitUnderLock(request, readOwner(), hypervisors, target, placement, shell, report))
 }
 
 export function replaceOldClone(hypervisor: IHypervisor, vm: string): void {

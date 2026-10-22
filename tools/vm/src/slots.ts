@@ -1,4 +1,5 @@
-import {closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync} from 'node:fs'
+import {randomUUID} from 'node:crypto'
+import {closeSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync} from 'node:fs'
 import {join} from 'node:path'
 import {z} from 'zod'
 import type {Slot} from './admission'
@@ -12,11 +13,20 @@ const SLOT_FILE = /^win-([1-9][0-9]*)\.json$/
 const slotPath = (dir: string, slot: number): string => join(dir, `win-${slot}.json`)
 
 const Count = z.number().int().positive().safe()
-const SlotFile = z.object({version: z.literal(1), vm: z.string().min(1), owner: z.object({pid: Count, started: z.string()}).optional()})
+const OwnerFields = z.object({pid: Count, started: z.string()})
+const SlotFile = z.object({version: z.literal(1), vm: z.string().min(1), owner: OwnerFields.optional(), admitter: OwnerFields.optional()})
 
 const errorCode = (error: unknown): unknown => (error instanceof Error && 'code' in error ? error.code : undefined)
 
-const slotText = (vm: string, owner: Owner | undefined): string => `${JSON.stringify(owner === undefined ? {version: 1, vm} : {version: 1, vm, owner})}\n`
+const slotText = (record: Slot): string =>
+  `${JSON.stringify({version: 1, vm: record.vm, ...(record.owner === undefined ? {} : {owner: record.owner}), ...(record.admitter === undefined ? {} : {admitter: record.admitter})})}\n`
+
+const slotRecord = (slot: number, vm: string, owner: Owner | undefined, admitter: Owner | undefined): Slot => ({
+  slot,
+  vm,
+  ...(owner === undefined ? {} : {owner}),
+  ...(admitter === undefined ? {} : {admitter})
+})
 
 // 74 means free disk below the floor everywhere in vm, so only a full disk earns it.
 export const slotWriteExit = (error: unknown): typeof EXIT.ioErr | typeof EXIT.unavailable => (errorCode(error) === 'ENOSPC' ? EXIT.ioErr : EXIT.unavailable)
@@ -34,34 +44,50 @@ function syncDirectory(dir: string): void {
   }
 }
 
-function writeAndSync(dir: string, path: string, fd: number, text: string): void {
+function writeTemp(path: string, text: string): void {
+  const fd = openSync(path, 'wx')
   try {
     writeSync(fd, text)
     fsyncSync(fd)
-    syncDirectory(dir)
-  } catch (error) {
-    rmSync(path, {force: true})
-    throw slotWriteError('write', path, error)
   } finally {
     closeSync(fd)
   }
 }
 
-// The exclusive create is the claim: of two takes of one slot, only one creates the file.
-export function takeSlot(dir: string, slot: number, vm: string, owner: Owner | undefined): boolean {
-  const path = slotPath(dir, slot)
-  const opened = (() => {
+function publish(tempPath: string, path: string): boolean {
+  try {
+    linkSync(tempPath, path)
+    return true
+  } catch (error) {
+    if (errorCode(error) === 'EEXIST') return false
+    throw slotWriteError('create', path, error)
+  }
+}
+
+// The slot file is a hard link to a complete, synced temp file, so it never exists empty or half written.
+// The link fails with EEXIST when another take won, which makes it the claim.
+export function takeSlot(dir: string, record: Slot, beforePublish: (tempPath: string) => void = () => {}): boolean {
+  const path = slotPath(dir, record.slot)
+  const tempPath = join(dir, `.win-${record.slot}.${process.pid}.${randomUUID()}.tmp`)
+  try {
     try {
       mkdirSync(dir, {recursive: true})
-      return openSync(path, 'wx')
+      writeTemp(tempPath, slotText(record))
     } catch (error) {
-      if (errorCode(error) === 'EEXIST') return undefined
-      throw slotWriteError('create', path, error)
+      throw slotWriteError('write', path, error)
     }
-  })()
-  if (opened === undefined) return false
-  writeAndSync(dir, path, opened, slotText(vm, owner))
-  return true
+    beforePublish(tempPath)
+    if (!publish(tempPath, path)) return false
+    try {
+      syncDirectory(dir)
+    } catch (error) {
+      rmSync(path, {force: true})
+      throw slotWriteError('write', path, error)
+    }
+    return true
+  } finally {
+    rmSync(tempPath, {force: true})
+  }
 }
 
 function slotFiles(dir: string): {file: string; slot: number}[] {
@@ -98,8 +124,8 @@ function readSlot(dir: string, file: string, slot: number): Slot[] {
   if (text === undefined) return []
   const parsed = SlotFile.safeParse(parseJson(text))
   if (!parsed.success) throw new VmError(`the slot file ${path} is not valid, so slot ${slot} has an unknown holder. If no vm command uses slot ${slot}, remove ${path}`, EXIT.unavailable)
-  const {vm, owner} = parsed.data
-  return [owner === undefined ? {slot, vm} : {slot, vm, owner}]
+  const {vm, owner, admitter} = parsed.data
+  return [slotRecord(slot, vm, owner, admitter)]
 }
 
 export const readSlots = (dir: string): Slot[] =>
@@ -111,19 +137,21 @@ export const releaseSlot = (dir: string, slot: number): void => rmSync(slotPath(
 
 export interface ISlotStore {
   read(): Slot[]
-  take(slot: number, vm: string, owner: Owner | undefined): boolean
+  take(record: Slot): boolean
   // Deletes the file only while it still names the holder that was checked.
   release(checked: Slot): void
 }
 
-const sameHolder = (left: Slot, right: Slot): boolean =>
-  left.slot === right.slot && left.vm === right.vm && left.owner?.pid === right.owner?.pid && left.owner?.started === right.owner?.started
+const sameProcess = (left: Owner | undefined, right: Owner | undefined): boolean => left?.pid === right?.pid && left?.started === right?.started
+
+export const sameSlotHolder = (left: Slot, right: Slot): boolean =>
+  left.slot === right.slot && left.vm === right.vm && sameProcess(left.owner, right.owner) && sameProcess(left.admitter, right.admitter)
 
 export const fileSlotStore = (dir: string): ISlotStore => ({
   read: () => readSlots(dir),
-  take: (slot, vm, owner) => takeSlot(dir, slot, vm, owner),
+  take: record => takeSlot(dir, record),
   release: checked => {
-    if (readSlots(dir).some(current => sameHolder(current, checked))) releaseSlot(dir, checked.slot)
+    if (readSlots(dir).some(current => sameSlotHolder(current, checked))) releaseSlot(dir, checked.slot)
   }
 })
 

@@ -8,9 +8,11 @@ export const occupied = (state: VmState): boolean => state !== 'stopped'
 export type Proc = {pid: number; ppid: number; started: string; command: string}
 export type Owner = {pid: number; started: string}
 export type Audio = {mic: 'none' | 'loopback' | 'host'; access: 'prompt' | 'granted'}
+// The admitter is the vm up process that wrote the lease. vm up removes it once the VM runs, so a lease
+// that still names an admitter is a reservation: its VM was never handed to the owner.
 export type Lease =
-  | {version: 2; platform: 'mac'; pr: number; owner?: Owner; audio: Audio}
-  | {version: 2; platform: 'win'; pr: number; owner?: Owner; slot: number; audio: Audio}
+  | {version: 2; platform: 'mac'; pr: number; owner?: Owner; admitter?: Owner; audio: Audio}
+  | {version: 2; platform: 'win'; pr: number; owner?: Owner; admitter?: Owner; slot: number; audio: Audio}
 export type LeaseRequest = {platform: 'mac'; pr: number; audio: Audio} | {platform: 'win'; pr: number; slot: number; audio: Audio}
 export type Reclaim = {vm: string; id: VmId; reason: string}
 export type Claim = {ok: true} | {ok: false; reason: string}
@@ -43,8 +45,8 @@ const Count = z.number().int().positive().safe()
 const OwnerFields = z.object({pid: Count, started: z.string()})
 const AudioFields = z.object({mic: z.enum(['none', 'loopback', 'host']), access: z.enum(['prompt', 'granted'])})
 const LeaseV2 = z.discriminatedUnion('platform', [
-  z.object({version: z.literal(2), platform: z.literal('mac'), pr: Count, owner: OwnerFields.optional(), audio: AudioFields}),
-  z.object({version: z.literal(2), platform: z.literal('win'), pr: Count, slot: Count, owner: OwnerFields.optional(), audio: AudioFields})
+  z.object({version: z.literal(2), platform: z.literal('mac'), pr: Count, owner: OwnerFields.optional(), admitter: OwnerFields.optional(), audio: AudioFields}),
+  z.object({version: z.literal(2), platform: z.literal('win'), pr: Count, slot: Count, owner: OwnerFields.optional(), admitter: OwnerFields.optional(), audio: AudioFields})
 ])
 const LeaseV1 = z.object({version: z.undefined(), vm: z.string(), owner: OwnerFields})
 
@@ -69,10 +71,12 @@ function fromV1(vm: string, owner: Owner): Lease | undefined {
   return withOwner({platform: 'mac', pr: parsed.id.pr, audio: BOOTED_MAC_AUDIO}, owner)
 }
 
+export const withAdmitter = (lease: Lease, admitter: Owner | undefined): Lease => (admitter === undefined ? lease : {...lease, admitter})
+
 export function parseLease(text: string): Lease | undefined {
   const json = parseJson(text)
   const current = LeaseV2.safeParse(json)
-  if (current.success) return withOwner(current.data, current.data.owner)
+  if (current.success) return withAdmitter(withOwner(current.data, current.data.owner), current.data.admitter)
   const legacy = LeaseV1.safeParse(json)
   return legacy.success ? fromV1(legacy.data.vm, legacy.data.owner) : undefined
 }
@@ -98,8 +102,14 @@ export function parseStoredLease(file: string, text: string): StoredLease | unde
 export const sameVmId = (left: VmId, right: VmId) => left.pr === right.pr && left.platform === right.platform
 const sameOwner = (left: Owner, right: Owner) => left.pid === right.pid && left.started === right.started
 const slotOf = (lease: Lease): number | undefined => (lease.platform === 'win' ? lease.slot : undefined)
+const sameAdmitter = (left: Lease, right: Lease) => left.admitter?.pid === right.admitter?.pid && left.admitter?.started === right.admitter?.started
 const sameContent = (left: Lease, right: Lease) =>
-  left.platform === right.platform && left.pr === right.pr && slotOf(left) === slotOf(right) && left.audio.mic === right.audio.mic && left.audio.access === right.audio.access
+  left.platform === right.platform &&
+  left.pr === right.pr &&
+  slotOf(left) === slotOf(right) &&
+  left.audio.mic === right.audio.mic &&
+  left.audio.access === right.audio.access &&
+  sameAdmitter(left, right)
 
 // Two ownerless leases have no owner to compare, so only identical content counts as the same lease.
 const sameHolder = (left: Lease, right: Lease) => {
@@ -224,6 +234,17 @@ export function planReclaim(vms: readonly HypervisorVm[], leases: readonly Store
     const holder = decisive(holdersOf(id, leases, table))
     if (holder.kind === 'live' || holder.kind === 'unknown-version') return []
     return [{vm: vm.name, id, reason: reclaimReason(holder)}]
+  })
+}
+
+const isRunning = (owner: Owner, table: readonly Proc[]): boolean => table.some(entry => sameOwner(asOwner(entry), owner))
+
+// Only the vm up that holds the admission lock writes reservations, so any other reservation whose vm up
+// exited is abandoned, in any VM state: tart run outlives its parent, so a crash after the launch leaves it running.
+export function planAbandoned(leases: readonly StoredLease[], table: readonly Proc[]): Reclaim[] {
+  return leases.flatMap(stored => {
+    if (stored.kind !== 'known' || stored.lease.admitter === undefined || isRunning(stored.lease.admitter, table)) return []
+    return [{vm: vmName(stored.id), id: stored.id, reason: `its vm up, pid ${stored.lease.admitter.pid}, exited before the VM was ready`}]
   })
 }
 

@@ -1,9 +1,11 @@
 import type {Clock, StartTartRun, TartRun} from '../platform/mac/boot'
-import type {RunResult, Runner} from '../proc'
+import type {RunOptions, RunResult, Runner} from '../proc'
 
 export type TartFailures = {
-  list: 'works' | 'fails' | 'cannot-start'
-  delete: 'works' | 'fails' | 'fails-after-removing'
+  list: 'works' | 'fails' | 'cannot-start' | 'hangs'
+  clone: 'works' | 'hangs'
+  stop: 'works' | 'hangs'
+  delete: 'works' | 'fails' | 'fails-after-removing' | 'hangs'
   launch: 'works' | 'exits-at-limit' | 'exits' | 'hangs'
   agent: 'answers' | 'silent'
 }
@@ -16,7 +18,13 @@ export type FakeTart = {
   clock: Clock
   runs: Map<string, TartRun>
   launched: {vm: string; flags: string[]}[]
+  bounds: TartBound[]
 }
+
+type BoundVerb = 'list' | 'clone' | 'stop' | 'delete'
+export type TartBound = {verb: BoundVerb; timeoutMs: number | undefined}
+
+const MAC_GUEST_LIMIT = 2
 
 const LOGS: Record<TartFailures['launch'], string> = {
   works: '',
@@ -27,20 +35,30 @@ const LOGS: Record<TartFailures['launch'], string> = {
 
 const exited = (code: number, stdout = '', stderr = ''): RunResult => ({code, stdout, stderr})
 
+// A hung command ends only through the bound the caller gives, the way Bun.spawnSync kills it at its timeout.
+function hangUntilBound(command: string[], options: RunOptions | undefined): RunResult {
+  if (options?.timeoutMs === undefined) throw new Error(`the fake tart hangs forever on ${command.join(' ')}: the caller gave no time bound`)
+  return {code: 1, stdout: '', stderr: '', timedOut: true}
+}
+
 export function createFakeTart(vms: Record<string, string>, failures: Partial<TartFailures> = {}): FakeTart {
   const table = new Map(Object.entries(vms))
-  const toggles: TartFailures = {list: 'works', delete: 'works', launch: 'works', agent: 'answers', ...failures}
+  const toggles: TartFailures = {list: 'works', clone: 'works', stop: 'works', delete: 'works', launch: 'works', agent: 'answers', ...failures}
   const runs = new Map<string, TartRun>()
   const launched: {vm: string; flags: string[]}[] = []
+  const bounds: TartBound[] = []
   const time = {elapsedMs: 0}
   const clock: Clock = {now: () => time.elapsedMs, sleep: ms => void (time.elapsedMs += ms)}
 
-  // A working launch shows the VM running at once. tart stop ends the run, like the real runner.
+  // A working launch shows the VM running at once. tart stop ends the run, like the real runner, and a run
+  // past the macOS guest limit exits with the limit text.
   const startRun: StartTartRun = (vm, flags) => {
     launched.push({vm, flags: [...flags]})
-    const state = {alive: toggles.launch === 'works' || toggles.launch === 'hangs'}
-    if (toggles.launch === 'works') table.set(vm, 'running')
-    const tartRun: TartRun = {isAlive: () => state.alive, kill: () => void (state.alive = false), logText: () => LOGS[toggles.launch]}
+    const atLimit = [...table.values()].filter(state => state === 'running').length >= MAC_GUEST_LIMIT
+    const outcome = atLimit && toggles.launch === 'works' ? 'exits-at-limit' : toggles.launch
+    const state = {alive: outcome === 'works' || outcome === 'hangs'}
+    if (outcome === 'works') table.set(vm, 'running')
+    const tartRun: TartRun = {isAlive: () => state.alive, kill: () => void (state.alive = false), logText: () => LOGS[outcome]}
     runs.set(vm, tartRun)
     return tartRun
   }
@@ -74,8 +92,14 @@ export function createFakeTart(vms: Record<string, string>, failures: Partial<Ta
     return exited(0)
   }
 
-  const runner: Runner = command => {
+  const hangs = (verb: BoundVerb): boolean => toggles[verb] === 'hangs'
+
+  const runner: Runner = (command, options) => {
     const [program, verb, ...rest] = command
+    if (program === 'tart' && (verb === 'list' || verb === 'clone' || verb === 'stop' || verb === 'delete')) {
+      bounds.push({verb, timeoutMs: options?.timeoutMs})
+      if (hangs(verb)) return hangUntilBound(command, options)
+    }
     if (program === 'tart' && verb === 'list' && rest.join(' ') === '--format json') return list()
     if (program === 'tart' && verb === 'stop' && rest.length === 1 && rest[0] !== undefined) return stop(rest[0])
     if (program === 'tart' && verb === 'clone' && rest.length === 2 && rest[1] !== undefined) return clone(rest[1])
@@ -84,5 +108,5 @@ export function createFakeTart(vms: Record<string, string>, failures: Partial<Ta
     throw new Error(`the fake tart does not answer: ${command.join(' ')}`)
   }
 
-  return {table, failures: toggles, runner, startRun, clock, runs, launched}
+  return {table, failures: toggles, runner, startRun, clock, runs, launched, bounds}
 }

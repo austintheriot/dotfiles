@@ -88,7 +88,7 @@ The old call form, with no platform, never runs. `vm exec 1234 'cd app'` exits 6
 
 `vm list` reads the VM list of every enabled platform's hypervisor. In this build, that is `tart list` for `mac`.
 
-When one platform fails, `vm list` prints `WARNING: <platform> VMs are not listed: <reason>` to stderr, skips that platform, and lists the others. When every enabled platform fails, it exits 69, because an empty list reads as "no VMs". With no VMs, the text output is `no QA VMs`.
+When one platform fails, `vm list` prints `WARNING: <platform> VMs are not listed: <reason>` to stderr, skips that platform, and lists the others. An enabled platform that this build does not include (`win`) fails the same way. `vm list` never needs `mac` to be enabled. When every enabled platform fails, it exits 69, because an empty list reads as "no VMs". With no VMs, the text output is `no QA VMs`.
 
 `--json` prints one line to stdout, `{"data": [...]}`. The rows are sorted by `pr`, then `platform`. The text output has the same order. Each row has these fields:
 

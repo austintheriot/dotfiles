@@ -1,5 +1,5 @@
 import {hostMicRefusal, parseArgs} from './args'
-import {commandPlatform, execute} from './commands'
+import {commandPlatform, execute, listVms} from './commands'
 import {EXIT} from './config'
 import {checkedPlatforms, doctor, printChecks} from './doctor'
 import {bunTooOld, MIN_BUN} from './doctor-core'
@@ -28,7 +28,11 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
   const registry = buildRegistry(enabled, {mac: createMacPlatform})
   try {
     if (parsed.command.kind === 'doctor') return printChecks(doctor(env, registry, parsed.command.platform), checkedPlatforms(registry, parsed.command.platform))
-    const platform = platformFor(registry, commandPlatform(parsed.command) ?? 'mac')
+    if (parsed.command.kind === 'list') {
+      listVms(registry.enabled, enabledHypervisors(registry), parsed.command.json)
+      return 0
+    }
+    const platform = platformFor(registry, commandPlatform(parsed.command))
     if ('refuse' in platform) {
       console.error(explainRefusal(platform, invalid))
       return platform.code

@@ -3,7 +3,7 @@ import {basename, join} from 'node:path'
 import type {Command} from './args'
 import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
 import {hardFloorDecision, parseCapacity, type WinCapacity} from './admission'
-import {baseName, LEGACY_BASE, legacyVmName, PLATFORM_NAMES, recordOutput, vmName, type PlatformName, type StepName, type VmId} from './naming'
+import {baseName, LEGACY_BASE, legacyVmName, PLATFORM_NAMES, recordOutput, unavailableReason, vmName, type PlatformName, type StepName, type VmId} from './naming'
 import {baseMigration} from './base-migration'
 import {planImageBuild} from './image/plan'
 import type {StepPolicy} from './image/steps'
@@ -338,16 +338,15 @@ function recordStop(platform: IPlatform, id: VmId, vm: string, pullDir: string, 
 
 export type CollectedVms = {vms: HypervisorVm[]; allFailed: boolean}
 
-// A platform whose list fails is skipped, so one broken hypervisor does not hide the VMs of the others.
-// When every enabled platform fails, the caller reports an error, because an empty list would read as "no VMs".
-export function collectVms(hypervisors: Hypervisors, warn: (message: string) => void): CollectedVms {
-  let enabled = 0
+// A platform whose list fails is skipped, so one broken hypervisor does not hide the VMs of the others. An enabled platform
+// that this build has no hypervisor for counts as failed. When every enabled platform fails, the caller reports an error,
+// because an empty list would read as "no VMs".
+export function collectVms(enabled: readonly PlatformName[], hypervisors: Hypervisors, warn: (message: string) => void): CollectedVms {
   let failed = 0
-  const vms = PLATFORM_NAMES.flatMap(platform => {
+  const vms = PLATFORM_NAMES.filter(platform => enabled.includes(platform)).flatMap(platform => {
     const hypervisor = hypervisors[platform]
-    if (hypervisor === undefined) return []
-    enabled += 1
     try {
+      if (hypervisor === undefined) throw new VmError(unavailableReason(platform), EXIT.unavailable)
       return hypervisor.listVms()
     } catch (error) {
       failed += 1
@@ -355,11 +354,11 @@ export function collectVms(hypervisors: Hypervisors, warn: (message: string) => 
       return []
     }
   })
-  return {vms, allFailed: enabled > 0 && failed === enabled}
+  return {vms, allFailed: enabled.length > 0 && failed === enabled.length}
 }
 
-function list(hypervisors: Hypervisors, json: boolean): void {
-  const {vms, allFailed} = collectVms(hypervisors, message => console.error(`WARNING: ${message}`))
+export function listVms(enabled: readonly PlatformName[], hypervisors: Hypervisors, json: boolean): void {
+  const {vms, allFailed} = collectVms(enabled, hypervisors, message => console.error(`WARNING: ${message}`))
   if (allFailed) throw new VmError('vm list could not read the VM list of any platform', EXIT.unavailable)
   renderList(vms, FILE_LEASES.read(), FILE_SLOTS.read(), processTable(), json).forEach(line => console.log(line))
 }
@@ -374,7 +373,8 @@ async function exec(platform: IPlatform, id: VmId, commandLine: string): Promise
   return result.code
 }
 
-type VmCommand = Exclude<Command, {kind: 'doctor'}>
+// doctor and list read every enabled platform, so they never run through one platform's commands.
+export type VmCommand = Exclude<Command, {kind: 'doctor'} | {kind: 'list'}>
 
 const imageProfile = (profile: PlatformProfile): ImageProfile => ({
   mediaOrigins: profile.chrome.mediaOrigins,
@@ -421,7 +421,7 @@ const nextStep = (steps: readonly StepPolicy[], step: string): string | undefine
 
 const imageStepName = (kind: `image-${string}`): string => kind.slice('image-'.length)
 
-export function commandPlatform(command: Command): PlatformName | undefined {
+export function commandPlatform(command: VmCommand): PlatformName {
   switch (command.kind) {
     case 'up':
     case 'exec':
@@ -445,10 +445,7 @@ export function commandPlatform(command: Command): PlatformName | undefined {
     case 'image-approve':
     case 'image-signin':
     case 'image-audio':
-    case 'doctor':
       return command.platform
-    case 'list':
-      return undefined
     default:
       return command satisfies never
   }
@@ -473,7 +470,6 @@ export function ownedVm(command: VmCommand): VmId | undefined {
     case 'restart':
     case 'down':
     case 'record-rerender':
-    case 'list':
     case 'image-build':
     case 'image-provision':
     case 'image-warm':
@@ -548,9 +544,6 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       return 0
     case 'browser':
       return platform.guest.browser(vmOf(platform, command.id))
-    case 'list':
-      list(hypervisors, command.json)
-      return 0
     case 'image-build':
       await imageBuild(platform, {checkout: command.checkout, profile: imageProfile(readProfile())})
       return 0

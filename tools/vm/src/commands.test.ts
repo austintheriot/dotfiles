@@ -4,14 +4,14 @@ import {spawn} from 'node:child_process'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import type {Command} from './args'
-import {collectVms, commandPlatform, down, execute, orderedSegments, ownedVm, restart, up} from './commands'
+import {collectVms, commandPlatform, down, execute, listVms, orderedSegments, ownedVm, restart, up, type VmCommand} from './commands'
 import {EXIT, fontsDir} from './config'
 import {inboxDir} from './host-paths'
 import {VmError} from './errors'
 import {leaseId, type Audio, type Lease, type Owner, type Proc, type StoredLease} from './lease'
 import {callerFrom} from './leases'
-import {requireStepName, vmName, type VmId} from './naming'
-import type {IHypervisor, IImageBuilder, IPlatform, ImageFacts, ImageRequest} from './platform/types'
+import {PLATFORM_NAMES, requireStepName, vmName, type PlatformName, type VmId} from './naming'
+import type {Hypervisors, IHypervisor, IImageBuilder, IPlatform, ImageFacts, ImageRequest} from './platform/types'
 import {MAC_STEPS, type Markers, type StepPolicy} from './image/steps'
 import {createMemoryHypervisor} from './test-support/memory-hypervisor'
 import {DEFAULT_PROFILE, profileFor, type Profile} from './profile-core'
@@ -932,7 +932,7 @@ describe('orderedSegments', () => {
 })
 
 
-const GUARDED: Exclude<Command, {kind: 'doctor'}>[] = [
+const GUARDED: VmCommand[] = [
   {kind: 'exec', id: MAC_7, commandLine: 'true', target: {platform: 'mac'}},
   {kind: 'pull', id: MAC_7, path: '/tmp/a', to: undefined},
   {kind: 'push', id: MAC_7, name: 'a.png'},
@@ -945,12 +945,11 @@ const GUARDED: Exclude<Command, {kind: 'doctor'}>[] = [
   {kind: 'session-inject-electron', id: MAC_7, port: 9222, url: undefined}
 ]
 
-const UNGUARDED: Exclude<Command, {kind: 'doctor'}>[] = [
+const UNGUARDED: VmCommand[] = [
   {kind: 'up', id: MAC_7, worktree: '/tmp/wt', window: false, audio: {mic: 'none', access: 'prompt'}},
   {kind: 'down', id: MAC_7},
   {kind: 'restart', id: MAC_7, window: false},
   {kind: 'record-rerender', id: MAC_7, step: STEP_1},
-  {kind: 'list', json: false},
   {kind: 'image-build', platform: 'mac', checkout: undefined},
   {kind: 'image-provision', platform: 'mac'},
   {kind: 'image-warm', platform: 'mac', checkout: '/tmp/wt'},
@@ -964,12 +963,6 @@ describe('commandPlatform', () => {
   test('reads the platform of the VM or image a command names', () => {
     expect(commandPlatform({kind: 'down', id: WIN_7})).toBe('win')
     expect(commandPlatform({kind: 'image-grant', platform: 'win'})).toBe('win')
-    expect(commandPlatform({kind: 'doctor', platform: 'win'})).toBe('win')
-  })
-
-  test('is undefined for a command that names no platform', () => {
-    expect(commandPlatform({kind: 'list', json: false})).toBeUndefined()
-    expect(commandPlatform({kind: 'doctor'})).toBeUndefined()
   })
 })
 
@@ -1042,10 +1035,23 @@ describe('execute', () => {
 
 describe('collectVms', () => {
   const failing: IHypervisor = {...fakeHypervisor(new Map()), listVms: () => { throw new VmError('tart list failed: no hypervisor', EXIT.unavailable) }}
-  const collect = (hypervisors: Parameters<typeof collectVms>[0]) => {
+  const collect = (hypervisors: Hypervisors, enabled: readonly PlatformName[] = PLATFORM_NAMES.filter(name => hypervisors[name] !== undefined)) => {
     const warnings: string[] = []
-    return {...collectVms(hypervisors, message => warnings.push(message)), warnings}
+    return {...collectVms(enabled, hypervisors, message => warnings.push(message)), warnings}
   }
+
+  test('warns about an enabled platform that this build cannot list, and fails when it is the only one', () => {
+    const result = collect({}, ['win'])
+    expect(result.warnings).toEqual(['win VMs are not listed: the win platform is not available in this build'])
+    expect(result.allFailed).toBe(true)
+  })
+
+  test('lists mac and warns about win when the profile enables both', () => {
+    const result = collect({mac: fakeHypervisor(new Map([['pr-qa-1-mac', 'running']]))}, ['mac', 'win'])
+    expect(result.vms.map(vm => vm.name)).toEqual(['pr-qa-1-mac'])
+    expect(result.warnings).toEqual(['win VMs are not listed: the win platform is not available in this build'])
+    expect(result.allFailed).toBe(false)
+  })
 
   test('joins the VMs of every enabled platform', () => {
     const result = collect({mac: fakeHypervisor(new Map([['pr-qa-1-mac', 'running']])), win: fakeHypervisor(new Map([['pr-qa-1-win', 'stopped']]))})
@@ -1069,12 +1075,22 @@ describe('collectVms', () => {
   })
 
   test('does not call a list with no enabled platform a failure', () => {
-    expect(collect({}).allFailed).toBe(false)
+    expect(collect({}, []).allFailed).toBe(false)
+  })
+
+  test('vm list with only win enabled exits 69 and never needs the mac platform', () => {
+    const spy = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect(vmErrorFrom(() => listVms(['win'], {}, false)).exitCode).toBe(EXIT.unavailable)
+      expect(spy.mock.calls.map(call => String(call[0]))).toEqual(['WARNING: win VMs are not listed: the win platform is not available in this build'])
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
 
 describe('execute for commands this build cannot run yet', () => {
-  const unavailable: Exclude<Command, {kind: 'doctor'}>[] = [
+  const unavailable: VmCommand[] = [
     {kind: 'exec', id: WIN_7, commandLine: 'ls', target: {platform: 'win', token: 'standard'}}
   ]
   for (const command of unavailable) {
@@ -1865,7 +1881,7 @@ const quietly = async <Result>(action: () => Promise<Result>): Promise<Result> =
 }
 
 describe('the hard floor', () => {
-  const FLOOR_COMMANDS: Exclude<Command, {kind: 'doctor'}>[] = [
+  const FLOOR_COMMANDS: VmCommand[] = [
     {kind: 'exec', id: MAC_7, commandLine: 'ls', target: {platform: 'mac'}},
     {kind: 'push', id: MAC_7, name: 'shot.png'},
     {kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'open'}
@@ -1895,7 +1911,7 @@ describe('the hard floor', () => {
   test('exec runs at the floor', async () => {
     const acted: string[] = []
     const platform: IPlatform = {...noVmsPlatform, guest: {...untouchedPlatform.guest, exec: async vm => (acted.push(vm), {code: 0, stdoutClosed: false})}}
-    await execute(FLOOR_COMMANDS[0] ?? {kind: 'list', json: false}, {}, noProfile, platform, {guard: () => {}, freeBytes: () => 3 * 2 ** 30})
+    await execute({kind: 'exec', id: MAC_7, commandLine: 'ls', target: {platform: 'mac'}}, {}, noProfile, platform, {guard: () => {}, freeBytes: () => 3 * 2 ** 30})
     expect(acted).toEqual(['pr-qa-7-mac'])
   })
 })

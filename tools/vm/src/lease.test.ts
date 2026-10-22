@@ -239,8 +239,12 @@ describe('planAbandoned', () => {
     expect(planAbandoned([reservation(4, 100, 500)], table)).toEqual([])
   })
 
-  test('abandons a reservation whose vm up exited, even while its owner runs', () => {
-    expect(planAbandoned([reservation(4, 100, 600)], table)).toEqual([{vm: 'pr-qa-4-mac', id: mac(4), reason: 'its vm up, pid 600, exited before the VM was ready'}])
+  test('keeps a reservation whose vm up exited while its owner runs, because the owner can still use the VM', () => {
+    expect(planAbandoned([reservation(4, 100, 600)], table)).toEqual([])
+  })
+
+  test('abandons a reservation whose vm up and owner both exited', () => {
+    expect(planAbandoned([reservation(4, 700, 600)], table)).toEqual([{vm: 'pr-qa-4-mac', id: mac(4), reason: 'its vm up, pid 600, exited before the VM was ready'}])
   })
 
   test('abandons an ownerless reservation whose vm up exited', () => {

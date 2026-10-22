@@ -84,6 +84,16 @@ describe('down', () => {
     expect([...world.heldFonts]).toEqual(['pr-qa-1-mac'])
   })
 
+  test('exits 69 and keeps the lease when tart stop runs past its bound', () => {
+    const tart = createFakeTart({'pr-qa-1-mac': 'running'}, {stop: 'hangs'})
+    const world = downShell([stored(macLease(1, SELF))], ['pr-qa-1-mac'])
+    expect(refusalFrom(() => down(createMacHypervisor(tart.runner, tart), MAC_1, AS_SELF, world.shell))).toEqual({
+      exitCode: EXIT.unavailable,
+      message: 'pr-qa-1-mac: tart stop pr-qa-1-mac ran longer than its 90 s bound, so vm killed it'
+    })
+    expect([...world.files.keys()]).toEqual(['pr-qa-1-mac.json'])
+  })
+
   test('removes the lease and fonts of a VM that no longer exists', () => {
     const tart = createFakeTart({})
     const world = downShell([stored(macLease(1, SELF))], ['pr-qa-1-mac'])
@@ -337,6 +347,21 @@ describe('restart and up racing for the last macOS guest', () => {
         ['pr-qa-5-mac', 'running']
       ])
       expect([...world.files.keys()].sort()).toEqual(['pr-qa-12-mac.json', 'pr-qa-5-mac.json'])
+    })
+  })
+})
+
+describe('restart of a stopped VM when an up took the last macOS guest', () => {
+  test('refuses with 75 from admission before it launches, and leaves the VM stopped', async () => {
+    await withWorktree(async worktree => {
+      const tart = createFakeTart({'pr-qa-12-mac': 'stopped', 'pr-qa-5-mac': 'running'})
+      const world = upShell([stored(macLease(12, SELF)), stored(macLease(5, OTHER))])
+      const hypervisor = createMacHypervisor(tart.runner, tart)
+      await up(quietPlatform(hypervisor), MAC_7, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)
+      const refusal = await rejectionOf(() => restart(quietPlatform(hypervisor), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell))
+      expect({exitCode: refusal.exitCode, fromAdmission: refusal.message.startsWith('refusing pr-qa-12-mac: the host already runs 2 macOS guests')}).toEqual({exitCode: EXIT.tempFail, fromAdmission: true})
+      expect(tart.launched.map(launch => launch.vm)).toEqual(['pr-qa-7-mac'])
+      expect(tart.table.get('pr-qa-12-mac')).toBe('stopped')
     })
   })
 })

@@ -1,6 +1,7 @@
 import {describe, expect, test} from 'bun:test'
 import {EXIT} from '../../config'
-import {judgeLaunch, LAUNCH_TIMEOUT_MS, runnerExitError} from './boot'
+import {LAUNCH_TIMEOUT_MS} from '../time-bounds'
+import {judgeLaunch, runnerExitError} from './boot'
 
 const LIMIT_LOG = 'Error: the number of VMs exceeds the system limit\n'
 

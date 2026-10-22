@@ -2,7 +2,8 @@ import {randomUUID} from 'node:crypto'
 import {mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync} from 'node:fs'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
-import {admit, planSlotRelease, runningClones, type Slot, type WinCapacity} from './admission'
+import {admit, holdsGuest, planSlotRelease, runningClones, type Admit, type Slot, type WinCapacity} from './admission'
+import {RECLAIM_LIMIT} from './admission-budget'
 import {withAdmissionLock, type AdmissionLock} from './admission-lock'
 import {LEASE_DIR, EXIT} from './config'
 import {
@@ -106,7 +107,7 @@ export interface ILeaseStore {
 export const fileLeaseStore = (dir: string, report: (message: string) => void = warn): ILeaseStore => ({
   read: () => readLeases(dir),
   write: lease => {
-    if (lease.owner === undefined) report(`no owner found for ${vmName(leaseId(lease))}, so vm up never reclaims it while it runs. Run vm down ${prAndPlatform(vmName(leaseId(lease)))} when done`)
+    if (lease.owner === undefined && lease.admitter === undefined) report(`no owner found for ${vmName(leaseId(lease))}, so vm up never reclaims it while it runs. Run vm down ${prAndPlatform(vmName(leaseId(lease)))} when done`)
     return writeLease(dir, lease)
   },
   release: checked => releaseLease(dir, checked)
@@ -287,12 +288,24 @@ export type Report = {note: (message: string) => void; warn: (message: string) =
 
 const STDERR: Report = {note: message => console.error(message), warn}
 
-function destroyed(hypervisor: IHypervisor, vm: string): boolean {
+type Removal = {ok: true} | {ok: false; cause: string}
+
+function removed(hypervisor: IHypervisor, vm: string): Removal {
   try {
     hypervisor.destroy(vm)
-    return true
-  } catch {
-    return false
+    return {ok: true}
+  } catch (error) {
+    return {ok: false, cause: errorText(error)}
+  }
+}
+
+// A stop that fails or runs past its bound leaves the VM to the delete, which reports what stays.
+function stopped(hypervisor: IHypervisor, vm: string): Removal {
+  try {
+    hypervisor.stop(vm)
+    return {ok: true}
+  } catch (error) {
+    return {ok: false, cause: errorText(error)}
   }
 }
 
@@ -333,29 +346,42 @@ type Replan = (hypervisor: IHypervisor, leases: StoredLease[], table: Proc[]) =>
 const abandonedReservations: Replan = (_hypervisor, leases, table) => planAbandoned(leases, table)
 const abandonedVms: Replan = (hypervisor, leases, table) => planReclaim(hypervisor.listVms(), leases, table)
 
+type ReclaimRun = {left: number; unreclaimed: Set<string>}
+
+const newReclaimRun = (): ReclaimRun => ({left: RECLAIM_LIMIT, unreclaimed: new Set()})
+
 // Runs under the lock of the candidate's VM id, on a fresh read, because another vm command can take that VM after the first snapshot.
-function reclaimFresh(candidate: Reclaim, replan: Replan, hypervisor: IHypervisor, shell: ReclaimShell, report: Report): void {
+// A VM that this up cannot remove stays counted as occupied, and the up goes on.
+function reclaimFresh(candidate: Reclaim, replan: Replan, hypervisor: IHypervisor, shell: ReclaimShell, run: ReclaimRun, report: Report): void {
   const leases = shell.store.read()
   const fresh = replan(hypervisor, leases, shell.readTable()).find(entry => entry.vm === candidate.vm)
   if (fresh === undefined) return
-  hypervisor.stop(fresh.vm)
-  const deleted = destroyed(hypervisor, fresh.vm)
-  if (deleted) {
-    leases.filter(stored => sameVmId(stored.id, fresh.id)).forEach(stored => shell.store.release(stored))
-    if (fresh.id.platform === 'win') releaseSlotsOf(fresh.vm, shell.slots)
+  run.left -= 1
+  const stop = stopped(hypervisor, fresh.vm)
+  const removal = stop.ok ? removed(hypervisor, fresh.vm) : stop
+  if (!removal.ok) {
+    run.unreclaimed.add(fresh.vm)
+    report.note(`could not reclaim ${fresh.vm} (${fresh.reason}): ${removal.cause}`)
+    return
   }
-  report.note(deleted ? `reclaimed ${fresh.vm}: ${fresh.reason}` : `could not reclaim ${fresh.vm} (${fresh.reason})`)
+  leases.filter(stored => sameVmId(stored.id, fresh.id)).forEach(stored => shell.store.release(stored))
+  if (fresh.id.platform === 'win') releaseSlotsOf(fresh.vm, shell.slots)
+  report.note(`reclaimed ${fresh.vm}: ${fresh.reason}`)
 }
 
 // The caller holds no per-VM lock during this loop, so no command holds two per-VM locks and none waits for another.
-function reclaimAbandoned(candidates: Reclaim[], replan: Replan, hypervisors: Hypervisors, shell: ReclaimShell, report: Report): void {
+function reclaimAbandoned(candidates: Reclaim[], replan: Replan, hypervisors: Hypervisors, shell: ReclaimShell, run: ReclaimRun, report: Report): void {
   for (const candidate of candidates) {
     const hypervisor = hypervisors[candidate.id.platform]
     if (hypervisor === undefined) {
       report.note(`left ${candidate.vm} alone: the ${candidate.id.platform} platform is not enabled`)
       continue
     }
-    const attempt = shell.lock.tryHold(candidate.id, () => reclaimFresh(candidate, replan, hypervisor, shell, report))
+    if (run.left <= 0) {
+      report.note(`left ${candidate.vm} for the next vm up: this up already reclaimed ${RECLAIM_LIMIT} VMs`)
+      continue
+    }
+    const attempt = shell.lock.tryHold(candidate.id, () => reclaimFresh(candidate, replan, hypervisor, shell, run, report))
     if (!attempt.held) report.note(`left ${candidate.vm} alone: another vm command holds its lock`)
   }
 }
@@ -407,27 +433,53 @@ function reserve(lease: Lease, vm: string, slot: number | undefined, shell: Admi
   }
 }
 
-function stopQuietly(hypervisor: IHypervisor, vm: string): void {
-  try {
-    hypervisor.stop(vm)
-  } catch {
-    // The delete below reports the VM if it stays, which is the failure that matters.
-  }
-}
-
 // A reservation whose VM cannot be deleted stays, so the slot and the lease keep naming the VM until it is gone.
 function abandon(reservation: Reservation, hypervisor: IHypervisor, shell: AdmissionShell, report: Report): void {
-  stopQuietly(hypervisor, reservation.vm)
-  if (!destroyed(hypervisor, reservation.vm)) {
+  stopped(hypervisor, reservation.vm)
+  const removal = removed(hypervisor, reservation.vm)
+  if (!removal.ok) {
     const remedy = reservation.recoverable ? 'The next vm up deletes it' : 'Run vm down for it'
-    report.warn(`could not delete ${reservation.vm} after its admission failed. ${remedy}`)
+    report.warn(`could not delete ${reservation.vm} after its admission failed (${removal.cause}). ${remedy}`)
     return
   }
   shell.store.release(reservation.stored)
   if (reservation.slot !== undefined) shell.slots.release(reservation.slot)
 }
 
-type Admission = {request: UpRequest; owner: Owner | undefined; admitter: Owner | undefined; hypervisors: Hypervisors; target: IHypervisor; placement: Placement}
+export type AdmissionFacts = Pick<AdmissionShell, 'store' | 'readTable' | 'slots' | 'freeBytes'>
+type Limits = Pick<Placement, 'capacity' | 'winCapacity'>
+
+// A VM that reclaim could not remove counts as holding a guest, because nothing proves it has given its guest up.
+const asOccupied = (vms: HypervisorVm[], unreclaimed: ReadonlySet<string>): HypervisorVm[] =>
+  vms.map(entry => (unreclaimed.has(entry.name) && entry.state !== 'missing' ? {...entry, state: 'running'} : entry))
+
+function decide(id: VmId, owner: Owner | undefined, limits: Limits, vms: HypervisorVm[], hypervisors: Hypervisors, shell: AdmissionFacts): Admit {
+  return admit({
+    id,
+    capacity: limits.capacity,
+    ...(limits.winCapacity === undefined ? {} : {winCapacity: limits.winCapacity}),
+    vms,
+    leases: shell.store.read(),
+    processes: shell.readTable(),
+    owner,
+    slots: id.platform === 'win' ? shell.slots.read() : [],
+    disk: {freeBytes: shell.freeBytes(), runningClones: clonesRunning(enabledVms(hypervisors)), reclaimableBytes: 0}
+  })
+}
+
+const refusal = (vm: string, decision: Extract<Admit, {kind: 'refuse'}>): VmError => new VmError(`refusing ${vm}: ${decision.reason}`, decision.code)
+
+// A restart of a VM that holds no guest takes a new one, so it passes the same admission as vm up. The caller holds the admission lock.
+export function admitRelaunch(id: VmId, owner: Owner | undefined, limits: Limits, hypervisors: Hypervisors, shell: AdmissionFacts): void {
+  const target = hypervisors[id.platform]
+  if (target === undefined) throw new VmError(`vm restart has no hypervisor for ${id.platform}`, EXIT.unavailable)
+  const vms = target.listVms()
+  if (holdsGuest(vms.find(entry => entry.name === vmName(id))?.state ?? 'missing')) return
+  const decision = decide(id, owner, limits, vms, hypervisors, shell)
+  if (decision.kind === 'refuse') throw refusal(vmName(id), decision)
+}
+
+type Admission = {request: UpRequest; owner: Owner | undefined; admitter: Owner | undefined; hypervisors: Hypervisors; target: IHypervisor; placement: Placement; unreclaimed: ReadonlySet<string>}
 
 // The clone is running before the admission lock is released, and its lease names no admitter from then on,
 // so the next vm up treats it as a handed-over VM and never as a crash.
@@ -436,18 +488,8 @@ function cloneAdmitted(admission: Admission, shell: AdmissionShell, report: Repo
   const id: VmId = {pr: request.pr, platform: request.platform}
   const vm = vmName(id)
   const vms = target.listVms()
-  const decision = admit({
-    id,
-    capacity: placement.capacity,
-    ...(placement.winCapacity === undefined ? {} : {winCapacity: placement.winCapacity}),
-    vms,
-    leases: shell.store.read(),
-    processes: shell.readTable(),
-    owner,
-    slots: id.platform === 'win' ? shell.slots.read() : [],
-    disk: {freeBytes: shell.freeBytes(), runningClones: clonesRunning(enabledVms(admission.hypervisors)), reclaimableBytes: 0}
-  })
-  if (decision.kind === 'refuse') throw new VmError(`refusing ${vm}: ${decision.reason}`, decision.code)
+  const decision = decide(id, owner, placement, asOccupied(vms, admission.unreclaimed), admission.hypervisors, shell)
+  if (decision.kind === 'refuse') throw refusal(vm, decision)
   const handedOver = withOwner(leaseRequestFor(request, decision.slot), owner)
   if (vms.some(entry => entry.name === vm)) replaceOldClone(target, vm)
   if (id.platform === 'win') releaseSlotsOf(vm, shell.slots)
@@ -472,18 +514,19 @@ async function admitUnderLock(request: UpRequest, owner: Owner | undefined, hype
   const id: VmId = {pr: request.pr, platform: request.platform}
   const table = shell.readTable()
   const caller: Caller = {table, owner}
-  reclaimAbandoned(planAbandoned(shell.store.read(), table), abandonedReservations, hypervisors, shell, report)
   const first = shell.lock.hold(id, () => {
     const vms = target.listVms()
     const leases = shell.store.read()
     refuseUnclaimed(id, vms, leases, caller)
     return {vms, leases}
   })
-  const candidates = enabledVms(hypervisors).flatMap(list => planReclaim(list.vms, first.leases, table)).filter(candidate => candidate.vm !== vmName(id))
-  reclaimAbandoned(candidates, abandonedVms, hypervisors, shell, report)
+  const run = newReclaimRun()
+  reclaimAbandoned(planAbandoned(first.leases, table), abandonedReservations, hypervisors, shell, run, report)
+  const candidates = enabledVms(hypervisors).flatMap(list => planReclaim(list.vms, shell.store.read(), table)).filter(candidate => candidate.vm !== vmName(id))
+  reclaimAbandoned(candidates, abandonedVms, hypervisors, shell, run, report)
   if (hypervisors.win !== undefined) reclaimSlots(hypervisors.win, shell, report)
   staleNotices(staleLeases(first.vms, first.leases, table)).forEach(report.warn)
-  const admission: Admission = {request, owner, admitter: selfIn(table, shell.selfPid), hypervisors, target, placement}
+  const admission: Admission = {request, owner, admitter: selfIn(table, shell.selfPid), hypervisors, target, placement, unreclaimed: run.unreclaimed}
   return shell.lock.hold(id, () => cloneAdmitted(admission, shell, report))
 }
 

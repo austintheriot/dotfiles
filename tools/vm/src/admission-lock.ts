@@ -1,6 +1,7 @@
 import {dlopen, read} from 'bun:ffi'
 import {closeSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeSync} from 'node:fs'
 import {dirname, join} from 'node:path'
+import {ADMISSION_WAIT_MS} from './admission-budget'
 import {EXIT, LEASE_DIR} from './config'
 import {errorText, VmError} from './errors'
 
@@ -8,7 +9,6 @@ export type AdmissionLock = <Result>(body: () => Promise<Result>) => Promise<Res
 
 export const ADMISSION_LOCK_FILE = join(LEASE_DIR, 'admission.lock')
 
-export const ADMISSION_WAIT_MS = 300_000
 export const ADMISSION_POLL_MS = 250
 
 export type AdmissionLockOptions = {report?: (message: string) => void; deadlineMs?: number; pollMs?: number}

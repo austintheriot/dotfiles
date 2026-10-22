@@ -21,7 +21,9 @@ import {
   type UpRequest
 } from './leases'
 import {baseName, vmName, type VmId} from './naming'
-import {createMacHypervisor, TART_CLONE_TIMEOUT_MS} from './platform/mac/hypervisor'
+import {ADMISSION_WAIT_MS, HOLDER_WORST_CASE_MS, RECLAIM_LIMIT} from './admission-budget'
+import {createMacHypervisor} from './platform/mac/hypervisor'
+import {LAUNCH_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from './platform/time-bounds'
 import type {Hypervisors, IHypervisor} from './platform/types'
 import {createFakeTart, type TartFailures} from './test-support/fake-tart'
 import {createMemoryHypervisor} from './test-support/memory-hypervisor'
@@ -53,6 +55,7 @@ const MAC_PLACEMENT: Placement = {capacity: {kind: 'guests', max: 2}, base: () =
 const winPlacement = (winCapacity: WinCapacity): Placement => ({capacity: {kind: 'slots'}, winCapacity, base: slot => baseName('win', slot)})
 
 const ADMITTER: Owner = {pid: 500, started: STARTED}
+const SESSION_EXITED: Proc[] = TABLE.filter(row => row.pid !== SELF.pid)
 const WITH_ADMITTER: Proc[] = [...TABLE, {pid: ADMITTER.pid, ppid: SELF.pid, started: STARTED, command: 'bun'}]
 
 const on = (platform: 'mac' | 'win', hypervisor: IHypervisor): Hypervisors => (platform === 'mac' ? {mac: hypervisor} : {win: hypervisor})
@@ -498,8 +501,8 @@ async function crashAnUp(point: CrashPoint, owner: Owner | undefined, platform: 
   }
   const request = platform === 'win' ? winRequest(9) : macRequest(9)
   await expect(prepareLease(request, () => owner, on(platform, hypervisor), placement, crashing, world.sinks.report)).rejects.toThrow()
-  const nextUp = (pr: number) =>
-    prepareLease(platform === 'win' ? winRequest(pr) : macRequest(pr), () => SELF, on(platform, world.hypervisor), placement, {...world.shell, readTable: () => TABLE}, world.sinks.report)
+  const nextUp = (pr: number, nextOwner: Owner = OTHER, table: Proc[] = SESSION_EXITED) =>
+    prepareLease(platform === 'win' ? winRequest(pr) : macRequest(pr), () => nextOwner, on(platform, world.hypervisor), placement, {...world.shell, readTable: () => table}, world.sinks.report)
   return {world, nextUp}
 }
 
@@ -520,10 +523,80 @@ describe('a tart command that hangs under the admission lock', () => {
     expect(world.slots.store.read()).toEqual([{slot: 1, vm: 'pr-qa-9-win', owner: SELF, admitter: ADMITTER}])
     world.tart.failures.launch = 'works'
     world.tart.failures.delete = 'works'
-    await prepareLease(winRequest(10), () => SELF, on('win', world.hypervisor), winPlacement({kind: 'unlicensed'}), {...world.shell, readTable: () => TABLE}, world.sinks.report)
+    await prepareLease(winRequest(10), () => OTHER, on('win', world.hypervisor), winPlacement({kind: 'unlicensed'}), {...world.shell, readTable: () => SESSION_EXITED}, world.sinks.report)
     expect([...world.tart.table.keys()]).toEqual(['pr-qa-10-win'])
     expect(world.slots.store.read().map(slot => [slot.slot, slot.vm])).toEqual([[1, 'pr-qa-10-win']])
     expect(heldLeases(world).map(entry => entry.file)).toEqual(['pr-qa-10-win.json'])
+  })
+})
+
+describe('a finished up survives the next up after its vm up exited', () => {
+  const UP_ONE: Owner = {pid: 501, started: STARTED}
+  const UP_TWO: Owner = {pid: 502, started: STARTED}
+  const withUp = (up: Owner): Proc[] => [...TABLE, {pid: up.pid, ppid: 1, started: STARTED, command: 'bun'}]
+
+  for (const platform of ['mac', 'win'] as const) {
+    for (const [kind, owner] of [
+      ['ownerless', undefined],
+      ['owned with a live owner', SELF]
+    ] as const) {
+      test(`${platform}, ${kind}`, async () => {
+        const world = setup({}, [], {owner, placement: platform === 'mac' ? MAC_PLACEMENT : winPlacement({kind: 'licensed', count: 2})})
+        const upAs = (pr: number, upOwner: Owner | undefined, up: Owner) =>
+          prepareLease({...(platform === 'mac' ? macRequest(pr) : winRequest(pr))}, () => upOwner, on(platform, world.hypervisor), platform === 'mac' ? MAC_PLACEMENT : winPlacement({kind: 'licensed', count: 2}), {...world.shell, readTable: () => withUp(up), selfPid: up.pid}, world.sinks.report)
+        await upAs(1, owner, UP_ONE)
+        await upAs(2, undefined, UP_TWO)
+        expect(world.tart.table.get(`pr-qa-1-${platform}`)).toBe('running')
+        expect(heldLeases(world).map(entry => entry.file).sort()).toEqual([`pr-qa-1-${platform}.json`, `pr-qa-2-${platform}.json`])
+        expect(world.slots.store.read().map(slot => slot.vm)).toEqual(platform === 'win' ? ['pr-qa-1-win', 'pr-qa-2-win'] : [])
+      })
+    }
+  }
+})
+
+describe('a reclaim that fails on one VM', () => {
+  const reservation = (pr: number): StoredLease => stored({...macLease(pr, undefined), admitter: DEAD})
+
+  test('skips that VM, names it and the cause, and admits the up', async () => {
+    const world = setup({'pr-qa-3-mac': 'running'}, [reservation(3)], {owner: SELF, tart: {stop: 'hangs'}})
+    await world.prepare(7)
+    expect(world.tart.table.get('pr-qa-7-mac')).toBe('running')
+    expect(world.tart.table.get('pr-qa-3-mac')).toBe('running')
+    expect(heldLeases(world).map(entry => entry.file).sort()).toEqual(['pr-qa-3-mac.json', 'pr-qa-7-mac.json'])
+    expect(world.sinks.notes.filter(note => note.includes('pr-qa-3-mac'))).toEqual([
+      `could not reclaim pr-qa-3-mac (its vm up, pid 900, exited before the VM was ready): pr-qa-3-mac: tart stop pr-qa-3-mac ran longer than its 90 s bound, so vm killed it`
+    ])
+  })
+
+  test('counts that VM as occupied, so a full host refuses with 75 from admission', async () => {
+    const world = setup({'pr-qa-3-mac': 'stopped', 'pr-qa-5-mac': 'running'}, [reservation(3), stored(macLease(5, OTHER))], {owner: SELF, tart: {delete: 'hangs'}})
+    const refusal = await rejectionOf(() => world.prepare(7))
+    expect(refusal.exitCode).toBe(EXIT.tempFail)
+    expect(refusal.message).toContain('pr-qa-3-mac')
+    expect([...world.tart.table.keys()].sort()).toEqual(['pr-qa-3-mac', 'pr-qa-5-mac'])
+  })
+
+  test('keeps the bound of a delete that timed out in its note', async () => {
+    const world = setup({'pr-qa-3-mac': 'stopped'}, [exitedLease(3)], {owner: SELF, tart: {delete: 'hangs'}})
+    await world.prepare(7)
+    expect(world.sinks.notes.filter(note => note.includes('pr-qa-3-mac'))).toEqual([
+      `could not reclaim pr-qa-3-mac (its owner, pid 300, exited): pr-qa-3-mac: tart delete pr-qa-3-mac ran longer than its 60 s bound, so vm killed it`
+    ])
+  })
+})
+
+describe('the reclaims of one admission', () => {
+  test('stop at the limit the admission wait is derived from, and leave the rest for the next up', async () => {
+    const pulls = Array.from({length: RECLAIM_LIMIT + 2}, (_unused, index) => 20 + index)
+    const world = setup(Object.fromEntries(pulls.map(pr => [`pr-qa-${pr}-mac`, 'stopped' as const])), pulls.map(exitedLease), {owner: SELF})
+    await world.prepare(7)
+    expect([...world.tart.table.keys()].filter(vm => vm !== 'pr-qa-7-mac')).toHaveLength(2)
+    expect(world.sinks.notes.filter(note => note.startsWith('left ') && note.includes('for the next vm up'))).toHaveLength(2)
+  })
+
+  test('the admission wait outlasts the worst case of one holder under the tart bounds', () => {
+    expect(ADMISSION_WAIT_MS).toBeGreaterThan(HOLDER_WORST_CASE_MS)
+    expect(HOLDER_WORST_CASE_MS).toBeGreaterThanOrEqual(RECLAIM_LIMIT * (TART_STOP_TIMEOUT_MS + TART_DELETE_TIMEOUT_MS) + TART_CLONE_TIMEOUT_MS + LAUNCH_TIMEOUT_MS)
   })
 })
 
@@ -552,6 +625,43 @@ describe('the next vm up after a crashed vm up', () => {
       ['pr-qa-10-mac', 'running']
     ])
     expect(heldLeases(world).map(entry => entry.file).sort()).toEqual(['pr-qa-10-mac.json', 'pr-qa-5-mac.json'])
+  })
+
+  test('admits a mac up after an owned mac up crashed with its VM running and its session exited, when another guest runs', async () => {
+    const {world, nextUp} = await crashAnUp('launch started', SELF, 'mac', {'pr-qa-5-mac': 'running'}, [stored(macLease(5, OTHER))])
+    expect(world.tart.table.get('pr-qa-9-mac')).toBe('running')
+    await nextUp(10)
+    expect([...world.tart.table]).toEqual([
+      ['pr-qa-5-mac', 'running'],
+      ['pr-qa-10-mac', 'running']
+    ])
+    expect(heldLeases(world).map(entry => entry.file).sort()).toEqual(['pr-qa-10-mac.json', 'pr-qa-5-mac.json'])
+  })
+
+  test('the live owner of a crashed win up takes the same id again, and the host keeps one slot', async () => {
+    const {world, nextUp} = await crashAnUp('launch started', SELF, 'win')
+    await nextUp(9, SELF, TABLE)
+    expect(world.slots.store.read().map(slot => [slot.slot, slot.vm])).toEqual([[1, 'pr-qa-9-win']])
+    expect([...world.tart.table]).toEqual([['pr-qa-9-win', 'running']])
+    expect(heldLeases(world)).toEqual([stored({version: 2, platform: 'win', pr: 9, slot: 1, owner: SELF, audio: WIN_AUDIO})])
+  })
+
+  test('another session that ups the same id after an owned crash gets 73 while the owner lives, and the VM stays', async () => {
+    const {world, nextUp} = await crashAnUp('launch started', SELF, 'mac')
+    const refusal = await rejectionOf(() => nextUp(9, OTHER, TABLE))
+    expect(refusal.exitCode).toBe(EXIT.inUse)
+    expect(world.tart.table.get('pr-qa-9-mac')).toBe('running')
+    expect(heldLeases(world).map(entry => entry.file)).toEqual(['pr-qa-9-mac.json'])
+  })
+
+  test('a live owner keeps the running VM of its crashed up when another session ups another id', async () => {
+    const {world, nextUp} = await crashAnUp('launch started', SELF, 'mac')
+    await nextUp(10, OTHER, TABLE)
+    expect([...world.tart.table]).toEqual([
+      ['pr-qa-9-mac', 'running'],
+      ['pr-qa-10-mac', 'running']
+    ])
+    expect(heldLeases(world).map(entry => entry.file).sort()).toEqual(['pr-qa-10-mac.json', 'pr-qa-9-mac.json'])
   })
 
   test('the lease of a finished up names no admitter, so a later stop of its VM never counts as a crash', async () => {
@@ -712,6 +822,16 @@ describe('the lease files', () => {
       const store = fileLeaseStore(dir, message => void warnings.push(message))
       store.write(macLease(12, undefined))
       expect(JSON.parse(readFileSync(join(dir, 'pr-qa-12-mac.json'), 'utf8'))).toEqual({version: 2, platform: 'mac', pr: 12, audio: BOOTED_AUDIO})
+      expect(warnings).toEqual(['no owner found for pr-qa-12-mac, so vm up never reclaims it while it runs. Run vm down 12 mac when done'])
+    })
+  })
+
+  test('an ownerless up warns once: the reservation write names its vm up and stays quiet, the confirm write warns', () => {
+    withLeaseDir(dir => {
+      const warnings: string[] = []
+      const store = fileLeaseStore(dir, message => void warnings.push(message))
+      store.write({...macLease(12, undefined), admitter: ADMITTER})
+      store.write(macLease(12, undefined))
       expect(warnings).toEqual(['no owner found for pr-qa-12-mac, so vm up never reclaims it while it runs. Run vm down 12 mac when done'])
     })
   })

@@ -3,10 +3,9 @@ import {existsSync, openSync, readFileSync} from 'node:fs'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
 import {run, sleep, succeeds} from '../../proc'
+import {LAUNCH_TIMEOUT_MS} from '../time-bounds'
 import {readTartList} from './tart'
 
-// vm up launches under the host admission lock, so this bound caps how long one launch can hold every other vm up.
-export const LAUNCH_TIMEOUT_MS = 30_000
 export const LAUNCH_POLL_MS = 500
 export const AGENT_ATTEMPTS = 90
 export const AGENT_POLL_MS = 2000

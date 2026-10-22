@@ -4,7 +4,8 @@ import {VmError} from '../../errors'
 import {createFakeTart} from '../../test-support/fake-tart'
 import {vmErrorFrom} from '../../test-support/vm-error'
 import type {IHypervisor} from '../types'
-import {createMacHypervisor, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from './hypervisor'
+import {TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from '../time-bounds'
+import {createMacHypervisor} from './hypervisor'
 
 describe('listVms', () => {
   test('reports every VM with its state', () => {

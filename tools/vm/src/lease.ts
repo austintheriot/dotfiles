@@ -241,9 +241,11 @@ const isRunning = (owner: Owner, table: readonly Proc[]): boolean => table.some(
 
 // Only the vm up that holds the admission lock writes reservations, so any other reservation whose vm up
 // exited is abandoned, in any VM state: tart run outlives its parent, so a crash after the launch leaves it running.
+// A live owner can still use that VM through exec or record, which write no lease, so its reservation stays.
 export function planAbandoned(leases: readonly StoredLease[], table: readonly Proc[]): Reclaim[] {
   return leases.flatMap(stored => {
     if (stored.kind !== 'known' || stored.lease.admitter === undefined || isRunning(stored.lease.admitter, table)) return []
+    if (stored.lease.owner !== undefined && isRunning(stored.lease.owner, table)) return []
     return [{vm: vmName(stored.id), id: stored.id, reason: `its vm up, pid ${stored.lease.admitter.pid}, exited before the VM was ready`}]
   })
 }

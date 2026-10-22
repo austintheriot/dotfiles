@@ -1,17 +1,12 @@
 import {EXIT} from '../../config'
 import {errorText, VmError} from '../../errors'
 import {run, type RunOptions, type RunResult, type Runner} from '../../proc'
+import {TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from '../time-bounds'
 import type {IHypervisor} from '../types'
 import type {HypervisorVm} from '../../vm-types'
 import {startTartRun, SYSTEM_CLOCK, tartRunFlags, watchAgent, watchLaunch, type Clock, type StartTartRun, type TartRun} from './boot'
 import {readTartList} from './tart'
 
-// Measured in the contract run on 2026-10-21: list 0.03 s, clone 0.06 s, stop 0.44 s, delete 5.7 s at most.
-// tart stop itself waits up to 30 s for a clean guest shutdown before it forces one.
-export const TART_LIST_TIMEOUT_MS = 30_000
-export const TART_CLONE_TIMEOUT_MS = 120_000
-export const TART_STOP_TIMEOUT_MS = 90_000
-export const TART_DELETE_TIMEOUT_MS = 60_000
 
 // A hung tart under the admission lock would hold every other vm up for as long as it hangs.
 function bounded(runner: Runner, command: string[], timeoutMs: number, vm: string | undefined, options: RunOptions = {}): RunResult {

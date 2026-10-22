@@ -5,8 +5,8 @@ import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
 import {parseCapacity, type WinCapacity} from './admission'
 import {baseName, LEGACY_BASE, recordOutput, vmName, type PlatformName, type VmId} from './naming'
 import {loadSession} from './image/session-store'
-import {BOOTED_MAC_AUDIO, baseState, confirmStopped, describeVms, formatVmList, planRestart, restartLease, type LeaseRequest, type StoredLease} from './lease'
-import {FILE_LEASES, FILE_SHELL, FILE_UP_SHELL, guardOwner, prepareLease, processTable, type LeaseShell, type Placement, type UpRequest, type UpShell} from './leases'
+import {BOOTED_MAC_AUDIO, baseState, confirmStopped, describeVms, formatVmList, planRestart, restartLease, type LeaseRequest, type Owner, type StoredLease} from './lease'
+import {admitRelaunch, FILE_LEASES, FILE_SHELL, FILE_UP_SHELL, guardOwner, prepareLease, processTable, type LeaseShell, type Placement, type UpRequest, type UpShell} from './leases'
 import type {Hypervisors, IHypervisor, IPlatform} from './platform/types'
 import {hypervisorOf} from './platform/registry'
 import {profileFor, type PlatformProfile, type Profile} from './profile-core'
@@ -104,25 +104,36 @@ function readOwnershipOrRefuse(vm: string, env: Env, hypervisor: IHypervisor, sh
   }
 }
 
-function renewLease(id: VmId, env: Env, hypervisor: IHypervisor, shell: LeaseShell): void {
+function renewLease(id: VmId, env: Env, hypervisor: IHypervisor, shell: LeaseShell): Owner | undefined {
   const vm = vmName(id)
   const {vms, leases, caller} = readOwnershipOrRefuse(vm, env, hypervisor, shell)
   const plan = planRestart(id, vms, leases, caller.table, caller.owner)
   if (plan.kind === 'missing') throw new VmError(`${vm} does not exist; run vm up ${id.pr} ${id.platform} <worktree>`, EXIT.noInput)
   if (plan.kind === 'refused') throw new VmError(`refusing ${vm}: ${plan.reason}`, EXIT.inUse)
   shell.store.write(restartLease(id, leases, caller.owner, macRequest(id.pr)))
+  return caller.owner
 }
 
-export type RestartShell = LeaseShell & Pick<UpShell, 'admission'>
-
-// The admission lock spans stop to launch, so no vm up takes the guest this restart frees for that moment.
-export async function restart(platform: IPlatform, id: VmId, window: boolean, env: Env, profile: PlatformProfile, shell: RestartShell = FILE_UP_SHELL): Promise<void> {
+// The admission lock spans the admission decision, the stop, and the launch, so no vm up takes the guest this restart frees
+// for that moment, and a restart of a stopped VM never takes a guest that admission would refuse.
+export async function restart(
+  platform: IPlatform,
+  id: VmId,
+  window: boolean,
+  env: Env,
+  profile: PlatformProfile,
+  shell: UpShell = FILE_UP_SHELL,
+  hypervisors: Hypervisors = hypervisorOf(platform)
+): Promise<void> {
   requireMac(id, 'restart')
   const vm = vmName(id)
   const {hypervisor} = platform
-  shell.lock.hold(id, () => renewLease(id, env, hypervisor, shell))
+  const owner = shell.lock.hold(id, () => renewLease(id, env, hypervisor, shell))
   platform.guest.sync(vm)
-  await shell.admission(async () => relaunch(hypervisor, id, window))
+  await shell.admission(async () => {
+    admitRelaunch(id, owner, {capacity: platform.capacity}, hypervisors, shell)
+    relaunch(hypervisor, id, window)
+  })
   hypervisor.waitForAgent(vm)
   console.log(`${vm} restarted, ~/wt kept`)
   platform.guest.prepare(vm, guestSetup(profile, false))
@@ -326,7 +337,7 @@ export async function execute(
     case 'record-resume':
       return platform.recorder.resume(vmName(command.id))
     case 'restart':
-      await restart(platform, command.id, command.window, env, readProfile())
+      await restart(platform, command.id, command.window, env, readProfile(), FILE_UP_SHELL, hypervisors)
       return 0
     case 'down':
       down(platform.hypervisor, command.id, env)

@@ -34,7 +34,7 @@ const spareBytes = (facts: DiskFacts): number => facts.freeBytes + facts.reclaim
 export const diskOk = (facts: DiskFacts): boolean => spareBytes(facts) > DISK.thresholdBytes
 
 // A paused or transitioning VM still holds its guest process, and a suspended one has given it up.
-const holdsGuest = (state: VmState): boolean => state === 'running' || state === 'paused' || state === 'transitioning'
+export const holdsGuest = (state: VmState): boolean => state === 'running' || state === 'paused' || state === 'transitioning'
 
 const isCloneOf = (platform: PlatformName, vm: HypervisorVm): boolean => parseVmName(vm.name)?.id.platform === platform
 

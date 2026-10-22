@@ -214,6 +214,15 @@ const identified = (vms: readonly HypervisorVm[]): IdentifiedVm[] =>
 
 const findVm = (id: VmId, vms: readonly HypervisorVm[]): HypervisorVm | undefined => vms.find(entry => entry.name === vmName(id))
 
+// Deleted after vm doctor reports no bare VMs and no bare leases.
+export function resolveVm(id: VmId, vms: readonly HypervisorVm[]): string {
+  const current = vmName(id)
+  if (id.platform !== 'mac') return current
+  const bare = `pr-qa-${id.pr}`
+  const bareRuns = vms.some(vm => vm.name === bare && vm.state === 'running')
+  return bareRuns && !vms.some(vm => vm.name === current && vm.state !== 'missing') ? bare : current
+}
+
 export const prAndPlatform = (vm: string): string => {
   const parsed = parseVmName(vm)
   return parsed === undefined ? vm : `${parsed.id.pr} ${parsed.id.platform}`
@@ -268,13 +277,15 @@ export const staleNotices = (stale: Stale[]): string[] =>
 export type VmClaim = {ok: true} | {ok: false; refusal: 'in-use' | 'stale'; reason: string}
 
 // A live holder blocks the claim even before its VM exists, because up takes the lease before it clones.
-export function claimVm(id: VmId, vms: readonly HypervisorVm[], leases: readonly StoredLease[], table: readonly Proc[], self: Owner | undefined): VmClaim {
+export const claimVm = (id: VmId, vms: readonly HypervisorVm[], leases: readonly StoredLease[], table: readonly Proc[], self: Owner | undefined): VmClaim =>
+  claimNamed(id, findVm(id, vms), leases, table, self)
+
+function claimNamed(id: VmId, vm: HypervisorVm | undefined, leases: readonly StoredLease[], table: readonly Proc[], self: Owner | undefined): VmClaim {
   const holders = holdersOf(id, leases, table)
   const refusal = firstRefusal(holders, self)
   if (refusal !== undefined) return {ok: false, refusal: 'in-use', reason: refusal}
   const holder = decisive(holders)
   if (holder.kind === 'live') return {ok: true}
-  const vm = findVm(id, vms)
   if (vm === undefined || !occupied(vm.state)) return {ok: true}
   const stale = staleLease(vm, holder)
   if (stale !== undefined)
@@ -306,18 +317,19 @@ export function formatVmList(rows: VmRow[]): string[] {
   return rows.map(row => `${row.vm.padEnd(width)}  ${row.state.padEnd(stateWidth)}  owner ${row.owner}${row.stale ? `  ${staleMark(row.stale)}` : ''}`)
 }
 
-export type RestartPlan = {kind: 'missing'} | {kind: 'refused'; reason: string} | {kind: 'restart'}
+export type RestartPlan = {kind: 'missing'} | {kind: 'refused'; reason: string} | {kind: 'restart'; vm: string}
 
 export function planRestart(id: VmId, vms: readonly HypervisorVm[], leases: readonly StoredLease[], table: readonly Proc[], self: Owner | undefined): RestartPlan {
-  if (findVm(id, vms) === undefined) return {kind: 'missing'}
-  const claim = claimVm(id, vms, leases, table, self)
-  return claim.ok || claim.refusal === 'stale' ? {kind: 'restart'} : {kind: 'refused', reason: claim.reason}
+  const name = resolveVm(id, vms)
+  const vm = vms.find(entry => entry.name === name)
+  if (vm === undefined) return {kind: 'missing'}
+  const claim = claimNamed(id, vm, leases, table, self)
+  return claim.ok || claim.refusal === 'stale' ? {kind: 'restart', vm: name} : {kind: 'refused', reason: claim.reason}
 }
 
 // A boot check against a VM that never stopped finds the old instance and reports a reboot that did not happen.
-export function confirmStopped(id: VmId, vms: readonly HypervisorVm[], stop: StopOutcome): Claim {
-  const name = vmName(id)
-  const vm = findVm(id, vms)
+export function confirmStopped(name: string, vms: readonly HypervisorVm[], stop: StopOutcome): Claim {
+  const vm = vms.find(entry => entry.name === name)
   if (!vm) return {ok: false, reason: `${name} disappeared during tart stop`}
   if (!occupied(vm.state)) return {ok: true}
   const detail = stop.ok ? '' : stop.detail.trim()

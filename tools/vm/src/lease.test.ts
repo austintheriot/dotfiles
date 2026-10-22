@@ -17,6 +17,7 @@ import {
   parseStoredLease,
   planRestart,
   qaVms,
+  resolveVm,
   restartLease,
   shouldRelease,
   staleLeases,
@@ -470,16 +471,40 @@ describe('planRestart', () => {
     expect(planRestart(mac(1), [], [], table, self)).toEqual({kind: 'missing'})
   })
 
-  test('treats a VM with only a legacy name as missing, because restart stops the current name', () => {
-    expect(planRestart(mac(1), [{name: 'pr-qa-1', state: 'running'}], [lease(1, 100)], table, self)).toEqual({kind: 'missing'})
+  test('restarts a running VM that has only the bare name, and names it', () => {
+    expect(planRestart(mac(1), [{name: 'pr-qa-1', state: 'running'}], [v1Lease('pr-qa-1', 100)], table, self)).toEqual({kind: 'restart', vm: 'pr-qa-1'})
+  })
+
+  test('treats a stopped VM that has only the bare name as missing', () => {
+    expect(planRestart(mac(1), [{name: 'pr-qa-1', state: 'stopped'}], [v1Lease('pr-qa-1', 100)], table, self)).toEqual({kind: 'missing'})
+  })
+
+  test('refuses a running bare VM while a live session other than the caller holds its v1 lease', () => {
+    expect(planRestart(mac(1), [{name: 'pr-qa-1', state: 'running'}], [v1Lease('pr-qa-1', 200)], table, self)).toEqual({
+      kind: 'refused',
+      reason: 'pr-qa-1 belongs to pid 200, which is still running'
+    })
+  })
+
+  test('refuses a running bare VM with no lease, because its owner is unknown', () => {
+    const plan = planRestart(mac(1), [{name: 'pr-qa-1', state: 'running'}], [], table, self)
+    expect(plan.kind).toBe('refused')
+  })
+
+  test('restarts the new name when both exist', () => {
+    const both: HypervisorVm[] = [
+      {name: 'pr-qa-1', state: 'running'},
+      {name: 'pr-qa-1-mac', state: 'running'}
+    ]
+    expect(planRestart(mac(1), both, [lease(1, 100)], table, self)).toEqual({kind: 'restart', vm: 'pr-qa-1-mac'})
   })
 
   test('restarts the caller\'s own running VM', () => {
-    expect(planRestart(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [lease(1, 100)], table, self)).toEqual({kind: 'restart'})
+    expect(planRestart(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [lease(1, 100)], table, self)).toEqual({kind: 'restart', vm: 'pr-qa-1-mac'})
   })
 
   test('restarts a stopped VM with no lease', () => {
-    expect(planRestart(mac(1), [{name: 'pr-qa-1-mac', state: 'stopped'}], [], table, self)).toEqual({kind: 'restart'})
+    expect(planRestart(mac(1), [{name: 'pr-qa-1-mac', state: 'stopped'}], [], table, self)).toEqual({kind: 'restart', vm: 'pr-qa-1-mac'})
   })
 
   test('refuses a VM another live session owns, the same rule up uses', () => {
@@ -490,7 +515,7 @@ describe('planRestart', () => {
   })
 
   test('restarts an occupied VM whose owner exited, because restart deletes nothing and a resumed session needs it', () => {
-    expect(planRestart(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [lease(1, 300)], table, self)).toEqual({kind: 'restart'})
+    expect(planRestart(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], [lease(1, 300)], table, self)).toEqual({kind: 'restart', vm: 'pr-qa-1-mac'})
   })
 
   test('refuses a running VM with no lease, because its owner is unknown', () => {
@@ -500,33 +525,38 @@ describe('planRestart', () => {
 
 describe('confirmStopped', () => {
   test('accepts a VM that tart list shows stopped, whatever tart stop returned', () => {
-    expect(confirmStopped(mac(1), [{name: 'pr-qa-1-mac', state: 'stopped'}], {ok: true})).toEqual({ok: true})
-    expect(confirmStopped(mac(1), [{name: 'pr-qa-1-mac', state: 'stopped'}], {ok: false, detail: 'VM is not running'})).toEqual({ok: true})
+    expect(confirmStopped('pr-qa-1-mac', [{name: 'pr-qa-1-mac', state: 'stopped'}], {ok: true})).toEqual({ok: true})
+    expect(confirmStopped('pr-qa-1-mac', [{name: 'pr-qa-1-mac', state: 'stopped'}], {ok: false, detail: 'VM is not running'})).toEqual({ok: true})
   })
 
   test('refuses a VM that is still running after tart stop, and names the stop error', () => {
-    expect(confirmStopped(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], {ok: false, detail: 'timed out\n'})).toEqual({
+    expect(confirmStopped('pr-qa-1-mac', [{name: 'pr-qa-1-mac', state: 'running'}], {ok: false, detail: 'timed out\n'})).toEqual({
       ok: false,
       reason: 'pr-qa-1-mac is still running after tart stop: timed out'
     })
   })
 
   test('refuses a VM that tart stop left suspended, and names its real state', () => {
-    expect(confirmStopped(mac(1), [{name: 'pr-qa-1-mac', state: 'suspended'}], {ok: true})).toEqual({
+    expect(confirmStopped('pr-qa-1-mac', [{name: 'pr-qa-1-mac', state: 'suspended'}], {ok: true})).toEqual({
       ok: false,
       reason: 'pr-qa-1-mac is still suspended after tart stop'
     })
   })
 
   test('refuses a VM that is still running even when tart stop exited 0', () => {
-    expect(confirmStopped(mac(1), [{name: 'pr-qa-1-mac', state: 'running'}], {ok: true})).toEqual({
+    expect(confirmStopped('pr-qa-1-mac', [{name: 'pr-qa-1-mac', state: 'running'}], {ok: true})).toEqual({
       ok: false,
       reason: 'pr-qa-1-mac is still running after tart stop'
     })
   })
 
+  test('confirms the bare VM it was given, whatever the new name resolves to', () => {
+    expect(confirmStopped('pr-qa-1', [{name: 'pr-qa-1', state: 'stopped'}], {ok: true})).toEqual({ok: true})
+    expect(confirmStopped('pr-qa-1', [{name: 'pr-qa-1', state: 'running'}], {ok: true})).toEqual({ok: false, reason: 'pr-qa-1 is still running after tart stop'})
+  })
+
   test('refuses a VM that tart list no longer shows, even when a legacy VM of the same PR is stopped', () => {
-    expect(confirmStopped(mac(1), [{name: 'pr-qa-1', state: 'stopped'}], {ok: true})).toEqual({ok: false, reason: 'pr-qa-1-mac disappeared during tart stop'})
+    expect(confirmStopped('pr-qa-1-mac', [{name: 'pr-qa-1', state: 'stopped'}], {ok: true})).toEqual({ok: false, reason: 'pr-qa-1-mac disappeared during tart stop'})
   })
 })
 
@@ -717,5 +747,36 @@ describe('shouldRelease', () => {
   test('keeps an ownerless v2 file that another ownerless up rewrote with other content', () => {
     const rewritten = stored({version: 2, platform: 'mac', pr: 12, audio: {mic: 'host', access: 'prompt'}})
     expect(shouldRelease(ownerless(12), rewritten)).toBe(false)
+  })
+})
+
+describe('resolveVm', () => {
+  const bare = (state: HypervisorVm['state']): HypervisorVm => ({name: 'pr-qa-5', state})
+  const current = (state: HypervisorVm['state']): HypervisorVm => ({name: 'pr-qa-5-mac', state})
+
+  test('gives the bare name when the bare VM runs and the new name is missing', () => {
+    expect(resolveVm(mac(5), [bare('running')])).toBe('pr-qa-5')
+  })
+
+  test('gives the new name when both exist', () => {
+    expect(resolveVm(mac(5), [bare('running'), current('stopped')])).toBe('pr-qa-5-mac')
+    expect(resolveVm(mac(5), [bare('running'), current('running')])).toBe('pr-qa-5-mac')
+  })
+
+  test('gives the new name when only the new VM exists, or no VM exists', () => {
+    expect(resolveVm(mac(5), [current('running')])).toBe('pr-qa-5-mac')
+    expect(resolveVm(mac(5), [])).toBe('pr-qa-5-mac')
+  })
+
+  test('gives the new name for a win id even when a bare VM of that PR runs', () => {
+    expect(resolveVm({pr: 5, platform: 'win'}, [bare('running')])).toBe('pr-qa-5-win')
+  })
+
+  test('gives the new name when the bare VM is not running', () => {
+    for (const state of ['stopped', 'suspended', 'paused', 'transitioning', 'missing'] as const) expect(resolveVm(mac(5), [bare(state)])).toBe('pr-qa-5-mac')
+  })
+
+  test('ignores a bare VM of another PR', () => {
+    expect(resolveVm(mac(5), [{name: 'pr-qa-50', state: 'running'}, {name: 'pr-qa-6', state: 'running'}])).toBe('pr-qa-5-mac')
   })
 })

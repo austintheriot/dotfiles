@@ -203,6 +203,55 @@ describe('down', () => {
     expect([...world.files.keys()]).toEqual(['pr-qa-12.json'])
   })
 
+  describe('a VM that the installed vm started under the bare name', () => {
+    const exited: Owner = {pid: 300, started: STARTED}
+
+    test('deletes the running bare VM and its fonts, and keeps the v1 lease the installed vm owns', () =>
+      withPullDir(pullDir => {
+        plantFonts(pullDir, 'pr-qa-1')
+        const tart = createFakeTart({'pr-qa-1': 'running'})
+        const world = downShell([v1Lease(1, SELF)], pullDir)
+        down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)
+        expect([...tart.table.keys()]).toEqual([])
+        expect([...world.files.keys()]).toEqual(['pr-qa-1.json'])
+        expect(readdirSync(pullDir)).toEqual([])
+      }))
+
+    test('refuses with exit 73 and deletes nothing while another live session holds the v1 lease', () => {
+      const tart = createFakeTart({'pr-qa-1': 'running'})
+      const world = downShell([v1Lease(1, OTHER)])
+      expect(refusalFrom(() => down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell))).toEqual({
+        exitCode: EXIT.inUse,
+        message: 'refusing pr-qa-1-mac: pr-qa-1 belongs to pid 200, which is still running'
+      })
+      expect([...tart.table.keys()]).toEqual(['pr-qa-1'])
+      expect([...world.files.keys()]).toEqual(['pr-qa-1.json'])
+    })
+
+    test('keeps an exited v1 lease, like the lease of a VM under the new name', () => {
+      const tart = createFakeTart({'pr-qa-1': 'running'})
+      const world = downShell([v1Lease(1, exited)])
+      down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)
+      expect([...tart.table.keys()]).toEqual([])
+      expect([...world.files.keys()]).toEqual(['pr-qa-1.json'])
+    })
+
+    test('deletes only the new VM when both exist', () => {
+      const tart = createFakeTart({'pr-qa-1': 'running', 'pr-qa-1-mac': 'running'})
+      const world = downShell([stored(macLease(1, SELF))])
+      down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell)
+      expect([...tart.table.keys()]).toEqual(['pr-qa-1'])
+    })
+
+    test('leaves a stopped bare VM alone and says the new name does not exist', async () => {
+      const tart = createFakeTart({'pr-qa-1': 'stopped'})
+      const world = downShell([])
+      const printed = await captured('log', async () => down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell))
+      expect(printed).toEqual(['pr-qa-1-mac does not exist'])
+      expect([...tart.table.keys()]).toEqual(['pr-qa-1'])
+    })
+  })
+
   test('refuses with exit 73 when another vm command holds the lock of the VM id', () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'running'})
     const world = downShell([stored(macLease(1, SELF))])
@@ -675,6 +724,47 @@ describe('restart', () => {
   })
 })
 
+describe('restart of a VM that the installed vm started under the bare name', () => {
+  test('stops and launches the bare VM, syncs it by that name, and takes a lease under the new name', async () => {
+    const vms: FakeVms = new Map([['pr-qa-12', 'running']])
+    const world = upShell([v1Lease(12, SELF)])
+    const synced: string[] = []
+    const platform = quietPlatform(fakeHypervisor(vms))
+    await restart({...platform, guest: {...platform.guest, sync: vm => void synced.push(vm)}}, MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell)
+    expect([...vms]).toEqual([['pr-qa-12', 'running']])
+    expect(synced).toEqual(['pr-qa-12'])
+    expect(world.files.get('pr-qa-12-mac.json')).toEqual(stored(macLease(12, SELF)))
+    expect(world.files.get('pr-qa-12.json')).toEqual(v1Lease(12, SELF))
+  })
+
+  test('refuses with exit 73 while another live session holds the v1 lease', async () => {
+    const vms: FakeVms = new Map([['pr-qa-12', 'running']])
+    const world = upShell([v1Lease(12, OTHER)])
+    expect((await rejectionOf(() => restart(quietPlatform(fakeHypervisor(vms)), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell))).exitCode).toBe(EXIT.inUse)
+    expect([...world.files.keys()]).toEqual(['pr-qa-12.json'])
+  })
+
+  test('is not refused by the guest limit, because the running bare VM already holds a guest', async () => {
+    const vms: FakeVms = new Map([
+      ['pr-qa-12', 'running'],
+      ['pr-qa-3-mac', 'running']
+    ])
+    const world = upShell([v1Lease(12, SELF)])
+    await restart(quietPlatform(fakeHypervisor(vms)), MAC_12, false, AS_SELF, MAC_DEFAULT, world.shell)
+    expect([...vms]).toEqual([
+      ['pr-qa-12', 'running'],
+      ['pr-qa-3-mac', 'running']
+    ])
+  })
+
+  test('does not exist for restart when the bare VM is stopped', async () => {
+    const vms: FakeVms = new Map([['pr-qa-12', 'stopped']])
+    const error = await rejectionOf(() => restart(quietPlatform(fakeHypervisor(vms)), MAC_12, false, AS_SELF, MAC_DEFAULT, upShell([]).shell))
+    expect(error.exitCode).toBe(EXIT.noInput)
+    expect(error.message).toContain('pr-qa-12-mac does not exist')
+  })
+})
+
 describe('restart and up racing for the last macOS guest', () => {
   test('admits the restart and refuses the up with 75 from admission while tart keeps two guests', async () => {
     await withWorktree(async worktree => {
@@ -818,6 +908,8 @@ const untouchedPlatform: IPlatform = {
   image: {steps: [], session: unused('session'), runStep: unused('runStep')},
   doctorFacts: unused('doctorFacts')
 }
+
+const noVmsPlatform: IPlatform = {...untouchedPlatform, hypervisor: {...untouchedPlatform.hypervisor, listVms: () => []}}
 
 const MAC_DEFAULT = profileFor(DEFAULT_PROFILE, 'mac')
 
@@ -1133,7 +1225,7 @@ const guestPulling = (bytes: string, pulled: string[] = []): IPlatform => {
     writeSync(hostFd, bytes)
     return COPY_COMPLETE
   }
-  return {...untouchedPlatform, guest: {...untouchedPlatform.guest, pull}}
+  return {...noVmsPlatform, guest: {...noVmsPlatform.guest, pull}}
 }
 
 const pullCommand = (to: string | undefined): Extract<Command, {kind: 'pull'}> => ({kind: 'pull', id: MAC_7, path: '/tmp/shot.png', to})
@@ -1168,7 +1260,7 @@ describe('execute pull', () => {
   test('exits 64 and never reads the guest when --to is outside every root', async () => {
     const world = pullWorld()
     try {
-      const error = await rejectionOf(() => execute(pullCommand(world.base), {}, profileWithRoots([]), untouchedPlatform, {guard: () => {}, pullDir: world.pullDir}))
+      const error = await rejectionOf(() => execute(pullCommand(world.base), {}, profileWithRoots([]), noVmsPlatform, {guard: () => {}, pullDir: world.pullDir}))
       expect(error.exitCode).toBe(EXIT.usage)
       expect(error.message).toContain(world.base)
     } finally {
@@ -1180,7 +1272,7 @@ describe('execute pull', () => {
     const world = pullWorld()
     try {
       const command: Extract<Command, {kind: 'pull'}> = {kind: 'pull', id: MAC_7, path: '/tmp/x/.GIT', to: world.pullDir}
-      const error = await rejectionOf(() => execute(command, {}, profileWithRoots([]), untouchedPlatform, {guard: () => {}, pullDir: world.pullDir}))
+      const error = await rejectionOf(() => execute(command, {}, profileWithRoots([]), noVmsPlatform, {guard: () => {}, pullDir: world.pullDir}))
       expect(error.exitCode).toBe(EXIT.usage)
     } finally {
       world.cleanup()
@@ -1192,9 +1284,9 @@ describe('execute pull', () => {
     const root = join(world.base, 'review')
     mkdirSync(root)
     try {
-      const error = await rejectionOf(() => execute(pullCommand(root), {}, badProfile, untouchedPlatform, {guard: () => {}, pullDir: world.pullDir}))
+      const error = await rejectionOf(() => execute(pullCommand(root), {}, badProfile, noVmsPlatform, {guard: () => {}, pullDir: world.pullDir}))
       expect(error.exitCode).toBe(EXIT.usage)
-      const warnings = await captured('error', () => execute(pullCommand(root), {}, badProfile, untouchedPlatform, {guard: () => {}, pullDir: world.pullDir}))
+      const warnings = await captured('error', () => execute(pullCommand(root), {}, badProfile, noVmsPlatform, {guard: () => {}, pullDir: world.pullDir}))
       expect(warnings.filter(line => line.startsWith('WARNING:'))).toEqual([
         `WARNING: the vm profile /p is invalid: not JSON; vm pull --to accepts only ${world.pullDir} until the profile is fixed`
       ])
@@ -1220,7 +1312,7 @@ describe('execute push', () => {
         pushed.push(`${vm} ${file.name} ${readFileSync(file.fd, 'utf8')} ${String(guestDir)}`)
         return '/Users/admin/xfer/shot.png'
       }
-      const platform: IPlatform = {...untouchedPlatform, guest: {...untouchedPlatform.guest, push}}
+      const platform: IPlatform = {...noVmsPlatform, guest: {...noVmsPlatform.guest, push}}
       const printed = await captured('log', () => execute({kind: 'push', id: MAC_7, name: 'shot.png'}, {}, noProfile, platform, {guard: () => {}, pullDir: world.pullDir}))
       expect(pushed).toEqual(['pr-qa-7-mac shot.png inbox bytes undefined'])
       expect(printed).toEqual(['/Users/admin/xfer/shot.png'])
@@ -1242,7 +1334,7 @@ describe('execute push', () => {
         sent.push(readFileSync(file.fd, 'utf8'))
         return '/Users/admin/xfer/shot.png'
       }
-      const platform: IPlatform = {...untouchedPlatform, guest: {...untouchedPlatform.guest, push}}
+      const platform: IPlatform = {...noVmsPlatform, guest: {...noVmsPlatform.guest, push}}
       await captured('log', () => execute({kind: 'push', id: MAC_7, name: 'shot.png'}, {}, noProfile, platform, {guard: () => {}, pullDir: world.pullDir}))
       expect(sent).toEqual(['inbox bytes'])
     } finally {
@@ -1255,7 +1347,7 @@ describe('execute push', () => {
     try {
       writeFileSync(join(world.base, 'secret'), 'x')
       symlinkSync(join(world.base, 'secret'), join(inboxIn(world), 'shot.png'))
-      const error = await rejectionOf(() => execute({kind: 'push', id: MAC_7, name: 'shot.png'}, {}, noProfile, untouchedPlatform, {guard: () => {}, pullDir: world.pullDir}))
+      const error = await rejectionOf(() => execute({kind: 'push', id: MAC_7, name: 'shot.png'}, {}, noProfile, noVmsPlatform, {guard: () => {}, pullDir: world.pullDir}))
       expect(error.exitCode).toBe(EXIT.usage)
     } finally {
       world.cleanup()
@@ -1329,5 +1421,92 @@ describe('vm up interrupted by a real signal', () => {
       expect({signal: ended.signal, stderr: ended.stderr}).toEqual({signal: 'SIGINT', stderr: teardownLine('SIGINT')})
       expect(leftovers(dir)).toEqual({vms: [], leases: [], pull: [], steps: []})
     })
+  })
+})
+
+describe('execute on a VM that the installed vm started under the bare name', () => {
+  const platformSeeing = (vms: FakeVms, guest: Partial<IPlatform['guest']>, recorder: Partial<IPlatform['recorder']> = {}): IPlatform => ({
+    ...untouchedPlatform,
+    hypervisor: fakeHypervisor(vms),
+    guest: {...untouchedPlatform.guest, ...guest},
+    recorder: {...untouchedPlatform.recorder, ...recorder}
+  })
+  const seen = (): {names: string[]; push: (vm: string) => void} => {
+    const names: string[] = []
+    return {names, push: vm => void names.push(vm)}
+  }
+  const BARE_ONLY: FakeVms = new Map([['pr-qa-7', 'running']])
+  const BOTH: FakeVms = new Map([
+    ['pr-qa-7', 'running'],
+    ['pr-qa-7-mac', 'running']
+  ])
+
+  test('exec reaches the bare VM, and the new VM when both exist', async () => {
+    for (const [vms, expected] of [[BARE_ONLY, 'pr-qa-7'], [BOTH, 'pr-qa-7-mac']] as const) {
+      const log = seen()
+      const guest = {
+        exec: async (vm: string) => {
+          log.push(vm)
+          return {code: 0, stdoutClosed: false}
+        }
+      }
+      await execute({kind: 'exec', id: MAC_7, commandLine: 'ls', target: {platform: 'mac'}}, {}, noProfile, platformSeeing(vms, guest), {guard: () => {}})
+      expect(log.names).toEqual([expected])
+    }
+  })
+
+  test('pull reaches the bare VM and names the file after it', async () => {
+    const world = pullWorld()
+    try {
+      const log = seen()
+      const pull: IPlatform['guest']['pull'] = (vm, _path, hostFd) => {
+        log.push(vm)
+        writeSync(hostFd, 'bytes')
+        return COPY_COMPLETE
+      }
+      const printed = await captured('log', () => execute(pullCommand(undefined), {}, noProfile, platformSeeing(BARE_ONLY, {pull}), {guard: () => {}, pullDir: world.pullDir}))
+      expect(log.names).toEqual(['pr-qa-7'])
+      expect(printed).toEqual([join(world.pullDir, 'pr-qa-7-shot.png')])
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('push reads the inbox of the bare VM and reaches it', async () => {
+    const world = pullWorld()
+    try {
+      mkdirSync(inboxDir('pr-qa-7', world.pullDir), {recursive: true})
+      writeFileSync(join(inboxDir('pr-qa-7', world.pullDir), 'shot.png'), 'bytes')
+      const log = seen()
+      const push: IPlatform['guest']['push'] = vm => {
+        log.push(vm)
+        return '/guest/shot.png'
+      }
+      await captured('log', () => execute({kind: 'push', id: MAC_7, name: 'shot.png'}, {}, noProfile, platformSeeing(BARE_ONLY, {push}), {guard: () => {}, pullDir: world.pullDir}))
+      expect(log.names).toEqual(['pr-qa-7'])
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('record-start, record-mark, and browser reach the bare VM', async () => {
+    const log = seen()
+    const recorder = {
+      start: (vm: string) => (log.push(vm), 0),
+      mark: (vm: string) => (log.push(vm), 0)
+    }
+    const guest = {browser: async (vm: string) => (log.push(vm), 0)}
+    const platform = platformSeeing(BARE_ONLY, guest, recorder)
+    await execute({kind: 'record-start', id: MAC_7, step: '1', caption: 'c'}, {}, noProfile, platform, {guard: () => {}})
+    await execute({kind: 'record-mark', id: MAC_7, mark: 'note', text: 't'}, {}, noProfile, platform, {guard: () => {}})
+    await execute({kind: 'browser', id: MAC_7}, {}, noProfile, platform, {guard: () => {}})
+    expect(log.names).toEqual(['pr-qa-7', 'pr-qa-7', 'pr-qa-7'])
+  })
+
+  test('a win id never asks the hypervisor for the bare VM', async () => {
+    const log = seen()
+    const guest = {browser: async (vm: string) => (log.push(vm), 0)}
+    await execute({kind: 'browser', id: WIN_7}, {}, noProfile, {...platformSeeing(BARE_ONLY, guest), hypervisor: untouchedPlatform.hypervisor, name: 'win'}, {guard: () => {}})
+    expect(log.names).toEqual(['pr-qa-7-win'])
   })
 })

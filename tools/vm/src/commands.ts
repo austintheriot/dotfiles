@@ -8,7 +8,7 @@ import {baseMigration} from './base-migration'
 import {planImageBuild} from './image/plan'
 import type {StepPolicy} from './image/steps'
 import {loadSession} from './image/session-store'
-import {BOOTED_MAC_AUDIO, baseState, confirmStopped, describeVms, formatVmList, planRestart, restartLease, type LeaseRequest, type Owner, type StoredLease} from './lease'
+import {BOOTED_MAC_AUDIO, baseState, confirmStopped, describeVms, formatVmList, planRestart, resolveVm, restartLease, type LeaseRequest, type Owner, type StoredLease} from './lease'
 import {
   admitRelaunch,
   createLedger,
@@ -168,14 +168,14 @@ function readOwnershipOrRefuse(vm: string, env: Env, hypervisor: IHypervisor, sh
   }
 }
 
-function renewLease(id: VmId, env: Env, hypervisor: IHypervisor, shell: LeaseShell): Owner | undefined {
-  const vm = vmName(id)
-  const {vms, leases, caller} = readOwnershipOrRefuse(vm, env, hypervisor, shell)
+function renewLease(id: VmId, env: Env, hypervisor: IHypervisor, shell: LeaseShell): {owner: Owner | undefined; vm: string} {
+  const {vms, leases, caller} = readOwnershipOrRefuse(vmName(id), env, hypervisor, shell)
   const plan = planRestart(id, vms, leases, caller.table, caller.owner)
+  const vm = resolveVm(id, vms)
   if (plan.kind === 'missing') throw new VmError(`${vm} does not exist; run vm up ${id.pr} ${id.platform} <worktree>`, EXIT.noInput)
   if (plan.kind === 'refused') throw new VmError(`refusing ${vm}: ${plan.reason}`, EXIT.inUse)
   shell.store.write(restartLease(id, leases, caller.owner, macRequest(id.pr)))
-  return caller.owner
+  return {owner: caller.owner, vm: plan.vm}
 }
 
 // The admission lock spans the admission decision, the stop, and the launch, so no vm up takes the guest this restart frees
@@ -190,23 +190,21 @@ export async function restart(
   hypervisors: Hypervisors = hypervisorOf(platform)
 ): Promise<void> {
   requireMac(id, 'restart')
-  const vm = vmName(id)
   const {hypervisor} = platform
-  const owner = shell.lock.hold(id, () => renewLease(id, env, hypervisor, shell))
+  const {owner, vm} = shell.lock.hold(id, () => renewLease(id, env, hypervisor, shell))
   platform.guest.sync(vm)
   await shell.admission(async () => {
     admitRelaunch(id, owner, {capacity: platform.capacity}, hypervisors, shell)
-    relaunch(hypervisor, id, window)
+    relaunch(hypervisor, vm, window)
   })
   await hypervisor.waitForAgent(vm)
   console.log(`${vm} restarted, ~/wt kept`)
   platform.guest.prepare(vm, guestSetup(profile, false))
 }
 
-function relaunch(hypervisor: IHypervisor, id: VmId, window: boolean): void {
-  const vm = vmName(id)
+function relaunch(hypervisor: IHypervisor, vm: string, window: boolean): void {
   const stop = hypervisor.stop(vm)
-  const stopped = confirmStopped(id, hypervisor.listVms(), stop)
+  const stopped = confirmStopped(vm, hypervisor.listVms(), stop)
   if (!stopped.ok) throw new VmError(`could not restart ${vm}: ${stopped.reason}`, EXIT.unavailable)
   hypervisor.launch(vm, {window, network: 'isolated'})
 }
@@ -218,10 +216,11 @@ const DOWN_SHELL: DownShell = {...FILE_SHELL, slots: FILE_SLOTS, pullDir: PULL_D
 // The owner check and the release run under one lock, so no other command of this vm takes the lease between them.
 export function down(hypervisor: IHypervisor, id: VmId, env: Env, shell: DownShell = DOWN_SHELL): void {
   requireMac(id, 'down')
-  const vm = vmName(id)
   shell.lock.hold(id, () => {
     const checked = guardOwner(id, env, shell)
-    const exists = hypervisor.listVms().some(entry => entry.name === vm)
+    const vms = hypervisor.listVms()
+    const vm = resolveVm(id, vms)
+    const exists = vms.some(entry => entry.name === vm)
     const held = holdingsOf({vm, clone: exists, leases: checked, slots: shell.slots.read().filter(slot => slot.vm === vm), pullDir: shell.pullDir})
     const [failure] = applyTeardown(teardownPlan(held.acquired), {vm, hypervisor, held}, shell)
     if (failure !== undefined) throw new VmError(failure.reason, failure.code)
@@ -242,9 +241,11 @@ function hostRootsOf(loadProfile: () => Profile, pullDir: string): readonly stri
 
 type PullRequest = {path: string; to: string | undefined; loadProfile: () => Profile; pullDir: string}
 
+const vmOf = (platform: IPlatform, id: VmId): string => (id.platform === 'mac' ? resolveVm(id, platform.hypervisor.listVms()) : vmName(id))
+
 function pull(platform: IPlatform, id: VmId, request: PullRequest): void {
   const {path, to, loadProfile, pullDir} = request
-  const vm = vmName(id)
+  const vm = vmOf(platform, id)
   const name = requireFileName(to === undefined ? `${vm}-${basename(path)}` : basename(path))
   const dir = confinedPullDir(to, to === undefined ? [] : hostRootsOf(loadProfile, pullDir), pullDir)
   writeNoFollow(dir, name, hostFd => platform.guest.pull(vm, path, hostFd))
@@ -253,7 +254,7 @@ function pull(platform: IPlatform, id: VmId, request: PullRequest): void {
 }
 
 function push(platform: IPlatform, id: VmId, name: string, to: string | undefined, pullDir: string): void {
-  const vm = vmName(id)
+  const vm = vmOf(platform, id)
   console.log(withInboxFile(vm, name, pullDir, file => platform.guest.push(vm, file, to)))
 }
 
@@ -268,7 +269,7 @@ export function orderedSegments(files: readonly string[], segmentIndex: IPlatfor
 }
 
 function renderStep(platform: IPlatform, id: VmId, dir: string): number {
-  const vm = vmName(id)
+  const vm = vmOf(platform, id)
   const recording = join(dir, 'recording.json')
   if (!existsSync(recording)) throw new VmError(`no kept sources in ${dir}`, EXIT.noInput)
   const movies = orderedSegments(readdirSync(dir), platform.recorder.segmentIndex).map(file => join(dir, file))
@@ -284,7 +285,7 @@ function list(hypervisor: IHypervisor): void {
 }
 
 async function exec(platform: IPlatform, id: VmId, commandLine: string): Promise<number> {
-  const vm = vmName(id)
+  const vm = vmOf(platform, id)
   const result = await platform.guest.exec(vm, {commandLine, cwd: 'checkout', stdinPiped: hostStdinCarriesData()})
   if (shouldDiagnoseNetwork(result)) {
     const diagnosis = platform.guest.explainExecFailure(vm)
@@ -449,17 +450,17 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       push(platform, command.id, command.name, command.to, pullDir)
       return 0
     case 'record-start':
-      return platform.recorder.start(vmName(command.id), command.step, command.caption)
+      return platform.recorder.start(vmOf(platform, command.id), command.step, command.caption)
     case 'record-stop':
-      return renderStep(platform, command.id, platform.recorder.stop(vmName(command.id)))
+      return renderStep(platform, command.id, platform.recorder.stop(vmOf(platform, command.id)))
     case 'record-rerender':
-      return renderStep(platform, command.id, join(videoDir(vmName(command.id)), `step-${command.step}`))
+      return renderStep(platform, command.id, join(videoDir(vmOf(platform, command.id)), `step-${command.step}`))
     case 'record-mark':
-      return platform.recorder.mark(vmName(command.id), command.mark, command.text)
+      return platform.recorder.mark(vmOf(platform, command.id), command.mark, command.text)
     case 'record-pause':
-      return platform.recorder.pause(vmName(command.id), command.reason)
+      return platform.recorder.pause(vmOf(platform, command.id), command.reason)
     case 'record-resume':
-      return platform.recorder.resume(vmName(command.id))
+      return platform.recorder.resume(vmOf(platform, command.id))
     case 'restart':
       await restart(platform, command.id, command.window, env, readProfile(), FILE_UP_SHELL, hypervisors)
       return 0
@@ -467,7 +468,7 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       down(platform.hypervisor, command.id, env)
       return 0
     case 'browser':
-      return platform.guest.browser(vmName(command.id))
+      return platform.guest.browser(vmOf(platform, command.id))
     case 'list':
       if (command.json) throw new VmError('vm list --json is not available in this build', EXIT.unavailable)
       list(platform.hypervisor)
@@ -499,7 +500,7 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       const stored = loadSession()
       if (stored.kind === 'missing') throw new VmError('no stored Google session: run vm image signin mac', EXIT.noInput)
       if (stored.kind === 'invalid') throw new VmError(`stored Google session not usable: ${stored.reason}. Run vm image signin mac`, EXIT.noInput)
-      platform.guest.injectSession(vmName(command.id), stored.record.cookies, {port: command.port, url: command.url})
+      platform.guest.injectSession(vmOf(platform, command.id), stored.record.cookies, {port: command.port, url: command.url})
       console.log(`wrote ${stored.record.cookies.length} Google cookies into the Electron app on port ${command.port}`)
       return 0
     }

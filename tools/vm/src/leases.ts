@@ -16,6 +16,7 @@ import {
   planAbandoned,
   planReclaim,
   prAndPlatform,
+  resolveVm,
   sameVmId,
   shouldRelease,
   staleLeases,
@@ -499,9 +500,10 @@ export function admitRelaunch(id: VmId, owner: Owner | undefined, limits: Limits
   const target = hypervisors[id.platform]
   if (target === undefined) throw new VmError(`vm restart has no hypervisor for ${id.platform}`, EXIT.unavailable)
   const vms = target.listVms()
-  if (holdsGuest(vms.find(entry => entry.name === vmName(id))?.state ?? 'missing')) return
+  const vm = resolveVm(id, vms)
+  if (holdsGuest(vms.find(entry => entry.name === vm)?.state ?? 'missing')) return
   const decision = decide(id, owner, limits, vms, hypervisors, shell)
-  if (decision.kind === 'refuse') throw refusal(vmName(id), decision)
+  if (decision.kind === 'refuse') throw refusal(vm, decision)
 }
 
 type Admission = {request: UpRequest; owner: Owner | undefined; admitter: Owner | undefined; hypervisors: Hypervisors; target: IHypervisor; placement: Placement; unreclaimed: ReadonlySet<string>; ledger: Ledger}

@@ -1,5 +1,5 @@
 import type {Point} from '../video/core'
-import type {MacHostFacts} from './doctor-core'
+import type {PlatformFacts} from './doctor-core'
 import type {InboxName} from './host-paths'
 import type {Audio} from './lease'
 
@@ -10,7 +10,7 @@ export type GuestRun = {code: number; stdoutClosed: boolean}
 export type GuestCommand = {commandLine: string; cwd: 'checkout' | 'home'; stdinPiped: boolean}
 export type GuestSetup = {freshClone: boolean; mediaOrigins: readonly string[]; inputShims: readonly string[]; audio: Audio}
 export type Capacity = {kind: 'guests'; max: number} | {kind: 'slots'}
-export type PlatformFacts = {platform: 'mac'; facts: MacHostFacts}
+export type {PlatformFacts}
 export type OsAction =
   | {kind: 'click'; point: Point; button: 'left' | 'right'; double: boolean; modifiers: string[]}
   | {kind: 'move'; point: Point}

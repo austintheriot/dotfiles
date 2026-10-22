@@ -16,6 +16,9 @@ const LEGACY_PATTERN = /^pr-qa-([1-9][0-9]*)$/
 
 export const isPlatformName = (value: string): value is PlatformName => PLATFORM_NAMES.some(name => name === value)
 
+export const notEnabledReason = (name: PlatformName): string => `the profile does not enable ${name}`
+export const unavailableReason = (name: PlatformName): string => `the ${name} platform is not available in this build`
+
 export function vmName(id: VmId): string {
   if (!Number.isSafeInteger(id.pr) || id.pr < 1) throw new VmError(`a PR number must be a positive integer, got ${id.pr}`, EXIT.usage)
   return `pr-qa-${id.pr}-${id.platform}`

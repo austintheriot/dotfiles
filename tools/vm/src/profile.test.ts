@@ -137,7 +137,7 @@ describe('an unreadable profile path', () => {
     expect(run(['list']).exitCode).toBe(0)
     const doctor = run(['doctor', 'win'])
     expect(doctor.exitCode).toBe(EXIT.config)
-    expect(doctor.stderr.toString()).toContain('EISDIR')
+    expect(doctor.stdout.toString()).toContain('EISDIR')
   })
 })
 

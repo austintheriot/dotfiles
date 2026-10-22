@@ -2,7 +2,7 @@ import type {MarkKind} from '../args'
 import type {CdpCookie} from '../image/session'
 import type {Markers, StepInputs, StepPolicy} from '../image/steps'
 import type {KeepCookie, PlatformProfile, WarmConfig} from '../profile-core'
-import type {PlatformName} from '../naming'
+import type {PlatformName, StepName} from '../naming'
 import type {Capacity, CopyComplete, GuestCommand, GuestRun, GuestSetup, HypervisorVm, InboxFile, OsAction, PlatformFacts, StopOutcome} from '../vm-types'
 
 export type ImageProfile = {
@@ -49,9 +49,16 @@ export interface IGuest {
   browser(vm: string): Promise<number>
 }
 
+// Creates one source file in a directory vm pinned, and fills it through the descriptor. name is one path component.
+export type SaveSource = (name: string, fill: (fd: number) => CopyComplete) => void
+export type StoppedRecording = {guestFiles: readonly string[]; logCount: number}
+
 export interface IRecorder {
-  start(vm: string, step: string, caption: string): number
-  stop(vm: string): string
+  start(vm: string, step: StepName, caption: string): number
+  // Stops the recording and saves every source through save. Deletes nothing in the guest, so a refused stop loses nothing.
+  stop(vm: string, save: SaveSource): StoppedRecording
+  // Deletes the guest files a stop listed, after vm kept the sources on the host.
+  discard(vm: string, guestFiles: readonly string[]): void
   pause(vm: string, reason: string): number
   resume(vm: string): number
   mark(vm: string, kind: MarkKind, text: string): number

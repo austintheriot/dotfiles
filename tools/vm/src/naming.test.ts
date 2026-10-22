@@ -1,7 +1,8 @@
 import {describe, expect, test} from 'bun:test'
 import {VmError} from './errors'
-import {PULL_DIR} from './config'
-import {baseName, LEGACY_BASE, legacyVmName, parseVmName, recordOutput, vmName, type PlatformName} from './naming'
+import {EXIT, PULL_DIR} from './config'
+import {vmErrorFrom} from './test-support/vm-error'
+import {baseName, LEGACY_BASE, legacyVmName, parseVmName, recordOutput, requireStepName, stepNameDecision, vmName, type PlatformName} from './naming'
 
 const PLATFORMS: PlatformName[] = ['mac', 'win']
 
@@ -27,13 +28,39 @@ describe('vmName and parseVmName', () => {
   }
 })
 
+describe('stepNameDecision', () => {
+  for (const step of ['1', '2a', 'open-settings', 'A'.repeat(32)]) {
+    test(`accepts ${step}`, () => {
+      expect(stepNameDecision(step)).toEqual({ok: true, step: requireStepName(step)})
+    })
+  }
+
+  for (const step of ['', '../victim', 'x/../../../../Users/someone', '/Users/someone', 'a b', 'a.b', 'step\n', 'A'.repeat(33)]) {
+    test(`refuses ${JSON.stringify(step)}, so no host path can leave the video directory`, () => {
+      expect(stepNameDecision(step)).toEqual({ok: false, reason: `a step name is 1 to 32 letters, digits, or dashes, got ${JSON.stringify(step)}`})
+    })
+  }
+
+  test('refuses a value that is not a string', () => {
+    for (const value of [1, undefined, null, {step: '1'}]) expect(stepNameDecision(value).ok).toBe(false)
+  })
+
+  test('requireStepName exits 64 for a bad name', () => {
+    expect(vmErrorFrom(() => requireStepName('../x')).exitCode).toBe(EXIT.usage)
+  })
+})
+
 describe('recordOutput', () => {
   test('names the step video after the VM', () => {
-    expect(recordOutput({pr: 7, platform: 'mac'}, '2a')).toBe(`${PULL_DIR}/pr-qa-7-mac-step-2a.mp4`)
+    expect(recordOutput({pr: 7, platform: 'mac'}, requireStepName('2a'))).toBe(`${PULL_DIR}/pr-qa-7-mac-step-2a.mp4`)
   })
 
   test('differs between platforms for one PR and step', () => {
-    expect(recordOutput({pr: 7, platform: 'win'}, '2a')).not.toBe(recordOutput({pr: 7, platform: 'mac'}, '2a'))
+    expect(recordOutput({pr: 7, platform: 'win'}, requireStepName('2a'))).not.toBe(recordOutput({pr: 7, platform: 'mac'}, requireStepName('2a')))
+  })
+
+  test('writes under the pull directory it is given', () => {
+    expect(recordOutput({pr: 7, platform: 'mac'}, requireStepName('2a'), '/tmp/elsewhere')).toBe('/tmp/elsewhere/pr-qa-7-mac-step-2a.mp4')
   })
 })
 

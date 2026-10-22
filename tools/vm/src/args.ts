@@ -2,7 +2,7 @@ import {Argument, Command as Program, CommanderError, InvalidArgumentError, Opti
 import manifest from '../package.json'
 import {ELECTRON_PORT} from './config'
 import type {Audio} from './lease'
-import {isPlatformName, PLATFORM_NAMES, type PlatformName, type VmId} from './naming'
+import {isPlatformName, PLATFORM_NAMES, stepNameDecision, type PlatformName, type StepName, type VmId} from './naming'
 import {NOTE_MAX, textLength} from '../video/core'
 
 export const VERSION = manifest.version
@@ -15,9 +15,9 @@ export type Command =
   | {kind: 'exec'; id: VmId; commandLine: string; target: ExecTarget}
   | {kind: 'pull'; id: VmId; path: string; to: string | undefined}
   | {kind: 'push'; id: VmId; name: string; to?: string}
-  | {kind: 'record-start'; id: VmId; step: string; caption: string}
+  | {kind: 'record-start'; id: VmId; step: StepName; caption: string}
   | {kind: 'record-stop'; id: VmId}
-  | {kind: 'record-rerender'; id: VmId; step: string}
+  | {kind: 'record-rerender'; id: VmId; step: StepName}
   | {kind: 'record-mark'; id: VmId; mark: MarkKind; text: string}
   | {kind: 'record-pause'; id: VmId; reason: string}
   | {kind: 'record-resume'; id: VmId}
@@ -79,9 +79,10 @@ function parsePort(value: string): number {
   return port
 }
 
-function parseStep(value: string): string {
-  if (!/^[A-Za-z0-9-]+$/.test(value)) throw new InvalidArgumentError(`step must be letters, digits, or dashes, got '${value}'`)
-  return value
+function parseStep(value: string): StepName {
+  const decision = stepNameDecision(value)
+  if (!decision.ok) throw new InvalidArgumentError(decision.reason)
+  return decision.step
 }
 
 function parseFileName(value: string): string {
@@ -198,7 +199,7 @@ function buildProgram(env: Record<string, string | undefined>, output: Output, e
     .description('start a full-screen recording of one Dev QA step')
     .addArgument(prArgument())
     .addArgument(platformArgument())
-    .argument('<step>', 'the step name: letters, digits, or dashes', parseStep)
+    .argument('<step>', 'the step name: 1 to 32 letters, digits, or dashes', parseStep)
     .argument('<caption>', 'the caption the video shows')
     .action((pr, platform, step, caption) => emit({kind: 'record-start', id: vmId(pr, platform), step, caption}))
   record

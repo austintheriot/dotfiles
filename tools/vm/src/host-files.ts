@@ -1,4 +1,4 @@
-import {closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, type Stats} from 'node:fs'
+import {closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeSync, type Stats} from 'node:fs'
 import {randomBytes} from 'node:crypto'
 import {homedir} from 'node:os'
 import {basename, dirname, join} from 'node:path'
@@ -18,8 +18,9 @@ import {
   type DirectoryKind,
   type FileKind
 } from './host-paths'
+import {stepNameDecision, type StepName} from './naming'
 import {expandHome} from './profile-core'
-import type {CopyComplete, InboxFile} from './vm-types'
+import {COPY_COMPLETE, type CopyComplete, type InboxFile} from './vm-types'
 
 const errorCode = (error: unknown): string | undefined => (error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined)
 
@@ -280,4 +281,84 @@ export function removeVmDirectory(path: string): void {
       if (!LEFT_IN_PLACE.includes(errorCode(error) ?? '')) throw error
     }
   })
+}
+
+const VIDEO_SOURCES = 'incoming'
+const STARTED_STEP = 'started-step'
+
+export const videoDirName = (vm: string): string => `${vm}-video`
+
+// The agent can write under the pull directory, so the video directory is pinned like a pull target: a real directory, never a symlink.
+export function pinnedVideoDir(vm: string, root: string = PULL_DIR): CanonicalDir {
+  const name = requireFileName(videoDirName(vm))
+  mkdirSync(root, {recursive: true})
+  requireRealDirectory(root)
+  makeDirectory(join(root, name), 0o755)
+  requireRealDirectory(join(root, name))
+  const canonicalRoot = realpathSync(root)
+  const decision = pullTargetDecision({canonicalDir: join(canonicalRoot, name), isDirectory: true, allowedRoots: [canonicalRoot]})
+  if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
+  return decision.dir
+}
+
+// Runs in the pinned directory. rmSync never follows a symlink inside the tree it deletes, and unlink deletes only the link.
+function removeEntry(entry: string): void {
+  const stats = lstatOrUndefined(entry)
+  if (stats === undefined) return
+  if (stats.isDirectory()) rmSync(entry, {recursive: true, force: true})
+  else unlinkSync(entry)
+}
+
+function readNoFollow(name: string, path: string): string | undefined {
+  let fd: number
+  try {
+    fd = openSync(name, READ_NO_FOLLOW)
+  } catch (error) {
+    if (isMissing(error)) return undefined
+    if (errorCode(error) === 'ELOOP') throw new VmError(`refusing to read ${path}: it is a symlink, and vm never follows one`, EXIT.usage)
+    throw error
+  }
+  try {
+    if (!fstatSync(fd).isFile()) throw new VmError(`refusing to read ${path}: it is not a regular file`, EXIT.usage)
+    return readFileSync(fd, 'utf8')
+  } finally {
+    closeSync(fd)
+  }
+}
+
+export function writeStartedStep(video: CanonicalDir, step: StepName): void {
+  writeNoFollow(video, requireFileName(STARTED_STEP), fd => {
+    writeSync(fd, step)
+    return COPY_COMPLETE
+  })
+}
+
+// Anything but a valid step name reads as no step, so a changed file can only make record stop refuse.
+export function readStartedStep(video: CanonicalDir): StepName | undefined {
+  const text = inDirectory(video, () => readNoFollow(STARTED_STEP, join(video, STARTED_STEP)))
+  const decision = stepNameDecision(text)
+  return decision.ok ? decision.step : undefined
+}
+
+export function freshSourcesDir(video: CanonicalDir): CanonicalDir {
+  inDirectory(video, () => {
+    removeEntry(VIDEO_SOURCES)
+    mkdirSync(VIDEO_SOURCES, {mode: 0o700})
+    enforce(realDirectory(VIDEO_SOURCES))
+  })
+  const decision = pullTargetDecision({canonicalDir: join(video, VIDEO_SOURCES), isDirectory: true, allowedRoots: [video]})
+  if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
+  return decision.dir
+}
+
+export const readSource = (sources: CanonicalDir, name: FileName): string | undefined => inDirectory(sources, () => readNoFollow(name, join(sources, name)))
+
+export function keepSources(video: CanonicalDir, step: StepName): string {
+  const kept = `step-${step}`
+  inDirectory(video, () => {
+    removeEntry(kept)
+    renameSync(VIDEO_SOURCES, kept)
+    removeEntry(STARTED_STEP)
+  })
+  return join(video, kept)
 }

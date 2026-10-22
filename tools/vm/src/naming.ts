@@ -50,4 +50,22 @@ export function baseName(platform: PlatformName, slot?: number): string {
   return `pr-qa-base-win-${slot}`
 }
 
-export const recordOutput = (id: VmId, step: string): string => join(PULL_DIR, `${vmName(id)}-step-${step}.mp4`)
+declare const stepNameBrand: unique symbol
+export type StepName = string & {readonly [stepNameBrand]: true}
+export type StepNameDecision = {ok: true; step: StepName} | {ok: false; reason: string}
+
+const STEP_PATTERN = /^[A-Za-z0-9-]{1,32}$/
+
+// Only stepNameDecision makes a StepName, so a holder has proof the step is one path component with no dot or slash.
+export function stepNameDecision(value: unknown): StepNameDecision {
+  if (typeof value === 'string' && STEP_PATTERN.test(value)) return {ok: true, step: value as StepName}
+  return {ok: false, reason: `a step name is 1 to 32 letters, digits, or dashes, got ${JSON.stringify(value)}`}
+}
+
+export function requireStepName(value: string): StepName {
+  const decision = stepNameDecision(value)
+  if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
+  return decision.step
+}
+
+export const recordOutput = (id: VmId, step: StepName, root: string = PULL_DIR): string => join(root, `${vmName(id)}-step-${step}.mp4`)

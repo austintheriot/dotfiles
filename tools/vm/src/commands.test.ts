@@ -10,7 +10,7 @@ import {inboxDir} from './host-paths'
 import {VmError} from './errors'
 import {leaseId, type Audio, type Lease, type Owner, type Proc, type StoredLease} from './lease'
 import {callerFrom} from './leases'
-import {vmName, type VmId} from './naming'
+import {requireStepName, vmName, type VmId} from './naming'
 import type {IHypervisor, IImageBuilder, IPlatform, ImageFacts, ImageRequest} from './platform/types'
 import {MAC_STEPS, type Markers, type StepPolicy} from './image/steps'
 import {createMemoryHypervisor} from './test-support/memory-hypervisor'
@@ -24,6 +24,7 @@ import {createMemoryAdmission, createMemoryLeases, createMemoryLock, createMemor
 import {vmErrorFrom} from './test-support/vm-error'
 import {COPY_COMPLETE, type GuestSetup, type VmState} from './vm-types'
 
+const STEP_1 = requireStepName('1')
 const MAC_1 = {pr: 1, platform: 'mac'} as const
 const MAC_7 = {pr: 7, platform: 'mac'} as const
 const MAC_12 = {pr: 12, platform: 'mac'} as const
@@ -922,7 +923,7 @@ const GUARDED: Exclude<Command, {kind: 'doctor'}>[] = [
   {kind: 'exec', id: MAC_7, commandLine: 'true', target: {platform: 'mac'}},
   {kind: 'pull', id: MAC_7, path: '/tmp/a', to: undefined},
   {kind: 'push', id: MAC_7, name: 'a.png'},
-  {kind: 'record-start', id: MAC_7, step: '1', caption: 'open'},
+  {kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'open'},
   {kind: 'record-stop', id: MAC_7},
   {kind: 'record-mark', id: MAC_7, mark: 'key', text: 'Enter'},
   {kind: 'record-pause', id: MAC_7, reason: 'human sign-in'},
@@ -935,7 +936,7 @@ const UNGUARDED: Exclude<Command, {kind: 'doctor'}>[] = [
   {kind: 'up', id: MAC_7, worktree: '/tmp/wt', window: false, audio: {mic: 'none', access: 'prompt'}},
   {kind: 'down', id: MAC_7},
   {kind: 'restart', id: MAC_7, window: false},
-  {kind: 'record-rerender', id: MAC_7, step: '1'},
+  {kind: 'record-rerender', id: MAC_7, step: STEP_1},
   {kind: 'list', json: false},
   {kind: 'image-build', platform: 'mac', checkout: undefined},
   {kind: 'image-provision', platform: 'mac'},
@@ -994,7 +995,7 @@ const untouchedPlatform: IPlatform = {
     performOs: unused('performOs'),
     browser: unused('browser')
   },
-  recorder: {start: unused('start'), stop: unused('stop'), pause: unused('pause'), resume: unused('resume'), mark: unused('mark'), segmentIndex: unused('segmentIndex')},
+  recorder: {start: unused('start'), stop: unused('stop'), discard: unused('discard'), pause: unused('pause'), resume: unused('resume'), mark: unused('mark'), segmentIndex: unused('segmentIndex')},
   image: {steps: [], session: unused('session'), runStep: unused('runStep')},
   doctorFacts: unused('doctorFacts')
 }
@@ -1602,6 +1603,7 @@ describe('execute on a VM that the installed vm started under the bare name', ()
   })
 
   test('record-start, record-mark, and browser reach the bare VM', async () => {
+    const world = pullWorld()
     const log = seen()
     const recorder = {
       start: (vm: string) => (log.push(vm), 0),
@@ -1609,10 +1611,14 @@ describe('execute on a VM that the installed vm started under the bare name', ()
     }
     const guest = {browser: async (vm: string) => (log.push(vm), 0)}
     const platform = platformSeeing(BARE_ONLY, guest, recorder)
-    await execute({kind: 'record-start', id: MAC_7, step: '1', caption: 'c'}, {}, noProfile, platform, {guard: () => {}})
-    await execute({kind: 'record-mark', id: MAC_7, mark: 'note', text: 't'}, {}, noProfile, platform, {guard: () => {}})
-    await execute({kind: 'browser', id: MAC_7}, {}, noProfile, platform, {guard: () => {}})
-    expect(log.names).toEqual(['pr-qa-7', 'pr-qa-7', 'pr-qa-7'])
+    try {
+      await execute({kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'c'}, {}, noProfile, platform, {guard: () => {}, pullDir: world.pullDir})
+      await execute({kind: 'record-mark', id: MAC_7, mark: 'note', text: 't'}, {}, noProfile, platform, {guard: () => {}})
+      await execute({kind: 'browser', id: MAC_7}, {}, noProfile, platform, {guard: () => {}})
+      expect(log.names).toEqual(['pr-qa-7', 'pr-qa-7', 'pr-qa-7'])
+    } finally {
+      world.cleanup()
+    }
   })
 
   test('a win id never asks the hypervisor for the bare VM', async () => {
@@ -1673,21 +1679,32 @@ describe('record and session commands on a bare-name VM', () => {
     }
   }
 
-  test('record-stop resolves once, so the recorder and the render name one VM', async () => {
+  test('record-stop resolves once, so the recorder and the kept sources name one VM', async () => {
     const world = bareThenStopped()
-    const stopped: string[] = []
-    const platform = world.platformFor({stop: vm => (stopped.push(vm), join(tmpdir(), 'vm-commands-no-such-video-dir'))})
-    const error = await rejectionOf(() => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, {guard: () => {}}))
-    expect(stopped).toEqual(['pr-qa-7'])
-    expect(world.lists()).toBe(1)
-    expect(error.exitCode).toBe(EXIT.noInput)
+    const files = pullWorld()
+    try {
+      const stopped: string[] = []
+      const platform = world.platformFor({stop: vm => (stopped.push(vm), {guestFiles: [], logCount: 0})})
+      const error = await rejectionOf(() => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, {guard: () => {}, pullDir: files.pullDir}))
+      expect(stopped).toEqual(['pr-qa-7'])
+      expect(world.lists()).toBe(1)
+      expect(error.exitCode).toBe(EXIT.dataErr)
+      expect(existsSync(join(files.pullDir, 'pr-qa-7-video'))).toBe(true)
+    } finally {
+      files.cleanup()
+    }
   })
 
   test('record-rerender looks in the video directory of the bare VM', async () => {
     const world = bareThenStopped()
-    const error = await rejectionOf(() => execute({kind: 'record-rerender', id: MAC_7, step: '1'}, {}, noProfile, world.platformFor({}), {guard: () => {}}))
-    expect(error.message).toContain('pr-qa-7-video')
-    expect(world.lists()).toBe(1)
+    const files = pullWorld()
+    try {
+      const error = await rejectionOf(() => execute({kind: 'record-rerender', id: MAC_7, step: STEP_1}, {}, noProfile, world.platformFor({}), {guard: () => {}, pullDir: files.pullDir}))
+      expect(error.message).toContain('pr-qa-7-video')
+      expect(world.lists()).toBe(1)
+    } finally {
+      files.cleanup()
+    }
   })
 
   for (const [label, command, recorder] of [
@@ -1717,3 +1734,119 @@ describe('record and session commands on a bare-name VM', () => {
     expect(injected).toEqual(['pr-qa-7'])
   })
 })
+
+describe('record stop keeps only the step that record start started', () => {
+  const recordingOf = (step: unknown) => JSON.stringify({step, caption: 'open', startedAt: 0})
+  type StopWorld = {pullDir: string; video: string; victim: string; discarded: string[][]; platform: (guestStep: unknown) => IPlatform; cleanup: () => void}
+
+  function stopWorld(): StopWorld {
+    const files = pullWorld()
+    const victim = join(files.base, 'victim')
+    mkdirSync(victim)
+    writeFileSync(join(victim, 'keep.txt'), 'keep')
+    const discarded: string[][] = []
+    const platform = (guestStep: unknown): IPlatform => ({
+      ...noVmsPlatform,
+      recorder: {
+        ...untouchedPlatform.recorder,
+        start: () => 0,
+        stop: (_vm, save) => {
+          save('recording.json', fd => (writeSync(fd, recordingOf(guestStep)), COPY_COMPLETE))
+          return {guestFiles: ['/Users/admin/Movies/step.mov'], logCount: 0}
+        },
+        discard: (_vm, guestFiles) => void discarded.push([...guestFiles])
+      }
+    })
+    return {pullDir: files.pullDir, video: join(files.pullDir, 'pr-qa-7-mac-video'), victim, discarded, platform, cleanup: files.cleanup}
+  }
+
+  const start = (world: StopWorld, platform: IPlatform) => execute({kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'open'}, {}, noProfile, platform, {guard: () => {}, pullDir: world.pullDir})
+  const stop = (world: StopWorld, platform: IPlatform) => rejectionOf(() => execute({kind: 'record-stop', id: MAC_7}, {}, noProfile, platform, {guard: () => {}, pullDir: world.pullDir}))
+
+  const GUEST_STEPS: [string, (world: StopWorld) => string][] = [
+    ['a ../ step', () => '../../victim'],
+    ['an absolute step', world => world.victim],
+    ['a different step', () => '2']
+  ]
+
+  test('a guest step that differs from the started step exits 65 and deletes nothing', async () => {
+    for (const [label, guestStep] of GUEST_STEPS) {
+      const world = stopWorld()
+      try {
+        const platform = world.platform(guestStep(world))
+        await start(world, platform)
+        mkdirSync(join(world.video, 'step-1'))
+        writeFileSync(join(world.video, 'step-1', 'earlier.txt'), 'earlier')
+        const error = await quietly(() => stop(world, platform))
+        expect({label, code: error.exitCode}).toEqual({label, code: EXIT.dataErr})
+        expect(error.message).toContain('vm kept nothing')
+        expect(readFileSync(join(world.victim, 'keep.txt'), 'utf8')).toBe('keep')
+        expect(readFileSync(join(world.video, 'step-1', 'earlier.txt'), 'utf8')).toBe('earlier')
+        expect(world.discarded).toEqual([])
+      } finally {
+        world.cleanup()
+      }
+    }
+  })
+
+  test('a started-step file changed to name a path exits 65 and deletes nothing', async () => {
+    const world = stopWorld()
+    try {
+      const platform = world.platform('../../victim')
+      await start(world, platform)
+      writeFileSync(join(world.video, 'started-step'), '../../victim')
+      const error = await quietly(() => stop(world, platform))
+      expect(error.exitCode).toBe(EXIT.dataErr)
+      expect(readFileSync(join(world.victim, 'keep.txt'), 'utf8')).toBe('keep')
+      expect(world.discarded).toEqual([])
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('record stop with no record start on this host exits 65 and keeps nothing', async () => {
+    const world = stopWorld()
+    try {
+      const error = await quietly(() => stop(world, world.platform('1')))
+      expect(error.exitCode).toBe(EXIT.dataErr)
+      expect(existsSync(join(world.video, 'step-1'))).toBe(false)
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('record start that the guest refuses records no step', async () => {
+    const world = stopWorld()
+    try {
+      const refusing: IPlatform = {...world.platform('1'), recorder: {...world.platform('1').recorder, start: () => 65}}
+      expect(await start(world, refusing)).toBe(65)
+      expect(existsSync(join(world.video, 'started-step'))).toBe(false)
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('record start refuses a symlinked video directory before the guest starts', async () => {
+    const world = stopWorld()
+    try {
+      symlinkSync(world.victim, world.video)
+      const starts: string[] = []
+      const platform: IPlatform = {...world.platform('1'), recorder: {...world.platform('1').recorder, start: vm => (starts.push(vm), 0)}}
+      const error = await rejectionOf(() => start(world, platform))
+      expect(error.exitCode).toBe(EXIT.usage)
+      expect(starts).toEqual([])
+      expect(readdirSync(world.victim)).toEqual(['keep.txt'])
+    } finally {
+      world.cleanup()
+    }
+  })
+})
+
+const quietly = async <Result>(action: () => Promise<Result>): Promise<Result> => {
+  const spy = spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    return await action()
+  } finally {
+    spy.mockRestore()
+  }
+}

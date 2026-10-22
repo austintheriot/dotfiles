@@ -3,7 +3,7 @@ import {basename, join} from 'node:path'
 import type {Command} from './args'
 import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
 import {parseCapacity, type WinCapacity} from './admission'
-import {baseName, LEGACY_BASE, legacyVmName, PLATFORM_NAMES, recordOutput, vmName, type PlatformName, type VmId} from './naming'
+import {baseName, LEGACY_BASE, legacyVmName, PLATFORM_NAMES, recordOutput, vmName, type PlatformName, type StepName, type VmId} from './naming'
 import {baseMigration} from './base-migration'
 import {planImageBuild} from './image/plan'
 import type {StepPolicy} from './image/steps'
@@ -37,10 +37,10 @@ import {hypervisorOf} from './platform/registry'
 import {DEFAULT_PROFILE, profileFor, type PlatformProfile, type Profile} from './profile-core'
 import {errorText, VmError} from './errors'
 import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn} from './proc'
-import {readRecordingStep} from './recording-step'
+import {keptStepDecision} from './recording-core'
 import type {GuestSetup, HypervisorVm} from './vm-types'
 import {fontCopies} from './fonts'
-import {confinedPullDir, createInbox, requireFileName, withInboxFile, writeNoFollow} from './host-files'
+import {confinedPullDir, createInbox, freshSourcesDir, keepSources, pinnedVideoDir, readSource, readStartedStep, requireFileName, withInboxFile, writeNoFollow, writeStartedStep} from './host-files'
 
 type Env = Record<string, string | undefined>
 
@@ -280,15 +280,36 @@ export function orderedSegments(files: readonly string[], segmentIndex: IPlatfor
     .map(segment => segment.file)
 }
 
-function renderStep(platform: IPlatform, id: VmId, dir: string, vm: string): number {
+function renderStep(platform: IPlatform, id: VmId, dir: string, step: StepName, vm: string, pullDir: string): number {
   const recording = join(dir, 'recording.json')
   if (!existsSync(recording)) throw new VmError(`no kept sources in ${dir}`, EXIT.noInput)
   const movies = orderedSegments(readdirSync(dir), platform.recorder.segmentIndex).map(file => join(dir, file))
-  const output = recordOutput(id, readRecordingStep(recording))
-  const rendered = run([process.execPath, join(VIDEO_DIR, 'render.ts'), recording, join(dir, 'timeline.jsonl'), fontsDir(vm), output, ...movies], {stdout: 'pipe', stderr: 'inherit'})
+  const output = recordOutput(id, step, pullDir)
+  const rendered = run([process.execPath, join(VIDEO_DIR, 'render.ts'), recording, join(dir, 'timeline.jsonl'), fontsDir(vm, pullDir), output, ...movies], {stdout: 'pipe', stderr: 'inherit'})
   process.stderr.write(rendered.stdout)
   if (rendered.code === 0) console.log(output)
   return rendered.code
+}
+
+// The host records the step it started, so the guest-written recording.json never picks a host path.
+function recordStart(platform: IPlatform, vm: string, step: StepName, caption: string, pullDir: string): number {
+  const video = pinnedVideoDir(vm, pullDir)
+  const code = platform.recorder.start(vm, step, caption)
+  if (code === 0) writeStartedStep(video, step)
+  return code
+}
+
+function recordStop(platform: IPlatform, id: VmId, vm: string, pullDir: string): number {
+  const video = pinnedVideoDir(vm, pullDir)
+  const started = readStartedStep(video)
+  const sources = freshSourcesDir(video)
+  const stopped = platform.recorder.stop(vm, (name, fill) => void writeNoFollow(sources, requireFileName(name), fill))
+  const decision = keptStepDecision(started, readSource(sources, requireFileName('recording.json')))
+  if (!decision.ok) throw new VmError(`${decision.reason}. The sources stay in ${sources}`, EXIT.dataErr)
+  const kept = keepSources(video, decision.step)
+  if (stopped.logCount > 0) console.error(`capture stop logs (cause still unknown): ${kept}/stop-*.log`)
+  platform.recorder.discard(vm, stopped.guestFiles)
+  return renderStep(platform, id, kept, decision.step, vm, pullDir)
 }
 
 export type CollectedVms = {vms: HypervisorVm[]; allFailed: boolean}
@@ -474,14 +495,12 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       push(platform, command.id, command.name, command.to, pullDir)
       return 0
     case 'record-start':
-      return platform.recorder.start(vmOf(platform, command.id), command.step, command.caption)
-    case 'record-stop': {
-      const vm = vmOf(platform, command.id)
-      return renderStep(platform, command.id, platform.recorder.stop(vm), vm)
-    }
+      return recordStart(platform, vmOf(platform, command.id), command.step, command.caption, pullDir)
+    case 'record-stop':
+      return recordStop(platform, command.id, vmOf(platform, command.id), pullDir)
     case 'record-rerender': {
       const vm = vmOf(platform, command.id)
-      return renderStep(platform, command.id, join(videoDir(vm), `step-${command.step}`), vm)
+      return renderStep(platform, command.id, join(videoDir(vm, pullDir), `step-${command.step}`), command.step, vm, pullDir)
     }
     case 'record-mark':
       return platform.recorder.mark(vmOf(platform, command.id), command.mark, command.text)

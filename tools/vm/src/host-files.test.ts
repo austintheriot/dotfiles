@@ -1,9 +1,10 @@
 import {describe, expect, test} from 'bun:test'
-import {existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
+import {existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT, fontsDir} from './config'
-import {createInbox, removeFonts, removeInbox, removeVmDirectory} from './host-files'
+import {createInbox, freshSourcesDir, keepSources, pinnedVideoDir, readStartedStep, removeFonts, removeInbox, removeVmDirectory, writeStartedStep} from './host-files'
+import {requireStepName} from './naming'
 import {inboxDir} from './host-paths'
 import {vmErrorFrom} from './test-support/vm-error'
 
@@ -233,6 +234,84 @@ describe('removeVmDirectory', () => {
       symlinkSync(tree.outside, tree.pullRoot)
       expect(vmErrorFrom(() => removeVmDirectory(join(tree.pullRoot, VM))).exitCode).toBe(EXIT.usage)
       expect(existsSync(join(tree.outside, VM))).toBe(true)
+    })
+  })
+})
+
+describe('the pinned video directory', () => {
+  const STEP_1 = requireStepName('1')
+  const videoOf = (tree: Tree) => join(tree.pullRoot, `${VM}-video`)
+
+  test('creates <vm>-video under the pull directory and returns its real path', () => {
+    withTree(tree => {
+      expect(String(pinnedVideoDir(VM, tree.pullRoot))).toBe(videoOf(tree))
+      expect(lstatSync(videoOf(tree)).isDirectory()).toBe(true)
+    })
+  })
+
+  test('refuses a video directory that is a symlink, and writes nothing where it points', () => {
+    withTree(tree => {
+      mkdirSync(tree.pullRoot)
+      symlinkSync(tree.outside, videoOf(tree))
+      const error = vmErrorFrom(() => pinnedVideoDir(VM, tree.pullRoot))
+      expect(error.exitCode).toBe(EXIT.usage)
+      expect(error.message).toContain('symlink')
+      expect(readdirSync(tree.outside)).toEqual([])
+    })
+  })
+
+  test('reads back the step vm record start wrote, and nothing when none was written', () => {
+    withTree(tree => {
+      const video = pinnedVideoDir(VM, tree.pullRoot)
+      expect(readStartedStep(video)).toBeUndefined()
+      writeStartedStep(video, STEP_1)
+      expect(readStartedStep(video)).toBe(STEP_1)
+    })
+  })
+
+  test('reads a started-step file that holds a path as no step, so a changed file cannot name a host path', () => {
+    withTree(tree => {
+      const video = pinnedVideoDir(VM, tree.pullRoot)
+      writeFileSync(join(video, 'started-step'), '../../outside')
+      expect(readStartedStep(video)).toBeUndefined()
+    })
+  })
+
+  test('keeps the sources as step-<step>, replaces an older copy of that step, and forgets the started step', () => {
+    withTree(tree => {
+      const video = pinnedVideoDir(VM, tree.pullRoot)
+      writeStartedStep(video, STEP_1)
+      mkdirSync(join(video, 'step-1'))
+      writeFileSync(join(video, 'step-1', 'old.txt'), 'old')
+      const work = freshSourcesDir(video)
+      writeFileSync(join(work, 'recording.json'), '{}')
+      expect(keepSources(video, STEP_1)).toBe(join(video, 'step-1'))
+      expect(readdirSync(join(video, 'step-1'))).toEqual(['recording.json'])
+      expect(readdirSync(video).sort()).toEqual(['step-1'])
+    })
+  })
+
+  test('replaces a symlink at step-<step> without following it', () => {
+    withTree(tree => {
+      writeFileSync(join(tree.outside, 'keep.txt'), 'keep')
+      const video = pinnedVideoDir(VM, tree.pullRoot)
+      symlinkSync(tree.outside, join(video, 'step-1'))
+      freshSourcesDir(video)
+      keepSources(video, STEP_1)
+      expect(lstatSync(join(video, 'step-1')).isDirectory()).toBe(true)
+      expect(readFileSync(join(tree.outside, 'keep.txt'), 'utf8')).toBe('keep')
+    })
+  })
+
+  test('starts each stop with an empty sources directory, and deletes a symlink there without following it', () => {
+    withTree(tree => {
+      writeFileSync(join(tree.outside, 'keep.txt'), 'keep')
+      const video = pinnedVideoDir(VM, tree.pullRoot)
+      symlinkSync(tree.outside, join(video, 'incoming'))
+      const work = freshSourcesDir(video)
+      expect(String(work)).toBe(join(video, 'incoming'))
+      expect(readdirSync(work)).toEqual([])
+      expect(readFileSync(join(tree.outside, 'keep.txt'), 'utf8')).toBe('keep')
     })
   })
 })

@@ -1,5 +1,6 @@
 import {describe, expect, test} from 'bun:test'
 import {hostMicRefusal, parseArgs, type Command} from './args'
+import {requireStepName} from './naming'
 
 const run = async (argv: string[], env: Record<string, string | undefined> = {}): Promise<Command> => {
   const parsed = await parseArgs(argv, env)
@@ -196,9 +197,9 @@ describe('parseArgs', () => {
   })
 
   test('record covers start, stop, rerender, and marks', async () => {
-    expect(await run(['record', 'start', '7', 'mac', '2a', 'Open a note'])).toEqual({kind: 'record-start', id: MAC_7, step: '2a', caption: 'Open a note'})
+    expect(await run(['record', 'start', '7', 'mac', '2a', 'Open a note'])).toEqual({kind: 'record-start', id: MAC_7, step: requireStepName('2a'), caption: 'Open a note'})
     expect(await run(['record', 'stop', '7', 'mac'])).toEqual({kind: 'record-stop', id: MAC_7})
-    expect(await run(['record', 'rerender', '7', 'win', '3'])).toEqual({kind: 'record-rerender', id: WIN_7, step: '3'})
+    expect(await run(['record', 'rerender', '7', 'win', '3'])).toEqual({kind: 'record-rerender', id: WIN_7, step: requireStepName('3')})
     expect(await run(['record', 'mark', '7', 'mac', 'key', 'Meta+n'])).toEqual({kind: 'record-mark', id: MAC_7, mark: 'key', text: 'Meta+n'})
     expect(await run(['record', 'mark', '7', 'mac', 'note', 'Dragged the file'])).toEqual({kind: 'record-mark', id: MAC_7, mark: 'note', text: 'Dragged the file'})
   })
@@ -214,7 +215,8 @@ describe('parseArgs', () => {
   })
 
   test('record refuses a step name that is not letters, digits, or dashes', async () => {
-    expect((await exit(['record', 'start', '7', 'mac', '../x', 'caption'])).stderr).toContain('step must be letters, digits, or dashes')
+    expect((await exit(['record', 'start', '7', 'mac', '../x', 'caption'])).stderr).toContain('a step name is 1 to 32 letters, digits, or dashes, got "../x"')
+    expect((await exit(['record', 'rerender', '7', 'mac', 'A'.repeat(33)])).code).toBe(64)
   })
 
   test('record refuses a mark kind other than key or note', async () => {

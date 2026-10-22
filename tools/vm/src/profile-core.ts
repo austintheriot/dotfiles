@@ -1,5 +1,6 @@
 import {isAbsolute, join} from 'node:path'
 import {z} from 'zod'
+import {hostRootOverlapDecision} from './host-paths'
 import type {Parsed} from './image/session'
 import {PLATFORM_NAMES, type PlatformName} from './naming'
 
@@ -66,7 +67,21 @@ export type KeepCookie = Profile['session']['keepCookies'][number]
 
 export const DEFAULT_PROFILE: Profile = Profile.parse({version: 1})
 
-export function parseProfile(text: string): Parsed<Profile> {
+// vm pull runs outside the agent sandbox, so a hostRoot that reaches a path on the deny list would let the agent write there.
+export type HostRootGuard = {home: string; denied: readonly string[]}
+
+export function parseProfile(text: string, guard: HostRootGuard): Parsed<Profile> {
+  const parsed = parseProfileShape(text)
+  if (!parsed.ok) return parsed
+  const overlaps = parsed.value.hostRoots.flatMap((root, index) => {
+    const decision = hostRootOverlapDecision(expandHome(root, guard.home), guard.denied)
+    return decision.ok ? [] : [`hostRoots.${index}: the host root ${root} overlaps ${decision.overlap}, which vm pull never writes`]
+  })
+  const [first] = overlaps
+  return first === undefined ? parsed : {ok: false, reason: first}
+}
+
+function parseProfileShape(text: string): Parsed<Profile> {
   let json: unknown
   try {
     json = JSON.parse(text)

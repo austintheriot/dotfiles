@@ -1,15 +1,17 @@
 import {closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeSync, type Stats} from 'node:fs'
 import {randomBytes} from 'node:crypto'
 import {homedir} from 'node:os'
-import {basename, dirname, join} from 'node:path'
-import {EXIT, fontsDir, PULL_DIR} from './config'
+import {basename, dirname, join, resolve} from 'node:path'
+import {EXIT, fontsDir, PULL_DIR, VM_ROOT} from './config'
 import {VmError} from './errors'
 import {
+  deniedPathDecision,
   fileNameDecision,
   fileTargetDecision,
   inboxDir,
   inboxFileDecision,
   placedFileDecision,
+  pullDenyList,
   pullTargetDecision,
   realDirectoryDecision,
   replaceTargetDecision,
@@ -82,9 +84,22 @@ export function canonicalPullDir(to: string | undefined, root: string = PULL_DIR
 // The roots exist only so a test can point at a temp tree. Production always confines to PULL_DIR and the profile's hostRoots.
 export function confinedPullDir(to: string | undefined, hostRoots: readonly string[], root: string = PULL_DIR, home: string = homedir()): CanonicalDir {
   const canonicalDir = canonicalPullDir(to, root)
+  const denied = deniedPullPaths(home)
+  for (const path of to === undefined ? [canonicalDir] : [resolve(to), canonicalDir]) enforce(deniedPathDecision(path, denied))
   const decision = pullTargetDecision({canonicalDir, isDirectory: statSync(canonicalDir).isDirectory(), allowedRoots: allowedRoots(hostRoots, root, home)})
   if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
   return decision.dir
+}
+
+// The shell rc files are files, so the directory check alone misses them: --to ~ with the guest name .zshrc names one.
+export function refuseDeniedPullFile(dir: CanonicalDir, name: FileName, home: string = homedir()): void {
+  enforce(deniedPathDecision(join(dir, name), deniedPullPaths(home)))
+}
+
+// A denied path can be a symlink, so the list holds both the path and its real path.
+function deniedPullPaths(home: string): string[] {
+  const listed = pullDenyList({home, vmRoots: [VM_ROOT]})
+  return [...listed, ...listed.flatMap(path => canonicalOrUndefined(path) ?? [])]
 }
 
 type TargetRule = typeof fileTargetDecision

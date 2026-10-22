@@ -1,7 +1,8 @@
 import {describe, expect, test} from 'bun:test'
 import {DEFAULT_PROFILE, enabledPlatforms, expandHome, parseProfile, profileFor, resolveProfilePath, type PlatformProfile, type Profile, type WarmConfig} from './profile-core'
 
-const parsed = (json: unknown) => parseProfile(JSON.stringify(json))
+const GUARD = {home: '/Users/qa', denied: ['/Users/qa/.cache/pr-review/vm-leases', '/Users/qa/.claude', '/Users/qa/.config', '/Users/qa/.zshrc']}
+const parsed = (json: unknown) => parseProfile(JSON.stringify(json), GUARD)
 
 const FULL = {
   version: 1,
@@ -46,7 +47,7 @@ describe('parseProfile', () => {
   })
 
   test('refuses text that is not JSON', () => {
-    expect(parseProfile('{')).toEqual({ok: false, reason: 'not JSON'})
+    expect(parseProfile('{', GUARD)).toEqual({ok: false, reason: 'not JSON'})
   })
 
   test('refuses a version it does not know', () => {
@@ -157,6 +158,23 @@ describe('platforms', () => {
     expect(parsed({version: 1, hostRoots: ['relative/dir']}).ok).toBe(false)
     expect(parsed({version: 1, hostRoots: ['~other']}).ok).toBe(false)
     expect(parsed({version: 1, hostRoots: ['~/ok', '/ok']}).ok).toBe(true)
+  })
+
+  const OVERLAPPING: [string, string, string][] = [
+    ['equals a denied directory', '~/.config', '/Users/qa/.config'],
+    ['sits inside a denied directory', '/Users/qa/.claude/local', '/Users/qa/.claude'],
+    ['contains the lease directory', '~/.cache/pr-review', '/Users/qa/.cache/pr-review/vm-leases'],
+    ['is the home directory, which holds every denied path', '~/', '/Users/qa/.cache/pr-review/vm-leases'],
+    ['contains every denied path', '/', '/Users/qa/.cache/pr-review/vm-leases']
+  ]
+  for (const [label, root, match] of OVERLAPPING) {
+    test(`refuses a hostRoot that ${label}, and names the overlap`, () => {
+      expect(parsed({version: 1, hostRoots: ['~/projects', root]})).toEqual({ok: false, reason: `hostRoots.1: the host root ${root} overlaps ${match}, which vm pull never writes`})
+    })
+  }
+
+  test('accepts a hostRoot next to a denied path', () => {
+    expect(parsed({version: 1, hostRoots: ['~/.cache/pr-review/shots', '~/.configs', '/srv/shared']}).ok).toBe(true)
   })
 
   test('lists the enabled platforms in a fixed order', () => {

@@ -2,7 +2,10 @@ import {homedir} from 'node:os'
 import {join} from 'node:path'
 
 export const PULL_DIR = '/tmp/pr-review-qa'
-export const LEASE_DIR = join(homedir(), '.cache/pr-review/vm-leases')
+export const leaseDirFor = (home: string): string => join(home, '.cache/pr-review/vm-leases')
+export const LEASE_DIR = leaseDirFor(homedir())
+// vm's own root. vm pull never writes in it, because vm runs this code outside the agent sandbox.
+export const VM_ROOT = join(import.meta.dir, '..')
 export const VIDEO_DIR = join(import.meta.dir, '..', 'video')
 
 export const SESSION_FILE = join(homedir(), '.config/vm/google-session.enc')

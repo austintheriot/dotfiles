@@ -41,7 +41,7 @@ import {keptStepDecision} from './recording-core'
 import type {GuestSetup, HypervisorVm} from './vm-types'
 import type {CanonicalDir} from './host-paths'
 import {fontCopies} from './fonts'
-import {confinedPullDir, createFontsDir, createInbox, createRenderDir, existingVideoDir, installFontFiles, keptStepDir, placeRenderedOutput, removeRenderDir, freshSourcesDir, keepSources, pinnedVideoDir, readSource, requireFileName, withInboxFile, writeNoFollow} from './host-files'
+import {confinedPullDir, createFontsDir, createInbox, createRenderDir, existingVideoDir, installFontFiles, keptStepDir, placeRenderedOutput, refuseDeniedPullFile, removeRenderDir, freshSourcesDir, keepSources, pinnedVideoDir, readSource, requireFileName, withInboxFile, writeNoFollow} from './host-files'
 
 type Env = Record<string, string | undefined>
 
@@ -278,6 +278,7 @@ function pull(platform: IPlatform, id: VmId, request: PullRequest): void {
   const dir = confinedPullDir(to, to === undefined ? [] : hostRootsOf(loadProfile, pullDir), pullDir)
   const vm = vmOf(platform, id)
   const name = named ?? requireFileName(`${vm}-${basename(path)}`)
+  refuseDeniedPullFile(dir, name)
   writeNoFollow(dir, name, hostFd => platform.guest.pull(vm, path, hostFd))
   // stdout keeps the path the caller named, not the canonical one (/tmp, not /private/tmp), so callers can match it.
   console.log(join(to ?? pullDir, name))

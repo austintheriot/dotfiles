@@ -1,7 +1,7 @@
 import {describe, expect, test} from 'bun:test'
 import {join} from 'node:path'
 import {PULL_DIR} from './config'
-import {fileNameDecision, fileTargetDecision, inboxDir, inboxFileDecision, pullTargetDecision, realDirectoryDecision, replaceTargetDecision, singleLinkFileDecision} from './host-paths'
+import {deniedPathDecision, fileNameDecision, fileTargetDecision, hostRootOverlapDecision, inboxDir, inboxFileDecision, pullTargetDecision, pullDenyList, realDirectoryDecision, replaceTargetDecision, singleLinkFileDecision} from './host-paths'
 
 const ROOTS = ['/tmp/pr-review-qa', '/Users/qa/projects']
 
@@ -163,4 +163,104 @@ describe('inboxFileDecision', () => {
     const decision = inboxFileDecision({...good, resolvedDir: '/Users/qa/.ssh'})
     expect(decision.ok ? 'allowed' : decision.reason).toContain('/Users/qa/.ssh')
   })
+})
+
+const HOME = '/Users/qa'
+const VM_ROOT = '/Users/qa/.worktrees/cfg/tools/vm'
+const DENIED = pullDenyList({home: HOME, vmRoots: [VM_ROOT]})
+
+describe('pullDenyList', () => {
+  test('names the lease directory, the vm roots, the install and config directories, and the shell rc files', () => {
+    expect(DENIED).toEqual([
+      '/Users/qa/.cache/pr-review/vm-leases',
+      '/Users/qa/tools/vm',
+      VM_ROOT,
+      '/Users/qa/.local/bin',
+      '/Users/qa/.bun',
+      '/Users/qa/Library/LaunchAgents',
+      '/Users/qa/.claude',
+      '/Users/qa/.config',
+      '/Users/qa/.zshrc',
+      '/Users/qa/.zprofile',
+      '/Users/qa/.bashrc',
+      '/Users/qa/.bash_profile',
+      '/Users/qa/.profile'
+    ])
+  })
+})
+
+describe('deniedPathDecision', () => {
+  const refused: [string, string][] = [
+    ['the lease directory', '/Users/qa/.cache/pr-review/vm-leases'],
+    ['a directory inside the lease directory', '/Users/qa/.cache/pr-review/vm-leases/sub'],
+    ['the installed vm root', '/Users/qa/tools/vm'],
+    ['a directory inside the running vm root', `${VM_ROOT}/src`],
+    ['~/.local/bin', '/Users/qa/.local/bin'],
+    ['a directory inside ~/.bun', '/Users/qa/.bun/bin'],
+    ['~/Library/LaunchAgents', '/Users/qa/Library/LaunchAgents'],
+    ['a directory inside ~/.config', '/Users/qa/.config/vm'],
+    ['~/.claude in another letter case', '/Users/qa/.CLAUDE/hooks'],
+    ['~/Library/LaunchAgents in another letter case', '/users/QA/library/launchagents'],
+    ['the target file ~/.zshrc', '/Users/qa/.zshrc'],
+    ['the target file ~/.bash_profile', '/Users/qa/.bash_profile'],
+    ['a path with a trailing slash', '/Users/qa/.bun/'],
+    ['a path with a dot segment', '/Users/qa/./.bun'],
+    ['a path inside a .git directory', '/Users/qa/projects/app/.git/hooks'],
+    ['a .git directory in another letter case', '/Users/qa/projects/app/.Git']
+  ]
+  for (const [label, path] of refused) {
+    test(`refuses ${label}`, () => {
+      const decision = deniedPathDecision(path, DENIED)
+      expect({label, ok: decision.ok}).toEqual({label, ok: false})
+      if (!decision.ok) expect(decision.reason).toStartWith(`refusing ${path}: `)
+    })
+  }
+
+  const accepted: [string, string][] = [
+    ['the pull directory', '/tmp/pr-review-qa'],
+    ['a project directory', '/Users/qa/projects/app'],
+    ['the home directory', '/Users/qa'],
+    ['a sibling whose name starts with a denied name', '/Users/qa/.bunny'],
+    ['a file next to an rc file', '/Users/qa/.zshrc.bak'],
+    ['another directory in ~/.cache/pr-review', '/Users/qa/.cache/pr-review/shots'],
+    ['a directory named like a .git file', '/Users/qa/projects/app/.github']
+  ]
+  for (const [label, path] of accepted) {
+    test(`accepts ${label}`, () => {
+      expect({label, decision: deniedPathDecision(path, DENIED)}).toEqual({label, decision: {ok: true}})
+    })
+  }
+
+  test('names the denied path in the reason', () => {
+    expect(deniedPathDecision('/Users/qa/.bun/bin', DENIED)).toEqual({ok: false, reason: 'refusing /Users/qa/.bun/bin: it is /Users/qa/.bun or inside it, and vm pull never writes there'})
+  })
+})
+
+describe('hostRootOverlapDecision', () => {
+  const refused: [string, string][] = [
+    ['a root equal to a denied directory', '/Users/qa/.config'],
+    ['a root inside a denied directory', '/Users/qa/.claude/local'],
+    ['a root that contains the lease directory', '/Users/qa/.cache/pr-review'],
+    ['a root that contains the rc files', '/Users/qa'],
+    ['the file system root', '/'],
+    ['a root that contains the vm root', '/Users/qa/.worktrees'],
+    ['a root in another letter case', '/users/qa/.CONFIG/vm'],
+    ['a root inside a .git directory', '/Users/qa/projects/app/.git']
+  ]
+  for (const [label, root] of refused) {
+    test(`refuses ${label}`, () => {
+      expect({label, ok: hostRootOverlapDecision(root, DENIED).ok}).toEqual({label, ok: false})
+    })
+  }
+
+  test('names the denied path that a root overlaps', () => {
+    expect(hostRootOverlapDecision('/Users/qa/.cache/pr-review', DENIED)).toEqual({ok: false, overlap: '/Users/qa/.cache/pr-review/vm-leases'})
+    expect(hostRootOverlapDecision('/Users/qa/app/.git', DENIED)).toEqual({ok: false, overlap: 'a .git directory'})
+  })
+
+  for (const root of ['/Users/qa/projects', '/Users/qa/.cache/pr-review/shots', '/tmp/pr-review-qa', '/Users/qa/.bunny']) {
+    test(`accepts the root ${root}`, () => {
+      expect(hostRootOverlapDecision(root, DENIED)).toEqual({ok: true})
+    })
+  }
 })

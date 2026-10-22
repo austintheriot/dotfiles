@@ -1,6 +1,7 @@
 import {existsSync, readFileSync} from 'node:fs'
 import {homedir} from 'node:os'
-import {EXIT} from './config'
+import {EXIT, VM_ROOT} from './config'
+import {pullDenyList} from './host-paths'
 import {VmError} from './errors'
 import type {PlatformName} from './naming'
 import type {Refusal} from './platform/registry'
@@ -15,7 +16,7 @@ function readProfile(env: Record<string, string | undefined>, home: string): Loa
   } catch (error) {
     return {kind: 'invalid', path, reason: `cannot read it: ${error instanceof Error ? error.message : String(error)}`}
   }
-  const parsed = parseProfile(text)
+  const parsed = parseProfile(text, {home, denied: pullDenyList({home, vmRoots: [VM_ROOT]})})
   return parsed.ok ? {profile: parsed.value, source: {kind: 'file', path}} : {kind: 'invalid', path, reason: parsed.reason}
 }
 

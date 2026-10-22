@@ -3,7 +3,7 @@ import {linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT} from './config'
-import {confinedPullDir, requireFileName, withInboxFile, writeNoFollow} from './host-files'
+import {confinedPullDir, refuseDeniedPullFile, requireFileName, withInboxFile, writeNoFollow} from './host-files'
 import type {IGuest} from './platform/types'
 import {COPY_COMPLETE, type CopyComplete} from './vm-types'
 import {vmErrorFrom} from './test-support/vm-error'
@@ -50,6 +50,63 @@ describe('confinedPullDir', () => {
         expect(error.exitCode).toBe(EXIT.usage)
         expect(error.message).toContain(join(tree.home, '.claude'))
       }
+    } finally {
+      tree.cleanup()
+    }
+  })
+
+  test('refuses a --to on the deny list even when a host root contains it, and names the denied path', () => {
+    const tree = makeTree()
+    try {
+      const denied = ['.config', '.bun/bin', 'Library/LaunchAgents', '.local/bin', '.cache/pr-review/vm-leases', 'tools/vm/src']
+      for (const path of denied) {
+        mkdirSync(join(tree.home, path), {recursive: true})
+        const error = vmErrorFrom(() => confinedPullDir(join(tree.home, path), ['~'], tree.pullRoot, tree.home))
+        expect({path, code: error.exitCode}).toEqual({path, code: EXIT.usage})
+        expect(error.message).toContain('vm pull never writes there')
+      }
+    } finally {
+      tree.cleanup()
+    }
+  })
+
+  test('refuses a --to symlink under a host root that resolves into a denied directory', () => {
+    const tree = makeTree()
+    try {
+      mkdirSync(join(tree.home, '.bun', 'bin'), {recursive: true})
+      const link = join(tree.home, 'projects', 'bin')
+      symlinkSync(join(tree.home, '.bun', 'bin'), link)
+      const error = vmErrorFrom(() => confinedPullDir(link, ['~/projects', '~/.bun'], tree.pullRoot, tree.home))
+      expect(error.exitCode).toBe(EXIT.usage)
+      expect(error.message).toContain(join(tree.home, '.bun'))
+    } finally {
+      tree.cleanup()
+    }
+  })
+
+  test('refuses a --to inside a denied directory that is a symlink to somewhere else', () => {
+    const tree = makeTree()
+    try {
+      const real = join(tree.home, 'dotfiles', 'config')
+      mkdirSync(join(real, 'vm'), {recursive: true})
+      symlinkSync(real, join(tree.home, '.config'))
+      const error = vmErrorFrom(() => confinedPullDir(join(real, 'vm'), ['~/dotfiles'], tree.pullRoot, tree.home))
+      expect(error.exitCode).toBe(EXIT.usage)
+      expect(error.message).toContain('vm pull never writes there')
+    } finally {
+      tree.cleanup()
+    }
+  })
+
+  test('refuses a pull file that is a shell rc file, and accepts another name in the same directory', () => {
+    const tree = makeTree()
+    try {
+      const home = confinedPullDir(tree.home, ['~'], tree.pullRoot, tree.home)
+      for (const name of ['.zshrc', '.zprofile', '.bashrc', '.bash_profile', '.profile', '.ZSHRC']) {
+        const error = vmErrorFrom(() => refuseDeniedPullFile(home, requireFileName(name), tree.home))
+        expect({name, code: error.exitCode}).toEqual({name, code: EXIT.usage})
+      }
+      expect(() => refuseDeniedPullFile(home, requireFileName('shot.png'), tree.home)).not.toThrow()
     } finally {
       tree.cleanup()
     }

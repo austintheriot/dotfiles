@@ -1,5 +1,5 @@
-import {join} from 'node:path'
-import {PULL_DIR} from './config'
+import {join, normalize} from 'node:path'
+import {leaseDirFor, PULL_DIR} from './config'
 
 export type FileKind = 'none' | 'regular' | 'hardlink' | 'symlink' | 'other'
 export type DirectoryKind = 'none' | 'directory' | 'symlink' | 'other'
@@ -26,6 +26,38 @@ const isGuardedName = (segment: string): boolean => GUARDED_NAMES.includes(segme
 export const inboxDir = (vm: string, root: string = PULL_DIR): string => join(root, vm, 'inbox')
 
 export const isInside = (path: string, root: string): boolean => path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`)
+
+const SHELL_RC_FILES = ['.zshrc', '.zprofile', '.bashrc', '.bash_profile', '.profile']
+const DENIED_HOME_DIRS = ['.local/bin', '.bun', 'Library/LaunchAgents', '.claude', '.config']
+
+// vm pull runs outside the agent sandbox. A write to one of these paths would let the agent change code or config that a
+// later unsandboxed process runs, so no --to and no hostRoot may reach them, whatever the profile says.
+export function pullDenyList(input: {home: string; vmRoots: readonly string[]}): string[] {
+  const {home, vmRoots} = input
+  return [leaseDirFor(home), join(home, 'tools/vm'), ...vmRoots, ...[...DENIED_HOME_DIRS, ...SHELL_RC_FILES].map(path => join(home, path))]
+}
+
+// APFS ignores letter case, so ~/.CLAUDE is ~/.claude. normalize removes dot segments and a trailing slash.
+const comparable = (path: string): string => {
+  const normalized = normalize(path).toLowerCase()
+  return normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized
+}
+const isInsideAnyCase = (path: string, root: string): boolean => isInside(comparable(path), comparable(root))
+const hasGitSegment = (path: string): boolean => path.split('/').some(segment => segment.toLowerCase() === '.git')
+
+export function deniedPathDecision(path: string, denied: readonly string[]): Decision {
+  if (hasGitSegment(path)) return {ok: false, reason: `refusing ${path}: it is inside a .git directory, and vm pull never writes there`}
+  const match = denied.find(entry => isInsideAnyCase(path, entry))
+  return match === undefined ? {ok: true} : {ok: false, reason: `refusing ${path}: it is ${match} or inside it, and vm pull never writes there`}
+}
+
+export type OverlapDecision = {ok: true} | {ok: false; overlap: string}
+
+export function hostRootOverlapDecision(root: string, denied: readonly string[]): OverlapDecision {
+  if (hasGitSegment(root)) return {ok: false, overlap: 'a .git directory'}
+  const match = denied.find(entry => isInsideAnyCase(root, entry) || isInsideAnyCase(entry, root))
+  return match === undefined ? {ok: true} : {ok: false, overlap: match}
+}
 
 export function fileNameDecision(name: string): NameDecision {
   if (name === '' || name === '.' || name === '..') return {ok: false, reason: `'${name}' is not a file name`}

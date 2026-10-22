@@ -33,6 +33,23 @@ describe('loadProfile', () => {
     expect(loaded.profile.worktree.paths).toEqual(['app', '.claude'])
   })
 
+  test('fails with the configuration exit code when a hostRoot overlaps a path that vm pull never writes', () => {
+    const path = file(JSON.stringify({version: 1, hostRoots: ['~/.claude']}))
+    const error = (() => {
+      try {
+        loadProfile({VM_PROFILE: path}, '/Users/qa')
+      } catch (thrown) {
+        return thrown
+      }
+      return undefined
+    })()
+    expect(error).toBeInstanceOf(VmError)
+    if (error instanceof VmError) {
+      expect(error.exitCode).toBe(EXIT.config)
+      expect(error.message).toBe(`the vm profile ${path} is invalid: hostRoots.0: the host root ~/.claude overlaps /Users/qa/.claude, which vm pull never writes`)
+    }
+  })
+
   test('fails with the configuration exit code and the path when the file is invalid', () => {
     const path = file('{"version": 1, "worktree": {"paths": []}}')
     let caught: unknown

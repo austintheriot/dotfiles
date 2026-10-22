@@ -21,9 +21,9 @@ import {
   type UpRequest
 } from './leases'
 import {baseName, vmName, type VmId} from './naming'
-import {ADMISSION_WAIT_MS, HOLDER_WORST_CASE_MS, RECLAIM_LIMIT} from './admission-budget'
+import {ADMISSION_WAIT_MS, HOLDER_WORST_CASE_MS, RECLAIM_LIMIT, VM_LOCK_POLL_MS, VM_LOCK_TIMEOUT_MS} from './admission-budget'
 import {createMacHypervisor} from './platform/mac/hypervisor'
-import {LAUNCH_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from './platform/time-bounds'
+import {LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from './platform/time-bounds'
 import type {Hypervisors, IHypervisor} from './platform/types'
 import {createFakeTart, type TartFailures} from './test-support/fake-tart'
 import {createMemoryHypervisor} from './test-support/memory-hypervisor'
@@ -551,6 +551,17 @@ describe('a finished up survives the next up after its vm up exited', () => {
         expect(world.slots.store.read().map(slot => slot.vm)).toEqual(platform === 'win' ? ['pr-qa-1-win', 'pr-qa-2-win'] : [])
       })
     }
+
+    test(`${platform}, owned, and the owner exited before the next up`, async () => {
+      const placement = platform === 'mac' ? MAC_PLACEMENT : winPlacement({kind: 'licensed', count: 2})
+      const world = setup({}, [], {owner: SELF, placement})
+      const upAs = (pr: number, upOwner: Owner | undefined, table: Proc[], up: Owner) =>
+        prepareLease(platform === 'mac' ? macRequest(pr) : winRequest(pr), () => upOwner, on(platform, world.hypervisor), placement, {...world.shell, readTable: () => table, selfPid: up.pid}, world.sinks.report)
+      await upAs(1, SELF, withUp(UP_ONE), UP_ONE)
+      await upAs(2, undefined, [...SESSION_EXITED, {pid: UP_TWO.pid, ppid: 1, started: STARTED, command: 'bun'}], UP_TWO)
+      expect(world.tart.table.get(`pr-qa-1-${platform}`)).toBe('running')
+      expect(heldLeases(world).map(entry => entry.file).sort()).toEqual([`pr-qa-1-${platform}.json`, `pr-qa-2-${platform}.json`])
+    })
   }
 })
 
@@ -592,6 +603,66 @@ describe('the reclaims of one admission', () => {
     await world.prepare(7)
     expect([...world.tart.table.keys()].filter(vm => vm !== 'pr-qa-7-mac')).toHaveLength(2)
     expect(world.sinks.notes.filter(note => note.startsWith('left ') && note.includes('for the next vm up'))).toHaveLength(2)
+  })
+
+  test('a candidate that the fresh read no longer finds spends a reclaim credit, so the fresh lists stop at the limit', async () => {
+    const pulls = Array.from({length: RECLAIM_LIMIT + 2}, (_unused, index) => 20 + index)
+    const world = setup(Object.fromEntries(pulls.map(pr => [`pr-qa-${pr}-mac`, 'stopped' as const])), pulls.map(exitedLease), {owner: SELF})
+    const lists = {count: 0}
+    const vanishing: IHypervisor = {
+      ...world.hypervisor,
+      listVms: () => {
+        lists.count += 1
+        const vms = world.hypervisor.listVms()
+        if (lists.count === 2) pulls.forEach(pr => world.tart.table.delete(`pr-qa-${pr}-mac`))
+        return vms
+      }
+    }
+    await world.prepareAs(macRequest(7), vanishing)
+    const claimAndScan = 2
+    const cloneDecision = 2
+    expect(lists.count - claimAndScan - cloneDecision).toBe(RECLAIM_LIMIT)
+    expect(world.sinks.notes.filter(note => note.startsWith('left ') && note.includes('for the next vm up'))).toHaveLength(2)
+  })
+
+  test('the holder worst case is what the slowest admission spends under the lock', async () => {
+    const winTart = createFakeTart({'pr-qa-21-win': 'stopped'}, {delete: 'fails-after-removing'})
+    const win = createMacHypervisor(winTart.runner, winTart)
+    const world = setup({'pr-qa-7-mac': 'stopped', 'pr-qa-20-mac': 'stopped'}, [stored(macLease(7, SELF)), exitedLease(20), stored({version: 2, platform: 'win', pr: 21, slot: 1, owner: DEAD, audio: WIN_AUDIO})], {
+      owner: SELF,
+      freshTable: WITH_ADMITTER,
+      tart: {delete: 'fails-after-removing', launch: 'hangs'}
+    })
+    const launchWindow = {from: 0, to: 0}
+    const launching: IHypervisor = {
+      ...world.hypervisor,
+      launch: (vm, options) => {
+        launchWindow.from = world.tart.bounds.length
+        try {
+          world.hypervisor.launch(vm, options)
+        } finally {
+          launchWindow.to = world.tart.bounds.length
+        }
+      }
+    }
+    const holds = {count: 0}
+    const countingLock = {
+      ...world.shell.lock,
+      hold: <Result>(id: VmId, body: () => Result): Result => {
+        holds.count += 1
+        return world.shell.lock.hold(id, body)
+      }
+    }
+    const refusal = await rejectionOf(() => prepareLease(macRequest(7), () => SELF, {mac: launching, win}, MAC_PLACEMENT, {...world.shell, lock: countingLock}, world.sinks.report))
+    expect(refusal.exitCode).toBe(EXIT.unavailable)
+    const outsideLaunch = [...world.tart.bounds.slice(0, launchWindow.from), ...world.tart.bounds.slice(launchWindow.to), ...winTart.bounds]
+    const boundOf = (verb: string) => outsideLaunch.filter(bound => bound.verb === verb).length
+    expect({list: boundOf('list'), stop: boundOf('stop'), delete: boundOf('delete'), clone: boundOf('clone'), holds: holds.count}).toEqual({list: 13, stop: 3, delete: 4, clone: 1, holds: 2})
+    const spentMs =
+      outsideLaunch.reduce((total, bound) => total + (bound.timeoutMs ?? Number.NaN), 0) +
+      (LAUNCH_TIMEOUT_MS + LAUNCH_POLL_MS + TART_LIST_TIMEOUT_MS) +
+      holds.count * (VM_LOCK_TIMEOUT_MS + VM_LOCK_POLL_MS)
+    expect(spentMs).toBe(HOLDER_WORST_CASE_MS)
   })
 
   test('the admission wait outlasts the worst case of one holder under the tart bounds', () => {

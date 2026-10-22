@@ -3,7 +3,7 @@ import {mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, wr
 import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {admit, holdsGuest, planSlotRelease, runningClones, type Admit, type Slot, type WinCapacity} from './admission'
-import {RECLAIM_LIMIT} from './admission-budget'
+import {RECLAIM_LIMIT, VM_LOCK_POLL_MS, VM_LOCK_TIMEOUT_MS} from './admission-budget'
 import {withAdmissionLock, type AdmissionLock} from './admission-lock'
 import {LEASE_DIR, EXIT} from './config'
 import {
@@ -143,8 +143,8 @@ const SYSTEM_LOCK: LockOptions = {
   pid: process.pid,
   isAlive: processAlive,
   clock: {now: () => Date.now(), sleep: ms => Bun.sleepSync(ms)},
-  timeoutMs: 30_000,
-  pollMs: 250
+  timeoutMs: VM_LOCK_TIMEOUT_MS,
+  pollMs: VM_LOCK_POLL_MS
 }
 
 function lockHolder(lockPath: string): number | undefined {
@@ -352,11 +352,12 @@ const newReclaimRun = (): ReclaimRun => ({left: RECLAIM_LIMIT, unreclaimed: new 
 
 // Runs under the lock of the candidate's VM id, on a fresh read, because another vm command can take that VM after the first snapshot.
 // A VM that this up cannot remove stays counted as occupied, and the up goes on.
+// The credit goes before the fresh read, so a candidate that is already gone still counts, and the fresh lists stay within the budget.
 function reclaimFresh(candidate: Reclaim, replan: Replan, hypervisor: IHypervisor, shell: ReclaimShell, run: ReclaimRun, report: Report): void {
+  run.left -= 1
   const leases = shell.store.read()
   const fresh = replan(hypervisor, leases, shell.readTable()).find(entry => entry.vm === candidate.vm)
   if (fresh === undefined) return
-  run.left -= 1
   const stop = stopped(hypervisor, fresh.vm)
   const removal = stop.ok ? removed(hypervisor, fresh.vm) : stop
   if (!removal.ok) {
@@ -378,7 +379,7 @@ function reclaimAbandoned(candidates: Reclaim[], replan: Replan, hypervisors: Hy
       continue
     }
     if (run.left <= 0) {
-      report.note(`left ${candidate.vm} for the next vm up: this up already reclaimed ${RECLAIM_LIMIT} VMs`)
+      report.note(`left ${candidate.vm} for the next vm up: this up already tried ${RECLAIM_LIMIT} reclaims`)
       continue
     }
     const attempt = shell.lock.tryHold(candidate.id, () => reclaimFresh(candidate, replan, hypervisor, shell, run, report))

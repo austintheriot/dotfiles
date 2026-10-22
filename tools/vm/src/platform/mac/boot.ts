@@ -3,10 +3,9 @@ import {existsSync, openSync, readFileSync} from 'node:fs'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
 import {run, sleep, succeeds} from '../../proc'
-import {LAUNCH_TIMEOUT_MS} from '../time-bounds'
+import {LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS} from '../time-bounds'
 import {readTartList} from './tart'
 
-export const LAUNCH_POLL_MS = 500
 export const AGENT_ATTEMPTS = 90
 export const AGENT_POLL_MS = 2000
 

@@ -366,6 +366,17 @@ describe('restart of a stopped VM when an up took the last macOS guest', () => {
   })
 })
 
+describe('restart of a stopped VM on a nearly full disk', () => {
+  test('refuses with 74 from the same disk check as up, and leaves the VM stopped', async () => {
+    const tart = createFakeTart({'pr-qa-12-mac': 'stopped'})
+    const world = upShell([stored(macLease(12, SELF))])
+    const refusal = await rejectionOf(() => restart(quietPlatform(createMacHypervisor(tart.runner, tart)), MAC_12, false, AS_SELF, MAC_DEFAULT, {...world.shell, freeBytes: () => 5 * 2 ** 30}))
+    expect(refusal.exitCode).toBe(EXIT.ioErr)
+    expect(tart.launched).toEqual([])
+    expect(tart.table.get('pr-qa-12-mac')).toBe('stopped')
+  })
+})
+
 describe('removeFonts', () => {
   test('deletes the fonts directory of one VM and leaves the other VM and the pulled files alone', () => {
     const root = mkdtempSync(join(tmpdir(), 'vm-fonts-'))

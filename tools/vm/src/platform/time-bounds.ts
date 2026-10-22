@@ -7,3 +7,4 @@ export const TART_DELETE_TIMEOUT_MS = 60_000
 
 // vm up launches under the host admission lock, so this bound caps how long one launch can hold every other vm up.
 export const LAUNCH_TIMEOUT_MS = 30_000
+export const LAUNCH_POLL_MS = 500

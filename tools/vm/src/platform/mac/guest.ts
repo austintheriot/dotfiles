@@ -14,7 +14,9 @@ import {runExecWithRetry, tartCopyToFd, tartRun} from './agent-retry'
 const CHECKOUT_DIR = '~/wt'
 const TRANSFER_DIR = '~/xfer'
 
-export const macExecScript = (commandLine: string): string => `cd ${CHECKOUT_DIR} || exit ${EXIT.noInput}\n${commandLine}`
+// A guest command can exit 66 too, so the missing checkout prints its own reason before the code.
+export const macExecScript = (commandLine: string): string =>
+  `cd ${CHECKOUT_DIR} || { print -u2 -r -- 'vm: ${CHECKOUT_DIR} does not exist in this VM, so the command did not run'; exit ${EXIT.noInput} }\n${commandLine}`
 
 const execScript = (command: GuestCommand) => (command.cwd === 'checkout' ? macExecScript(command.commandLine) : command.commandLine)
 

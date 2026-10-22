@@ -1,4 +1,4 @@
-import {closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeSync, type Stats} from 'node:fs'
+import {closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeSync, type Stats} from 'node:fs'
 import {randomBytes} from 'node:crypto'
 import {homedir} from 'node:os'
 import {basename, dirname, join} from 'node:path'
@@ -12,6 +12,7 @@ import {
   placedFileDecision,
   pullTargetDecision,
   realDirectoryDecision,
+  replaceTargetDecision,
   type CanonicalDir,
   type Decision,
   type FileName,
@@ -87,8 +88,10 @@ export function confinedPullDir(to: string | undefined, hostRoots: readonly stri
   return decision.dir
 }
 
-function refuseUnsafeTarget(name: string, dir: CanonicalDir): void {
-  const decision = fileTargetDecision({existing: fileKind(lstatOrUndefined(name))})
+type TargetRule = typeof fileTargetDecision
+
+function refuseUnsafeTarget(name: string, dir: CanonicalDir, rule: TargetRule = fileTargetDecision): void {
+  const decision = rule({existing: fileKind(lstatOrUndefined(name))})
   if (!decision.ok) throw new VmError(`refusing to write ${join(dir, name)}: ${decision.reason}`, EXIT.usage)
 }
 
@@ -140,15 +143,20 @@ function restoreDirectory(previous: string): void {
 
 // fill writes through the descriptor vm created, so a swap of the temp name never redirects the bytes,
 // and the rename runs only while the temp name is still that file in the pinned directory.
-export function writeNoFollow(dir: CanonicalDir, name: FileName, fill: (fd: number) => CopyComplete): string {
+export const writeNoFollow = (dir: CanonicalDir, name: FileName, fill: (fd: number) => CopyComplete): string => placeFile(dir, name, fill, fileTargetDecision)
+
+// The same write for a file that vm owns at a fixed name in the pull directory: a symlink the agent planted there is replaced, not refused.
+export const replaceNoFollow = (dir: CanonicalDir, name: FileName, fill: (fd: number) => CopyComplete): string => placeFile(dir, name, fill, replaceTargetDecision)
+
+function placeFile(dir: CanonicalDir, name: FileName, fill: (fd: number) => CopyComplete, rule: TargetRule): string {
   inDirectory(dir, () => {
-    refuseUnsafeTarget(name, dir)
+    refuseUnsafeTarget(name, dir, rule)
     const temp = `.${name}.vm-${randomBytes(6).toString('hex')}`
     const fd = openSync(temp, NEW_FILE_NO_FOLLOW, 0o600)
     try {
       fill(fd)
       refuseMovedTemp(dir, temp, fd)
-      refuseUnsafeTarget(name, dir)
+      refuseUnsafeTarget(name, dir, rule)
       renameSync(temp, name)
     } catch (error) {
       removeOwnTemp(temp, fd)
@@ -389,4 +397,53 @@ export function keepSources(video: CanonicalDir, step: StepName): string {
   inDirectory(video, () => renameSync(VIDEO_SOURCES, kept))
   removeTree(video, STARTED_STEP)
   return join(video, kept)
+}
+
+
+const COPY_CHUNK_BYTES = 1 << 20
+
+// The source is a host file that vm chose, so following a link there is fine. Only the target sits where the agent can write.
+export function copyFrom(source: string): (fd: number) => CopyComplete {
+  return fd => {
+    const input = openSync(source, 'r')
+    try {
+      const buffer = Buffer.alloc(COPY_CHUNK_BYTES)
+      for (let count = readSync(input, buffer, 0, buffer.length, null); count > 0; count = readSync(input, buffer, 0, buffer.length, null)) {
+        for (let offset = 0; offset < count; ) offset += writeSync(fd, buffer, offset, count - offset)
+      }
+    } finally {
+      closeSync(input)
+    }
+    return COPY_COMPLETE
+  }
+}
+
+export function pinnedPullRoot(root: string = PULL_DIR): CanonicalDir {
+  mkdirSync(root, {recursive: true})
+  requireRealDirectory(root)
+  const canonicalRoot = realpathSync(root)
+  const decision = pullTargetDecision({canonicalDir: canonicalRoot, isDirectory: true, allowedRoots: [canonicalRoot]})
+  if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
+  return decision.dir
+}
+
+export function writeImageSummary(vm: string, line: string, root: string = PULL_DIR): string {
+  replaceNoFollow(pinnedPullRoot(root), requireFileName(`${vm}-image.txt`), fd => {
+    writeSync(fd, `${line}\n`)
+    return COPY_COMPLETE
+  })
+  return join(root, `${vm}-image.txt`)
+}
+
+function pinnedFontsDir(vm: string, root: string): CanonicalDir {
+  const vmDir = pinnedVmDir(vm, root)
+  requireRealDirectory(join(vmDir, FONTS))
+  const decision = pullTargetDecision({canonicalDir: join(vmDir, FONTS), isDirectory: true, allowedRoots: [vmDir]})
+  if (!decision.ok) throw new VmError(decision.reason, EXIT.usage)
+  return decision.dir
+}
+
+export function installFontFiles(vm: string, root: string, files: readonly {from: string; name: string}[]): void {
+  const fonts = pinnedFontsDir(vm, root)
+  files.forEach(file => writeNoFollow(fonts, requireFileName(file.name), copyFrom(file.from)))
 }

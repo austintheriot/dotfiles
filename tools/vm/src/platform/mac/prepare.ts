@@ -1,6 +1,5 @@
-import {mkdirSync, writeFileSync} from 'node:fs'
-import {join} from 'node:path'
 import {PULL_DIR, VIDEO_DIR} from '../../config'
+import {writeImageSummary} from '../../host-files'
 import {MAC_BASE} from '../../naming'
 import {applyAudio} from './audio'
 import {startChrome} from './chrome'
@@ -82,13 +81,12 @@ function reportStepWarnings(): void {
 // The base image is not pinned: its build runs brew upgrade, and up installs missing tools.
 // The versions that ran go to the log and the local summary, so two runs can be compared.
 function reportImage(vm: string): void {
-  mkdirSync(PULL_DIR, {recursive: true})
   const query = tartExec(
     vm,
     'print -r -- "macOS $(sw_vers -productVersion), Chrome $(defaults read "/Applications/Google Chrome.app/Contents/Info" CFBundleShortVersionString), node $(node --version), bun $(bun --version), cliclick $(cliclick -V 2>&1 | grep -oE "[0-9][0-9.]*" | head -1), image provisioned $(cat ~/.qa-image-provisioned 2>/dev/null || print unknown)"'
   )
   const line = query.code === 0 ? query.stdout.trim() : 'unknown: the version query failed'
-  writeFileSync(join(PULL_DIR, `${vm}-image.txt`), `${line}\n`)
+  writeImageSummary(vm, line)
   console.log(`image: ${line}`)
 }
 

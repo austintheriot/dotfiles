@@ -47,6 +47,12 @@ export function pullTargetDecision(input: {canonicalDir: string; isDirectory: bo
   return {ok: true, dir: canonicalDir as CanonicalDir}
 }
 
+// vm writes a file it owns, such as the image summary, through a rename. A rename replaces a symlink at the name and
+// never follows it, so a link there loses only its name.
+export function replaceTargetDecision(input: {existing: FileKind}): FileTarget {
+  return input.existing === 'other' ? {ok: false, reason: 'it is not a regular file'} : {ok: true}
+}
+
 export function fileTargetDecision(input: {existing: FileKind}): FileTarget {
   switch (input.existing) {
     case 'none':

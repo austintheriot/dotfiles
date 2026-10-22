@@ -1,4 +1,4 @@
-import {constants, copyFileSync, existsSync, readdirSync} from 'node:fs'
+import {existsSync, readdirSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import type {Command} from './args'
 import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
@@ -40,7 +40,7 @@ import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn, type Runner} fro
 import {keptStepDecision} from './recording-core'
 import type {GuestSetup, HypervisorVm} from './vm-types'
 import {fontCopies} from './fonts'
-import {confinedPullDir, createFontsDir, createInbox, freshSourcesDir, keepSources, pinnedVideoDir, readSource, readStartedStep, requireFileName, withInboxFile, writeNoFollow, writeStartedStep} from './host-files'
+import {confinedPullDir, createFontsDir, createInbox, installFontFiles, freshSourcesDir, keepSources, pinnedVideoDir, readSource, readStartedStep, requireFileName, withInboxFile, writeNoFollow, writeStartedStep} from './host-files'
 
 type Env = Record<string, string | undefined>
 
@@ -52,12 +52,13 @@ const guestSetup = (profile: PlatformProfile, freshClone: boolean, audio: Audio)
 
 // The editor runs on the host, which has ffmpeg, Chrome, and the fonts the profile names.
 function installFonts(vm: string, worktree: string, fonts: PlatformProfile['fonts'], root: string): void {
-  const dir = createFontsDir(vm, root)
+  createFontsDir(vm, root)
   if (fonts === undefined) return
   try {
-    fontCopies(worktree, dir, fonts).forEach(copy => copyFileSync(copy.from, copy.to, constants.COPYFILE_EXCL))
-  } catch {
-    console.error(`the fonts the vm profile names are not in ${worktree}; QA videos fall back to system fonts`)
+    installFontFiles(vm, root, fontCopies(worktree, fonts))
+  } catch (error) {
+    if (error instanceof VmError) console.error(`the fonts were not installed: ${error.message}; QA videos fall back to system fonts`)
+    else console.error(`the fonts the vm profile names are not in ${worktree}; QA videos fall back to system fonts`)
   }
 }
 

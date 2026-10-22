@@ -3,7 +3,7 @@ import {existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync} 
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import type {Command} from './args'
-import {commandPlatform, destroyAfterFailedBoot, down, execute, orderedSegments, ownedVm, removeFonts, replaceOldClone, restart, unbuiltOptionRefusal, up} from './commands'
+import {commandPlatform, destroyAfterFailedBoot, down, execute, orderedSegments, ownedVm, removeFonts, restart, unbuiltOptionRefusal, up} from './commands'
 import {EXIT, fontsDir} from './config'
 import {VmError} from './errors'
 import {leaseId, type Audio, type Lease, type Owner, type Proc, type StoredLease} from './lease'
@@ -14,7 +14,7 @@ import {DEFAULT_PROFILE, profileFor, type Profile} from './profile-core'
 import {createMacHypervisor} from './platform/mac/hypervisor'
 import {createMacRecorder} from './platform/mac/recorder'
 import {createFakeTart} from './test-support/fake-tart'
-import {createMemoryLeases, createMemoryLock} from './test-support/memory-leases'
+import {createMemoryAdmission, createMemoryLeases, createMemoryLock, createMemorySlots} from './test-support/memory-leases'
 import {vmErrorFrom} from './test-support/vm-error'
 import type {VmState} from './vm-types'
 
@@ -22,48 +22,6 @@ const MAC_1 = {pr: 1, platform: 'mac'} as const
 const MAC_7 = {pr: 7, platform: 'mac'} as const
 const MAC_12 = {pr: 12, platform: 'mac'} as const
 const WIN_7 = {pr: 7, platform: 'win'} as const
-
-const leaseStore = (vms: string[]) => {
-  const held = new Set(vms)
-  return {held, release: (vm: string) => void held.delete(vm)}
-}
-
-describe('replaceOldClone', () => {
-  test('deletes the old clone and keeps the lease that up just took', () => {
-    const tart = createFakeTart({'pr-qa-1': 'stopped'})
-    const leases = leaseStore(['pr-qa-1'])
-    replaceOldClone(createMacHypervisor(tart.runner), 'pr-qa-1', leases.release)
-    expect(tart.table.has('pr-qa-1')).toBe(false)
-    expect([...leases.held]).toEqual(['pr-qa-1'])
-  })
-
-  test('exits unavailable, keeps the delete error as the cause, and releases the lease when tart cannot delete the clone', () => {
-    const tart = createFakeTart({'pr-qa-1': 'stopped', 'pr-qa-2': 'running'})
-    tart.failures.delete = 'fails'
-    const leases = leaseStore(['pr-qa-1', 'pr-qa-2'])
-    const error = vmErrorFrom(() => replaceOldClone(createMacHypervisor(tart.runner), 'pr-qa-1', leases.release))
-    expect(error.exitCode).toBe(EXIT.unavailable)
-    expect(error.message).toBe('tart delete pr-qa-1 failed: failed to delete "pr-qa-1": resource busy')
-    expect(error.cause).toBeInstanceOf(VmError)
-    expect([...leases.held]).toEqual(['pr-qa-2'])
-    expect([...tart.table.keys()]).toEqual(['pr-qa-1', 'pr-qa-2'])
-  })
-})
-
-describe('replaceOldClone when the lease release also fails', () => {
-  test('still throws the delete error, not the release error', () => {
-    const tart = createFakeTart({'pr-qa-1': 'stopped'})
-    tart.failures.delete = 'fails'
-    const release = () => {
-      throw new Error('lease directory is read-only')
-    }
-    const warnings: string[] = []
-    const error = vmErrorFrom(() => replaceOldClone(createMacHypervisor(tart.runner), 'pr-qa-1', release, message => warnings.push(message)))
-    expect(error.exitCode).toBe(EXIT.unavailable)
-    expect(error.message).toBe('tart delete pr-qa-1 failed: failed to delete "pr-qa-1": resource busy')
-    expect(warnings).toEqual(['could not release the lease on pr-qa-1 after its delete failed: lease directory is read-only'])
-  })
-})
 
 const STARTED = 'Wed Oct 14 10:00:21 2026'
 const SELF: Owner = {pid: 100, started: STARTED}
@@ -82,6 +40,20 @@ const leaseShell = (leases: StoredLease[]) => {
   const memory = createMemoryLeases(leases)
   const lock = createMemoryLock()
   return {files: memory.files, held: lock.held, shell: {store: memory.store, lock: lock.lock, readTable: () => TABLE, readCaller: (env: Record<string, string | undefined>) => callerFrom(env, TABLE)}}
+}
+
+const upShell = (leases: StoredLease[]) => {
+  const world = leaseShell(leases)
+  return {...world, shell: {...world.shell, admission: createMemoryAdmission().admission, slots: createMemorySlots([]).store, freeBytes: () => 100 * 2 ** 30}}
+}
+
+const rejectionOf = async (action: () => Promise<unknown>): Promise<VmError> => {
+  const outcome = await action().then(
+    () => undefined,
+    (error: unknown) => error
+  )
+  if (outcome instanceof VmError) return outcome
+  throw new Error(`expected a VmError, got ${String(outcome)}`)
 }
 
 const downShell = (leases: StoredLease[], fonts: string[]) => {
@@ -191,41 +163,41 @@ const quietPlatform = (hypervisor: IHypervisor): IPlatform => ({
   guest: {...untouchedPlatform.guest, copyCheckout: () => {}, prepare: () => {}, sync: () => {}}
 })
 
-const withWorktree = (body: (worktree: string) => void): void => {
+async function withWorktree(body: (worktree: string) => Promise<void>): Promise<void> {
   const worktree = mkdtempSync(join(tmpdir(), 'vm-up-wt-'))
   try {
-    body(worktree)
+    await body(worktree)
   } finally {
     rmSync(worktree, {recursive: true, force: true})
   }
 }
 
 describe('up', () => {
-  test('deletes the VM and releases the lease it took when the boot fails', () => {
-    withWorktree(worktree => {
+  test('deletes the VM and releases the lease it took when the boot fails', async () => {
+    await withWorktree(async worktree => {
       const vms: FakeVms = new Map()
-      const world = leaseShell([])
-      expect(() => up(quietPlatform(fakeHypervisor(vms, {start: true})), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).toThrow('tart run pr-qa-12-mac failed: no network')
+      const world = upShell([])
+      await expect(up(quietPlatform(fakeHypervisor(vms, {start: true})), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).rejects.toThrow('tart run pr-qa-12-mac failed: no network')
       expect([...vms.keys()]).toEqual([])
       expect([...world.files.keys()]).toEqual([])
       expect([...world.held]).toEqual([])
     })
   })
 
-  test('releases the lease it took and exits 69 when it cannot delete the old clone', () => {
-    withWorktree(worktree => {
+  test('exits 69 and takes no lease when it cannot delete the old clone', async () => {
+    await withWorktree(async worktree => {
       const vms: FakeVms = new Map([['pr-qa-12-mac', 'stopped']])
-      const world = leaseShell([])
-      expect(vmErrorFrom(() => up(quietPlatform(fakeHypervisor(vms, {destroy: true})), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).exitCode).toBe(EXIT.unavailable)
+      const world = upShell([])
+      expect((await rejectionOf(() => up(quietPlatform(fakeHypervisor(vms, {destroy: true})), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell))).exitCode).toBe(EXIT.unavailable)
       expect([...vms.keys()]).toEqual(['pr-qa-12-mac'])
       expect([...world.files.keys()]).toEqual([])
     })
   })
 
-  test('keeps a lease another session wrote after the failed boot took its own', () => {
-    withWorktree(worktree => {
+  test('keeps a lease another session wrote after the failed boot took its own', async () => {
+    await withWorktree(async worktree => {
       const vms: FakeVms = new Map()
-      const world = leaseShell([])
+      const world = upShell([])
       const hypervisor = fakeHypervisor(vms, {start: true})
       const racing: IHypervisor = {
         ...hypervisor,
@@ -234,8 +206,18 @@ describe('up', () => {
           hypervisor.start(vm, {window: false, network: 'isolated'})
         }
       }
-      expect(() => up(quietPlatform(racing), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).toThrow('tart run pr-qa-12-mac failed: no network')
+      await expect(up(quietPlatform(racing), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)).rejects.toThrow('tart run pr-qa-12-mac failed: no network')
       expect([...world.files.values()]).toEqual([stored(macLease(12, OTHER))])
+    })
+  })
+
+  test('boots the clone it admitted and keeps its lease', async () => {
+    await withWorktree(async worktree => {
+      const vms: FakeVms = new Map()
+      const world = upShell([])
+      await up(quietPlatform(fakeHypervisor(vms)), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell)
+      expect([...vms]).toEqual([['pr-qa-12-mac', 'running']])
+      expect([...world.files.values()]).toEqual([stored(macLease(12, SELF))])
     })
   })
 
@@ -243,11 +225,12 @@ describe('up', () => {
     ['v2 file listed first', [stored(macLease(12, SELF)), v1Lease(12, OTHER)]],
     ['v1 file listed first', [v1Lease(12, OTHER), stored(macLease(12, SELF))]]
   ] as const) {
-    test(`refuses its own VM id while the installed vm holds a live v1 lease for it, ${order}`, () => {
-      withWorktree(worktree => {
+    test(`refuses its own VM id while the installed vm holds a live v1 lease for it, ${order}`, async () => {
+      await withWorktree(async worktree => {
         const vms: FakeVms = new Map([['pr-qa-12-mac', 'running']])
-        const world = leaseShell([...leases])
-        expect(refusalFrom(() => up(quietPlatform(fakeHypervisor(vms)), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell))).toEqual({
+        const world = upShell([...leases])
+        const refusal = await rejectionOf(() => up(quietPlatform(fakeHypervisor(vms)), MAC_12, worktree, false, AS_SELF, MAC_DEFAULT, world.shell))
+        expect({exitCode: refusal.exitCode, message: refusal.message}).toEqual({
           exitCode: EXIT.inUse,
           message: 'refusing pr-qa-12-mac: pr-qa-12 belongs to pid 200, which is still running'
         })
@@ -494,9 +477,9 @@ describe('a win id never reaches a mac VM', () => {
     expect([...vms]).toEqual([['pr-qa-7-mac', 'stopped']])
   })
 
-  test('up and restart refuse a win id before they name a VM', () => {
+  test('up and restart refuse a win id before they name a VM', async () => {
     const platform = quietPlatform(fakeHypervisor(new Map()))
-    expect(vmErrorFrom(() => up(platform, WIN_7, '/tmp', false, {}, MAC_DEFAULT)).exitCode).toBe(EXIT.unavailable)
+    expect((await rejectionOf(() => up(platform, WIN_7, '/tmp', false, {}, MAC_DEFAULT, upShell([]).shell))).exitCode).toBe(EXIT.unavailable)
     expect(vmErrorFrom(() => restart(platform, WIN_7, false, {}, MAC_DEFAULT)).exitCode).toBe(EXIT.unavailable)
   })
 })

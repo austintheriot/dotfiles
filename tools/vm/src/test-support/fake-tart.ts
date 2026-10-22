@@ -29,10 +29,18 @@ export function createFakeTart(vms: Record<string, string>, failures: Partial<Ta
     return exited(0)
   }
 
+  // The fake clones from any base name, so a test need not list the base among its VMs.
+  const clone = (vm: string): RunResult => {
+    if (table.has(vm)) return exited(1, '', `the VM "${vm}" already exists\n`)
+    table.set(vm, 'stopped')
+    return exited(0)
+  }
+
   const runner: Runner = command => {
     const [program, verb, ...rest] = command
     if (program === 'tart' && verb === 'list' && rest.join(' ') === '--format json') return list()
     if (program === 'tart' && verb === 'stop' && rest.length === 1 && rest[0] !== undefined) return stop(rest[0])
+    if (program === 'tart' && verb === 'clone' && rest.length === 2 && rest[1] !== undefined) return clone(rest[1])
     if (program === 'tart' && verb === 'delete' && rest.length === 1 && rest[0] !== undefined) return remove(rest[0])
     throw new Error(`the fake tart does not answer: ${command.join(' ')}`)
   }

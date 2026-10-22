@@ -2,10 +2,11 @@ import {copyFileSync, existsSync, mkdirSync, readdirSync, rmSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import type {Command} from './args'
 import {EXIT, fontsDir, PULL_DIR, VIDEO_DIR, videoDir} from './config'
-import {LEGACY_BASE, recordOutput, vmName, type PlatformName, type VmId} from './naming'
+import {parseCapacity, type WinCapacity} from './admission'
+import {baseName, LEGACY_BASE, recordOutput, vmName, type PlatformName, type VmId} from './naming'
 import {loadSession} from './image/session-store'
 import {BOOTED_MAC_AUDIO, baseState, confirmStopped, describeVms, formatVmList, planRestart, restartLease, type LeaseRequest, type StoredLease} from './lease'
-import {FILE_LEASES, FILE_SHELL, guardOwner, prepareLease, processTable, type LeaseShell} from './leases'
+import {FILE_LEASES, FILE_SHELL, FILE_UP_SHELL, guardOwner, prepareLease, processTable, type LeaseShell, type Placement, type UpRequest, type UpShell} from './leases'
 import type {IHypervisor, IPlatform} from './platform/types'
 import {profileFor, type PlatformProfile, type Profile} from './profile-core'
 import {errorText, VmError} from './errors'
@@ -31,20 +32,6 @@ function installFonts(vm: string, worktree: string, fonts: PlatformProfile['font
   }
 }
 
-export function replaceOldClone(hypervisor: IHypervisor, vm: string, release: (vm: string) => void, report: (message: string) => void = warn): void {
-  try {
-    hypervisor.destroy(vm)
-  } catch (error) {
-    const refusal = new VmError(errorText(error), EXIT.unavailable, {cause: error})
-    try {
-      release(vm)
-    } catch (releaseError) {
-      report(`could not release the lease on ${vm} after its delete failed: ${errorText(releaseError)}`)
-    }
-    throw refusal
-  }
-}
-
 // The root exists only so a test can point at a temp dir. Production always deletes under PULL_DIR.
 export const removeFonts =(vm: string, root: string = PULL_DIR): void => rmSync(fontsDir(vm, root), {recursive: true, force: true})
 
@@ -58,9 +45,15 @@ export function destroyAfterFailedBoot(hypervisor: IHypervisor, vm: string, repo
 
 const macRequest = (pr: number): LeaseRequest => ({platform: 'mac', pr, audio: BOOTED_MAC_AUDIO})
 
-function takeLease(vm: string, request: LeaseRequest, env: Env, hypervisor: IHypervisor, shell: LeaseShell): StoredLease {
+const placementFor = (platform: IPlatform, winCapacity: WinCapacity): Placement => ({
+  capacity: platform.capacity,
+  winCapacity,
+  base: slot => (platform.name === 'mac' ? LEGACY_BASE : baseName('win', slot))
+})
+
+async function takeLease(vm: string, request: UpRequest, env: Env, platform: IPlatform, placement: Placement, shell: UpShell): Promise<StoredLease> {
   try {
-    return prepareLease(request, shell.readCaller(env), hypervisor, shell)
+    return await prepareLease(request, shell.readCaller(env).owner, platform.hypervisor, placement, shell)
   } catch (error) {
     if (error instanceof VmError) throw error
     throw new VmError(`could not check who owns ${vm}, so it was not replaced: ${errorText(error)}`, EXIT.unavailable, {cause: error})
@@ -71,16 +64,22 @@ function requireMac(id: VmId, verb: string): void {
   if (id.platform !== 'mac') throw new VmError(`vm ${verb} on ${id.platform} is not available in this build`, EXIT.unavailable)
 }
 
-export function up(platform: IPlatform, id: VmId, worktree: string, window: boolean, env: Env, profile: PlatformProfile, shell: LeaseShell = FILE_SHELL): void {
+export async function up(
+  platform: IPlatform,
+  id: VmId,
+  worktree: string,
+  window: boolean,
+  env: Env,
+  profile: PlatformProfile,
+  shell: UpShell = FILE_UP_SHELL,
+  winCapacity: WinCapacity = {kind: 'unlicensed'}
+): Promise<void> {
   requireMac(id, 'up')
-  const {pr} = id
   const vm = vmName(id)
   const {hypervisor} = platform
   if (!existsSync(worktree)) throw new VmError(`no worktree at ${worktree}`, EXIT.usage)
   if (baseState(hypervisor.listVms(), LEGACY_BASE) === 'running') throw new VmError(`${LEGACY_BASE} is running (a vm image step is using it); retry when it stops`, EXIT.inUse)
-  const taken = takeLease(vm, macRequest(pr), env, hypervisor, shell)
-  replaceOldClone(hypervisor, vm, () => shell.store.release(taken))
-  hypervisor.clone(LEGACY_BASE, vm)
+  const taken = await takeLease(vm, {platform: id.platform, pr: id.pr, audio: BOOTED_MAC_AUDIO}, env, platform, placementFor(platform, winCapacity), shell)
   try {
     hypervisor.start(vm, {window, network: 'isolated'})
   } catch (error) {
@@ -276,9 +275,11 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
   const owned = ownedVm(command)
   if (owned !== undefined) guard(owned)
   switch (command.kind) {
-    case 'up':
-      up(platform, command.id, command.worktree, command.window, env, readProfile())
+    case 'up': {
+      const profile = loadProfile()
+      await up(platform, command.id, command.worktree, command.window, env, profileFor(profile, platform.name), FILE_UP_SHELL, parseCapacity(profile.platforms.win?.licenses ?? 0))
       return 0
+    }
     case 'exec':
       switch (command.target.platform) {
         case 'mac':

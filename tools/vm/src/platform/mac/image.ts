@@ -16,7 +16,7 @@ import {tartExec} from './tart-exec'
 // readProvisionFiles runs inside the provision step instead: markers live in the guest, so only the booted
 // image says whether provision is due, and a build that does not need provision never needs the files.
 async function build({checkout, profile}: ImageRequest): Promise<void> {
-  if (checkout !== undefined && profile.warm === undefined) console.log('skipping warm: the vm profile defines no warm step')
+  if (checkout !== undefined && profile.warm === undefined) console.log('skipping warm: the vm profile defines no warm step for mac')
   const warm: WarmPlan | undefined = checkout === undefined || profile.warm === undefined ? undefined : planWarm(checkout, profile.warm)
   const origins = profile.chrome.mediaOrigins
   await withBaseImage({window: true}, async vm => {

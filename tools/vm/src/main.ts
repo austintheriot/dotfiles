@@ -5,7 +5,7 @@ import {doctor, printChecks} from './doctor'
 import {bunTooOld, MIN_BUN} from './doctor-core'
 import {createMacPlatform} from './platform/mac'
 import {buildRegistry, platformFor} from './platform/registry'
-import {enabledPlatformsFor, loadProfile} from './profile'
+import {enabledPlatformsFor, explainRefusal, loadProfile} from './profile'
 import {VmError} from './errors'
 
 async function main(argv: string[], env: Record<string, string | undefined>): Promise<number> {
@@ -24,9 +24,10 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
     console.error(micRefusal)
     return EXIT.unavailable
   }
-  const platform = platformFor(buildRegistry(enabledPlatformsFor(env), {mac: createMacPlatform}), commandPlatform(parsed.command) ?? 'mac')
+  const {enabled, invalid} = enabledPlatformsFor(env)
+  const platform = platformFor(buildRegistry(enabled, {mac: createMacPlatform}), commandPlatform(parsed.command) ?? 'mac')
   if ('refuse' in platform) {
-    console.error(platform.refuse)
+    console.error(explainRefusal(platform, invalid))
     return platform.code
   }
   if (parsed.command.kind === 'doctor') return printChecks(doctor(env, platform))

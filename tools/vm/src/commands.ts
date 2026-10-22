@@ -337,7 +337,7 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       throw new VmError('vm image audio is not available in this build', EXIT.unavailable)
     case 'image-warm': {
       const profile = readProfile()
-      if (profile.warm === undefined) throw new VmError('the vm profile defines no warm step, so there is nothing to warm', EXIT.config)
+      if (profile.warm === undefined) throw new VmError(`the vm profile defines no warm step for ${platform.name}, so there is nothing to warm`, EXIT.config)
       await platform.image.runStep('warm', {checkout: command.checkout, profile})
       console.log(`warmed ${LEGACY_BASE}`)
       return 0

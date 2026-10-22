@@ -55,10 +55,10 @@ export const Profile = z
   })
   .strict()
 export type Profile = z.infer<typeof Profile>
-export type WarmInstall = Omit<NonNullable<Profile['warm']>['installs'][number], 'platforms'>
+export type WarmInstall = Omit<NonNullable<Profile['warm']>['installs'][number], 'platforms'> & {platforms?: never}
 export type PlatformProfile = Omit<Profile, 'platforms' | 'inputShims' | 'provision' | 'warm'> & {
   inputShims: string[]
-  provision: {files: {host: string; guest: string}[]}
+  provision: {files: {host: string; guest: string; platforms?: never}[]}
   warm?: {installs: WarmInstall[]; secretEnv: string[]}
 }
 export type WarmConfig = NonNullable<PlatformProfile['warm']>
@@ -77,6 +77,7 @@ export function parseProfile(text: string): Parsed<Profile> {
   if (parsed.success) return {ok: true, value: parsed.data}
   const issue = parsed.error.issues[0]
   if (issue === undefined) return {ok: false, reason: 'invalid profile'}
+  if (issue.code === 'custom') return {ok: false, reason: `${issue.path.join('.')}: ${issue.message}`}
   const keys = issue.code === 'unrecognized_keys' ? ` ${issue.keys.join(', ')}` : ''
   return {ok: false, reason: `${issue.path.join('.')}: ${issue.code}${keys}`}
 }

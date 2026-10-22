@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {DEFAULT_PROFILE, enabledPlatforms, expandHome, parseProfile, profileFor, resolveProfilePath, type Profile} from './profile-core'
+import {DEFAULT_PROFILE, enabledPlatforms, expandHome, parseProfile, profileFor, resolveProfilePath, type PlatformProfile, type Profile, type WarmConfig} from './profile-core'
 
 const parsed = (json: unknown) => parseProfile(JSON.stringify(json))
 
@@ -143,8 +143,7 @@ describe('platforms', () => {
 
   test('an empty platforms object is refused with a reason that names platforms', () => {
     const result = parsed({version: 1, platforms: {}})
-    expect(result.ok).toBe(false)
-    if (!result.ok) expect(result.reason).toContain('platforms')
+    expect(result).toEqual({ok: false, reason: 'platforms: enable at least one platform'})
   })
 
   test('refuses a negative or fractional license count and an unknown platform', () => {
@@ -153,7 +152,8 @@ describe('platforms', () => {
     expect(parsed({version: 1, platforms: {linux: {}}}).ok).toBe(false)
   })
 
-  test('refuses a hostRoot that is neither absolute nor under ~/', () => {
+  test('refuses a hostRoot that is neither absolute nor under ~/, and says why', () => {
+    expect(parsed({version: 1, hostRoots: ['relative/dir']})).toEqual({ok: false, reason: 'hostRoots.0: must be an absolute path or start with ~/'})
     expect(parsed({version: 1, hostRoots: ['relative/dir']}).ok).toBe(false)
     expect(parsed({version: 1, hostRoots: ['~other']}).ok).toBe(false)
     expect(parsed({version: 1, hostRoots: ['~/ok', '/ok']}).ok).toBe(true)
@@ -213,5 +213,24 @@ describe('profileFor', () => {
     const before = structuredClone(mixed)
     profileFor(mixed, 'win')
     expect(mixed).toEqual(before)
+  })
+})
+
+type Expect<Check extends true> = Check
+type Assignable<From, To> = [From] extends [To] ? true : false
+
+describe('the PlatformProfile type seal', () => {
+  test('raw profile sections are not assignable to the projected sections', () => {
+    type RawWarmIsRejected = Expect<Assignable<Profile['warm'], WarmConfig | undefined> extends false ? true : false>
+    type RawFilesAreRejected = Expect<Assignable<Profile['provision'], PlatformProfile['provision']> extends false ? true : false>
+    type RawShimsAreRejected = Expect<Assignable<Profile['inputShims'], PlatformProfile['inputShims']> extends false ? true : false>
+    type RawProfileIsRejected = Expect<Assignable<Profile, PlatformProfile> extends false ? true : false>
+    const sealed: [RawWarmIsRejected, RawFilesAreRejected, RawShimsAreRejected, RawProfileIsRejected] = [true, true, true, true]
+    expect(sealed).toEqual([true, true, true, true])
+  })
+
+  test('the projection is assignable to itself', () => {
+    const same: Expect<Assignable<PlatformProfile, PlatformProfile>> = true
+    expect(same).toBe(true)
   })
 })

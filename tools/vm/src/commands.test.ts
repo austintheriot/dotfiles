@@ -523,3 +523,15 @@ describe('execute hands the platform its own projection of the profile', () => {
     expect(Object.keys(received?.profile ?? {})).not.toContain('platforms')
   })
 })
+
+describe('image warm on a platform with no warm installs', () => {
+  test('names the platform in the refusal', async () => {
+    const raw: Profile = {...DEFAULT_PROFILE, warm: {installs: [{dir: 'w', command: 'x', lockfile: 'w/l', required: true, platforms: ['win']}], secretEnv: []}}
+    const error = await execute({kind: 'image-warm', platform: 'mac', checkout: '/c'}, {}, () => raw, untouchedPlatform).then(
+      () => undefined,
+      (failure: unknown) => failure
+    )
+    expect(error instanceof VmError ? error.message : undefined).toBe('the vm profile defines no warm step for mac, so there is nothing to warm')
+    expect(error instanceof VmError ? error.exitCode : undefined).toBe(EXIT.config)
+  })
+})

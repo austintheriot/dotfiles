@@ -3,12 +3,19 @@ import {homedir} from 'node:os'
 import {EXIT} from './config'
 import {VmError} from './errors'
 import type {PlatformName} from './naming'
+import type {Refusal} from './platform/registry'
 import {DEFAULT_PROFILE, enabledPlatforms, parseProfile, resolveProfilePath, type LoadedProfile, type ProfileStatus} from './profile-core'
 
 function readProfile(env: Record<string, string | undefined>, home: string): LoadedProfile | {kind: 'invalid'; path: string; reason: string} {
   const path = resolveProfilePath(env, home)
   if (!existsSync(path)) return {profile: DEFAULT_PROFILE, source: {kind: 'defaults', path}}
-  const parsed = parseProfile(readFileSync(path, 'utf8'))
+  let text: string
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch (error) {
+    return {kind: 'invalid', path, reason: `cannot read it: ${error instanceof Error ? error.message : String(error)}`}
+  }
+  const parsed = parseProfile(text)
   return parsed.ok ? {profile: parsed.value, source: {kind: 'file', path}} : {kind: 'invalid', path, reason: parsed.reason}
 }
 
@@ -23,8 +30,18 @@ export function loadProfile(env: Record<string, string | undefined>, home: strin
   throw new VmError(`the vm profile ${read.path} is invalid: ${read.reason}`, EXIT.config)
 }
 
+
+export type InvalidProfile = {path: string; reason: string}
+
 // An invalid profile must not stop commands that never read it, so the platform list falls back to the default.
-export function enabledPlatformsFor(env: Record<string, string | undefined>, home: string = homedir()): PlatformName[] {
+// The reason travels with the list so a refusal that the invalid profile caused can say so.
+export function enabledPlatformsFor(env: Record<string, string | undefined>, home: string = homedir()): {enabled: PlatformName[]; invalid?: InvalidProfile} {
   const read = readProfile(env, home)
-  return enabledPlatforms('source' in read ? read.profile : DEFAULT_PROFILE)
+  if ('source' in read) return {enabled: enabledPlatforms(read.profile)}
+  return {enabled: enabledPlatforms(DEFAULT_PROFILE), invalid: {path: read.path, reason: read.reason}}
+}
+
+export function explainRefusal(refusal: Refusal, invalid: InvalidProfile | undefined): string {
+  if (invalid === undefined || refusal.code !== EXIT.config) return refusal.refuse
+  return `the vm profile ${invalid.path} is invalid: ${invalid.reason}`
 }

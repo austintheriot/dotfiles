@@ -1,11 +1,11 @@
 import {afterEach, describe, expect, test} from 'bun:test'
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs'
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT} from './config'
 import {VmError} from './errors'
 import {buildRegistry, platformFor} from './platform/registry'
-import {enabledPlatformsFor, loadProfile} from './profile'
+import {enabledPlatformsFor, explainRefusal, loadProfile, profileStatus} from './profile'
 import {DEFAULT_PROFILE} from './profile-core'
 
 describe('loadProfile', () => {
@@ -59,24 +59,85 @@ describe('enabledPlatformsFor', () => {
   }
 
   test('enables only mac when no profile file exists', () => {
-    expect(enabledPlatformsFor({VM_PROFILE: '/nonexistent/profile.json'})).toEqual(['mac'])
+    expect(enabledPlatformsFor({VM_PROFILE: '/nonexistent/profile.json'})).toEqual({enabled: ['mac']})
   })
 
   test('reads the platforms the profile file enables', () => {
-    expect(enabledPlatformsFor({VM_PROFILE: file(JSON.stringify({version: 1, platforms: {mac: {}, win: {}}}))})).toEqual(['mac', 'win'])
-    expect(enabledPlatformsFor({VM_PROFILE: file(JSON.stringify({version: 1, platforms: {win: {}}}))})).toEqual(['win'])
+    expect(enabledPlatformsFor({VM_PROFILE: file(JSON.stringify({version: 1, platforms: {mac: {}, win: {}}}))})).toEqual({enabled: ['mac', 'win']})
+    expect(enabledPlatformsFor({VM_PROFILE: file(JSON.stringify({version: 1, platforms: {win: {}}}))})).toEqual({enabled: ['win']})
   })
 
   test('keeps mac enabled when the profile is invalid, so commands that never read it still run', () => {
-    expect(enabledPlatformsFor({VM_PROFILE: file('{not json')})).toEqual(['mac'])
+    const path = file('{not json')
+    expect(enabledPlatformsFor({VM_PROFILE: path})).toEqual({enabled: ['mac'], invalid: {path, reason: 'not JSON'}})
   })
 
   test('a profile that enables only win and a build with only a mac factory refuse win commands through platformFor', () => {
-    const registry = buildRegistry(enabledPlatformsFor({VM_PROFILE: file(JSON.stringify({version: 1, platforms: {win: {}}}))}), {
+    const registry = buildRegistry(enabledPlatformsFor({VM_PROFILE: file(JSON.stringify({version: 1, platforms: {win: {}}}))}).enabled, {
       mac: () => {
         throw new Error('unused')
       }
     })
     expect(platformFor(registry, 'win')).toEqual({refuse: 'the win platform is not available in this build', code: EXIT.unavailable})
   })
+
+  test('keeps the parse reason of a profile that would have enabled win', () => {
+    const path = file(JSON.stringify({version: 1, platforms: {mac: {}, win: {licenses: 1.5}}}))
+    const {enabled, invalid} = enabledPlatformsFor({VM_PROFILE: path})
+    expect(enabled).toEqual(['mac'])
+    expect(invalid?.path).toBe(path)
+    expect(invalid?.reason).toContain('platforms.win.licenses')
+    const refusal = platformFor({enabled, platforms: {}}, 'win')
+    expect('refuse' in refusal ? explainRefusal(refusal, invalid) : undefined).toBe(`the vm profile ${path} is invalid: ${invalid?.reason}`)
+  })
+
+  test('keeps the refusal when the profile is valid or the refusal is not about enabling', () => {
+    const refusal = {refuse: 'the profile does not enable win', code: EXIT.config}
+    expect(explainRefusal(refusal, undefined)).toBe('the profile does not enable win')
+    expect(explainRefusal({refuse: 'the win platform is not available in this build', code: EXIT.unavailable}, {path: '/p', reason: 'x'})).toBe('the win platform is not available in this build')
+  })
 })
+
+describe('an unreadable profile path', () => {
+  const dirs: string[] = []
+  afterEach(() => dirs.splice(0).forEach(dir => rmSync(dir, {recursive: true, force: true})))
+  const directoryAsProfile = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'profile-'))
+    dirs.push(dir)
+    const path = join(dir, 'profile.json')
+    mkdirSync(path)
+    return path
+  }
+
+  test('is an invalid status with the path and the cause, not a thrown read error', () => {
+    const path = directoryAsProfile()
+    const status = profileStatus({VM_PROFILE: path})
+    expect(status.kind).toBe('invalid')
+    expect(status.path).toBe(path)
+    expect(status.kind === 'invalid' ? status.reason : '').toContain('EISDIR')
+    expect(enabledPlatformsFor({VM_PROFILE: path}).enabled).toEqual(['mac'])
+  })
+
+  test('fails a profile-reading command with the config exit code and the reason', () => {
+    const path = directoryAsProfile()
+    let caught: unknown
+    try {
+      loadProfile({VM_PROFILE: path})
+    } catch (error) {
+      caught = error
+    }
+    expect(caught instanceof VmError ? caught.exitCode : undefined).toBe(EXIT.config)
+    expect(caught instanceof VmError ? caught.message : '').toContain('EISDIR')
+  })
+
+  test('vm list and vm --version still run, and vm doctor win names the parse reason', () => {
+    const path = directoryAsProfile()
+    const run = (args: string[]) => Bun.spawnSync(['bun', join(import.meta.dir, 'main.ts'), ...args], {env: {...process.env, VM_PROFILE: path}})
+    expect(run(['--version']).exitCode).toBe(0)
+    expect(run(['list']).exitCode).toBe(0)
+    const doctor = run(['doctor', 'win'])
+    expect(doctor.exitCode).toBe(EXIT.config)
+    expect(doctor.stderr.toString()).toContain('EISDIR')
+  })
+})
+

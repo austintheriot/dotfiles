@@ -135,3 +135,37 @@ describe('production code does not reach src/test-support/', () => {
     expect(testSupportProblems(['src/commands.ts'], tree)).toEqual(['src/commands.ts reaches test support code: src/commands.ts -> src/helper.ts -> src/test-support/fake-tart.ts'])
   })
 })
+
+const PROFILE_LOADER = 'src/profile.ts'
+const LOADER_RULES: GraphRules = {label: 'the profile loader', forbiddenFiles: [PROFILE_LOADER], forbiddenPrefixes: [], forbiddenModules: []}
+
+const PLATFORM_AND_IMAGE_FILES = [...PRODUCTION_ROOTS.filter(path => path.startsWith('src/platform/') || path.startsWith('src/image/'))]
+
+const loaderProblems = (roots: readonly string[], tree: Pick<Tree, 'readSource' | 'isDirectory'>) =>
+  roots.flatMap(file => findProblems(file, LOADER_RULES, tree.readSource, tree.isDirectory).map(finding => finding.message))
+
+describe('platform and image code never reach the profile loader', () => {
+  test('no file under src/platform/ or src/image/ imports src/profile.ts, directly or through another file', () => {
+    expect(loaderProblems(PLATFORM_AND_IMAGE_FILES, DISK)).toEqual([])
+  })
+
+  test('the rule sees the files it guards', () => {
+    expect(PLATFORM_AND_IMAGE_FILES).toContain('src/platform/mac/image.ts')
+    expect(PLATFORM_AND_IMAGE_FILES).toContain('src/image/signin.ts')
+    expect(PLATFORM_AND_IMAGE_FILES).not.toContain(PROFILE_LOADER)
+  })
+
+  test('reports a platform file that imports the loader through a helper', () => {
+    const tree = {
+      readSource: sourceTable({
+        'src/platform/mac/image.ts': "import {helper} from './helper'\n",
+        'src/platform/mac/helper.ts': "import {loadProfile} from '../../profile'\n",
+        'src/profile.ts': 'export const loadProfile = 1\n'
+      }),
+      isDirectory: () => false
+    }
+    expect(loaderProblems(['src/platform/mac/image.ts'], tree)).toEqual([
+      'src/platform/mac/image.ts reaches the profile loader: src/platform/mac/image.ts -> src/platform/mac/helper.ts -> src/profile.ts'
+    ])
+  })
+})

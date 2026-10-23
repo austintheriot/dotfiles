@@ -284,6 +284,8 @@ Files, all under `tools/thumper/app/resources/`:
 
 What the signed file reveals (probe round 7, rows 1 and 2): an Apple certificate chain with a random leaf id that changes on every signing, and the one action. No name, email, or phone number. Apple's servers can link the signing request to the iCloud account. The file cannot.
 
+What the signature proves (security review, 2026-10-23): only that some iCloud account signed the file in "anyone" mode. Anyone can sign a shortcut that runs a shell script. So the repo pins the content: `tests/leak-binary-allow` lists the file with its sha256, the leak guard admits a binary only when its path and hash match that list, and install verifies the hash, the Apple Root CA - G3 fingerprint, the archive entries, and the one action before `codesign` and `open`, and stops the install when any check fails. A re-sign changes the hash, so the re-sign commit must update the allowlist, and that commit is the review point.
+
 Install (`scripts/install.ts`):
 
 1. Copy `thumper-focus.shortcut` to `~/Applications/thumperd.app/Contents/Resources/` before `codesign`, so the signature seals it.

@@ -28,6 +28,10 @@
 # secret added in one commit and removed in the next has an empty net diff
 # but is still in the pushed history, so it is still published.
 #
+# A reviewed binary is admitted by tests/leak-binary-allow (exact path and
+# exact sha256), not by the override below. See "Content-pinned binary
+# allowlist".
+#
 # Override for a verified false positive:  SKIP_LEAK_CHECK=1 config commit ...
 # Never use --no-verify; it skips every hook, the test suite included.
 
@@ -215,6 +219,185 @@ unscannable_paths() {
   printf '%s\n' "$path_list" | sort -u | comm -23 - <(printf '%s\n' "$headers")
 }
 
+# --- Content-pinned binary allowlist ----------------------------------------
+#
+# A few reviewed binaries belong in this repo (a signed file that cannot be
+# rebuilt from source here). They have no diff header, so the check above
+# blocks them like any other unreadable path. tests/leak-binary-allow lets
+# one through only by exact path AND exact sha256: a changed byte, or the
+# same bytes at another path, still blocks.
+#
+# This replaces SKIP_LEAK_CHECK for that case. The skip has no path scope, so
+# using it for one binary also skipped every other rule on every other path
+# in the commit, and at pre-push it had to cover the whole unscanned range,
+# again on every re-sign.
+#
+# The allowlist is read from the same place as the binary it judges: the
+# index in staged mode, and each commit's own tree in push mode. So an entry
+# and the binary it admits are reviewed in the same commit, and a later
+# allowlist edit cannot launder an earlier commit's bytes.
+#
+# Everything here fails closed. A missing allowlist, a malformed line, a git
+# error, or no hash tool means "not allowed", and the path stays blocked.
+BINARY_ALLOW_LIST=tests/leak-binary-allow
+
+# sha256sum first: the Debian test image ships coreutils but not the perl
+# package that provides shasum. macOS ships both.
+if command -v sha256sum >/dev/null 2>&1; then
+  SHA256_TOOL=(sha256sum)
+elif command -v shasum >/dev/null 2>&1; then
+  SHA256_TOOL=(shasum -a 256)
+else
+  SHA256_TOOL=()
+fi
+
+# The sha256 of a git blob, as the 64 lowercase hex characters both tools
+# print. Fails when git or the tool fails, or when the output has another
+# shape, so a truncated digest can never be compared.
+blob_sha256() {
+  local oid=$1 digest
+  [ ${#SHA256_TOOL} -gt 0 ] || return 1
+  digest=$(git cat-file blob "$oid" | "${SHA256_TOOL[@]}"; exit $(( pipestatus[1] || pipestatus[2] ))) \
+    || return 1
+  digest=${digest%% *}
+  [[ $digest =~ '^[0-9a-f]{64}$' ]] || return 1
+  printf '%s\n' "$digest"
+}
+
+# Succeeds when the allowlist text has an entry for exactly this path with
+# exactly this sha256.
+#
+# Pure: every input is an argument, so this makes no git call.
+#
+# A line is `<repo-relative path> <sha256>`. `#` comment lines and blank lines
+# are skipped. Any other line that does not parse fails the WHOLE list, not
+# only that line: a typo must never be read as a looser rule, and a list
+# whose author cannot write it correctly has not been reviewed. Only
+# lowercase hex is accepted, because that is what the hash tools print, and
+# the path is compared as a whole string, never as a pattern or a suffix.
+allowlist_permits() {
+  local want_path=$1 want_sha=$2 text=$3 line found=1
+  local -a match mbegin mend
+  for line in "${(@f)text}"; do
+    [[ $line =~ '^[[:space:]]*(#.*)?$' ]] && continue
+    [[ $line =~ '^([^[:space:]](.*[^[:space:]])?) ([0-9a-f]{64})$' ]] || return 1
+    if [[ "${match[1]}" == "$want_path" && "${match[3]}" == "$want_sha" ]]; then
+      found=0
+    fi
+  done
+  return $found
+}
+
+# The revisions whose version of a path must match the allowlist, one per
+# line: every commit in the range for push mode. For staged mode the one
+# "revision" is the empty string, because `:<path>` names the index entry.
+#
+# Push mode walks every commit of the range rather than only the commits a
+# path-limited `git log` reports as touching the path. Path limiting applies
+# history simplification, which can hide a side-branch commit or a merge
+# whose bytes are still published. Checking each commit where the path
+# exists is a superset of "each commit that touches it", which is the safe
+# direction.
+binary_revisions() {
+  if [ "$mode" = push ]; then
+    git rev-list "$range"
+  else
+    printf '\n'
+  fi
+}
+
+# Prints `<path> <sha256>` for each version of the path that the allowlist of
+# its own revision does not permit. A version whose hash cannot be computed
+# prints `<path> sha256-unavailable`.
+#
+# Succeeds only by reaching its last line with nothing printed. The caller
+# requires both the success status and the empty output, because a zsh
+# runtime error inside a function (a bad subscript, measured while writing
+# this) aborts it with status 1 and EMPTY output: a first draft that read
+# only the output took that as "every version permitted" and let an unlisted
+# binary through.
+binary_versions_permitted() {
+  local binary_path=$1 revisions lookups
+  local -a lines
+  local -A judged
+  local i checked=0 unlisted=0 blob_line allow_line blob_oid allow_oid pair digest allow_text
+
+  if ! revisions=$(binary_revisions); then
+    printf '%s sha256-unavailable\n' "$binary_path"
+    return 1
+  fi
+
+  # One cat-file process for every revision, two lookups each: the path and
+  # the allowlist. --batch-check prints exactly one line per input line, in
+  # order, so the output pairs up with the input by position.
+  if ! lookups=$(printf '%s\n' "${(@f)revisions}" \
+      | while IFS= read -r rev; do
+          printf '%s:%s\n%s:%s\n' "$rev" "$binary_path" "$rev" "$BINARY_ALLOW_LIST"
+        done \
+      | git cat-file --batch-check='%(objectname) %(objecttype)'); then
+    printf '%s sha256-unavailable\n' "$binary_path"
+    return 1
+  fi
+  lines=("${(@f)lookups}")
+  if [ $(( ${#lines} % 2 )) -ne 0 ]; then
+    printf '%s sha256-unavailable\n' "$binary_path"
+    return 1
+  fi
+
+  for (( i = 1; i < ${#lines}; i += 2 )); do
+    blob_line=${lines[i]}
+    allow_line=${lines[i + 1]}
+
+    # A lookup line is `<oid> blob` when the object exists. Its input began
+    # with a revision and a colon, so a crafted path cannot forge that shape.
+    # Absent at this revision means the path was deleted there, and a
+    # deleted path publishes no bytes. Any other answer (a tree, a gitlink,
+    # an ambiguous name) is not a version this check can judge.
+    if [[ $blob_line == *' missing' ]]; then
+      continue
+    fi
+    checked=1
+    if [[ ! $blob_line =~ '^[0-9a-f]{40,64} blob$' ]]; then
+      printf '%s sha256-unavailable\n' "$binary_path"
+      unlisted=1
+      continue
+    fi
+    blob_oid=${blob_line%% *}
+
+    if [[ $allow_line =~ '^[0-9a-f]{40,64} blob$' ]]; then
+      allow_oid=${allow_line%% *}
+    else
+      allow_oid=none
+    fi
+
+    # The range can hold hundreds of commits that share one version and one
+    # allowlist, so each pair is judged once.
+    pair="$blob_oid:$allow_oid"
+    [ -n "${judged[$pair]:-}" ] && continue
+    judged[$pair]=1
+
+    if ! digest=$(blob_sha256 "$blob_oid"); then
+      printf '%s sha256-unavailable\n' "$binary_path"
+      unlisted=1
+      continue
+    fi
+    if [ "$allow_oid" = none ] || ! allow_text=$(git cat-file blob "$allow_oid") \
+        || ! allowlist_permits "$binary_path" "$digest" "$allow_text"; then
+      printf '%s %s\n' "$binary_path" "$digest"
+      unlisted=1
+    fi
+  done
+
+  # A path the diff listed but no revision holds is a contradiction, not a
+  # pass.
+  if [ "$checked" -eq 0 ]; then
+    printf '%s sha256-unavailable\n' "$binary_path"
+    return 1
+  fi
+  [ "$unlisted" -eq 0 ] || return 1
+  return 0
+}
+
 raw_paths=$(changed_paths)
 scan_status=$?
 [ "$scan_status" -eq 0 ] || exit 2
@@ -234,14 +417,39 @@ scan_status=$?
 [ "$scan_status" -eq 0 ] || exit 2
 
 unscannable=$(unscannable_paths "$scan_paths" "$diff_text")
-if [ -n "$unscannable" ]; then
+
+# Built as a filter over the unscannable list, not a second list beside it:
+# a path leaves the block only by passing binary_versions_permitted, so a
+# path that function never saw stays blocked.
+blocked_paths=()
+unlisted_versions=()
+for unscannable_path in "${(@f)unscannable}"; do
+  [ -z "$unscannable_path" ] && continue
+  if versions=$(binary_versions_permitted "$unscannable_path") && [ -z "$versions" ]; then
+    continue
+  fi
+  blocked_paths+=("$unscannable_path")
+  if [ -n "$versions" ]; then
+    unlisted_versions+=("${(@f)versions}")
+  else
+    unlisted_versions+=("$unscannable_path sha256-unavailable")
+  fi
+done
+
+if [ ${#blocked_paths} -gt 0 ]; then
   echo "" >&2
   echo "  $hook: BLOCKED, these paths produced no readable diff:" >&2
-  printf '    %s\n' "${(@f)unscannable}" >&2
+  printf '    %s\n' "${blocked_paths[@]}" >&2
   echo "" >&2
   echo "  A path with no diff header was not scanned. Causes: a" >&2
   echo "  .gitattributes -diff marking, or a binary file." >&2
   echo "  Remove the marking, or move the content out of the repo." >&2
+  echo "  A reviewed binary passes only when $BINARY_ALLOW_LIST lists" >&2
+  echo "  its exact path and sha256, in the same commit as the binary." >&2
+  echo "" >&2
+  for unlisted_version in "${unlisted_versions[@]}"; do
+    printf '    %s does not permit: %s\n' "$BINARY_ALLOW_LIST" "$unlisted_version" >&2
+  done
   echo "" >&2
   exit 2
 fi

@@ -1,0 +1,10 @@
+# Reviewed binaries that tests/leak-check.sh lets through.
+#
+# Format: <repo-relative path> <sha256, lowercase hex>, one entry per line.
+# A binary passes only when its exact path and its exact sha256 are listed
+# here, in the same commit as the binary. A malformed line blocks every
+# binary. Change an entry only in the commit that changes the binary.
+
+# Signed Apple Shortcuts file, one action: is.workflow.actions.dnd.getfocus.
+# Re-signed yearly with tools/thumper/scripts/sign-focus-shortcut.ts.
+tools/thumper/app/resources/thumper-focus.shortcut 44e342309ffd88cc7eb21498220e87039073e906bf5f1a57d08c97284fb07108

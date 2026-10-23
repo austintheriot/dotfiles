@@ -1,3 +1,4 @@
+import {writeFileSync} from 'node:fs'
 import {hostMicRefusal, parseArgs} from './args'
 import {commandPlatform, execute, listVms} from './commands'
 import {dropRootFor, EXIT} from './config'
@@ -9,8 +10,9 @@ import {enabledPlatformsFor, explainRefusal, loadProfile} from './profile'
 import {profilePathDecision} from './profile-core'
 import {VmError} from './errors'
 import {hostFreeBytes} from './leases'
-import {warn} from './proc'
+import {run, warn} from './proc'
 import {HOME} from './host-home'
+import {setupNetwork} from '../setup/win-network'
 
 async function main(argv: string[], env: Record<string, string | undefined>): Promise<number> {
   if (bunTooOld(Bun.version, MIN_BUN)) {
@@ -23,6 +25,7 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
     process.stderr.write(parsed.stderr)
     return parsed.code
   }
+  if (parsed.command.kind === 'setup-network') return runSetupNetwork()
   const micRefusal = hostMicRefusal(parsed.command, process.stdin.isTTY === true)
   if (micRefusal !== undefined) {
     console.error(micRefusal)
@@ -54,6 +57,17 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
       return error.exitCode
     }
     throw error
+  }
+}
+
+function runSetupNetwork(): number {
+  try {
+    console.log(setupNetwork({runner: run, stdinIsTty: process.stdin.isTTY === true, uid: process.getuid?.() ?? -1, writeFile: (path, text) => writeFileSync(path, text, {mode: 0o644})}))
+    return 0
+  } catch (error) {
+    if (!(error instanceof VmError)) throw error
+    console.error(error.message)
+    return error.exitCode
   }
 }
 

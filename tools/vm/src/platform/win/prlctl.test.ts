@@ -82,10 +82,28 @@ describe('parsePrlSharing', () => {
       {kind: 'cdrom0', connected: false},
       {kind: 'usb', connected: true},
       {kind: 'net0', connected: true},
-      {kind: 'sound0', connected: true}
+      {kind: 'sound0', connected: true},
+      {kind: 'sound0/input', connected: true}
     ])
     expect(sharing.macAddress).toBe('001C42000001')
     expect(sharing.smbiosUuid).toBe('00000000-0000-4000-8000-000000000002')
+  })
+
+  test('a sound device with no mixer has no host microphone entry', () => {
+    const json = withEntry(fixture('prlctl-list-info-suspended.json'), entry => {
+      entry['Hardware'] = {sound0: {enabled: true, output: 'Default'}}
+    })
+    expect(parsePrlSharing(json, fixture('config-suspended.pvs')).devices).toEqual([{kind: 'sound0', connected: true}])
+  })
+
+  test('a disabled sound device reads its host microphone as not connected', () => {
+    const json = withEntry(fixture('prlctl-list-info-suspended.json'), entry => {
+      entry['Hardware'] = {sound0: {enabled: false, output: 'Default', mixer: 'Default'}}
+    })
+    expect(parsePrlSharing(json, fixture('config-suspended.pvs')).devices).toEqual([
+      {kind: 'sound0', connected: false},
+      {kind: 'sound0/input', connected: false}
+    ])
   })
 
   test('reads the host share switch and the host defined sharing after a run', () => {

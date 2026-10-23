@@ -5,6 +5,7 @@ import {parseVmName} from '../../naming'
 import type {HypervisorVm, StopOutcome} from '../../vm-types'
 import type {IHypervisor} from '../types'
 import {partialBundlePath, type IBundleStore} from './bundles'
+import {isolationDecision, LAUNCH_ALLOWANCE} from './isolation'
 import type {IPrlctl, PrlState, PrlStopMode, PrlVm} from './prlctl'
 import {withCloneIdentity} from './pvs'
 
@@ -23,6 +24,7 @@ export type WinHypervisorDeps = {
   probe: (uuid: string) => IGuestProbe
   clock: () => number
   sleep: (ms: number) => Promise<void>
+  networkReady: () => boolean
 }
 
 // Task 2 measured new prlctl exec calls failing for about 7 s after resume, and Parallels correcting the guest clock
@@ -205,6 +207,13 @@ export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
     )
   }
 
+  // Runs on the suspended or stopped copy, so a refused copy never runs. The caller's teardown deletes it.
+  const requireIsolated = (vm: PrlVm) => {
+    const decision = isolationDecision(prlctl.sharing(vm.uuid), LAUNCH_ALLOWANCE)
+    if (!decision.ok) throw new VmError(`${vm.name} has host sharing turned on, so vm did not start it: ${decision.enabled.join(', ')}. Run vm image build win to isolate the base again`, EXIT.config)
+    if (!deps.networkReady()) throw new VmError(`the pf rules that keep Windows guests off this Mac and the local network are not loaded, so vm did not start ${vm.name}. Run: sudo vm setup network`, EXIT.config)
+  }
+
   const settleClock = async (vm: string, probe: IGuestProbe): Promise<void> => {
     const measured: {offsetMs: number | undefined} = {offsetMs: undefined}
     const settled = () => {
@@ -239,9 +248,11 @@ export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
           return
         case 'suspended':
         case 'paused':
+          requireIsolated(target)
           prlctl.resume(target.uuid, options.window)
           break
         case 'stopped':
+          requireIsolated(target)
           prlctl.start(target.uuid, options.window)
           break
         case 'transitioning':

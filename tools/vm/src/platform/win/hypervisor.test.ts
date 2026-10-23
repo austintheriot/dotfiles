@@ -20,8 +20,8 @@ const BASE_MAC = pvsElement(FIXTURE, 'MAC')
 const BASE_SMBIOS = pvsElement(FIXTURE, 'SourceVmUuid').replace(/[{}]/g, '').toLowerCase()
 
 // Parallels reads the name, description, MAC, and SMBIOS UUID from config.pvs at register, and a .sav file marks a suspended bundle.
-function diskOver(store: MemoryBundleStore, regenerateMac: boolean): IFakeDisk {
-  const template = fakeVm({name: 'template'}).sharing
+function diskOver(store: MemoryBundleStore, regenerateMac: boolean, switches: Readonly<Record<string, boolean>>): IFakeDisk {
+  const template = {...fakeVm({name: 'template'}).sharing, switches}
   return {
     read: (home): FakeBundle | undefined => {
       const files = store.files(home)
@@ -44,6 +44,8 @@ type WorldOptions = {
   regenerateMac?: boolean
   registerFault?: 'after-registering'
   wrapStore?: (store: IBundleStore, world: {resumeBase(): void}) => IBundleStore
+  networkReady?: boolean
+  bundleSwitches?: Readonly<Record<string, boolean>>
 }
 
 const FOREIGN = 'Windows 11'
@@ -55,7 +57,7 @@ function setup(options: WorldOptions = {}) {
   const template = fakeVm({name: BASE})
   const base = fakeVm({name: BASE, state: 'suspended', home: BASE_HOME, sharing: {...template.sharing, macAddress: BASE_MAC, smbiosUuid: BASE_SMBIOS}})
   const foreign = fakeVm({name: FOREIGN, state: 'running', home: '/owner/Windows 11.pvm'})
-  const prlctl = fakePrlctl([base, foreign], {disk: diskOver(store, options.regenerateMac ?? false), ...(options.registerFault === undefined ? {} : {registerFault: options.registerFault})})
+  const prlctl = fakePrlctl([base, foreign], {disk: diskOver(store, options.regenerateMac ?? false, options.bundleSwitches ?? {}), ...(options.registerFault === undefined ? {} : {registerFault: options.registerFault})})
   const time = {nowMs: 0}
   const script = options.probe ?? SETTLING_CLOCK
   const guestClock = {offsetMs: script.offsetMs}
@@ -81,7 +83,8 @@ function setup(options: WorldOptions = {}) {
     shareDir,
     probe: () => probe,
     clock: () => time.nowMs,
-    sleep: async ms => void (time.nowMs += ms)
+    sleep: async ms => void (time.nowMs += ms),
+    networkReady: () => options.networkReady ?? true
   })
   const clones = () => prlctl.vms().filter(vm => vm.name === CLONE)
   const cloneState = () => hypervisor.listVms().find(vm => vm.name === CLONE)?.state
@@ -228,6 +231,48 @@ describe('launch and stop', () => {
   test('launch of a missing VM fails with EXIT.unavailable', () => {
     const world = setup()
     expect(vmErrorFrom(() => world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})).exitCode).toBe(EXIT.unavailable)
+  })
+})
+
+describe('the pre-resume check', () => {
+  test('an isolation refusal exits 78 and leaves the copy not running', () => {
+    const world = setup({bundleSwitches: {'Miscellaneous Sharing/Shared clipboard mode': true}})
+    world.hypervisor.clone(BASE, CLONE)
+    const error = vmErrorFrom(() => world.hypervisor.launch(CLONE, {window: false, network: 'isolated'}))
+    expect(error.exitCode).toBe(EXIT.config)
+    expect(error.message).toContain('Miscellaneous Sharing/Shared clipboard mode')
+    expect(world.cloneState()).toBe('suspended')
+  })
+
+  test('an isolation refusal on a stopped copy exits 78 and leaves it stopped', () => {
+    const world = setup()
+    world.hypervisor.clone(BASE, CLONE)
+    world.hypervisor.stop(CLONE)
+    const [clone] = world.clones()
+    world.prlctl.set(clone?.uuid ?? '', {kind: 'share-add', name: 'Home', path: '/Users/qauser'})
+    const error = vmErrorFrom(() => world.hypervisor.launch(CLONE, {window: true, network: 'isolated'}))
+    expect(error.exitCode).toBe(EXIT.config)
+    expect(error.message).toContain('host share Home')
+    expect(world.cloneState()).toBe('stopped')
+  })
+
+  test('a missing pf anchor exits 78 and leaves the copy not running', () => {
+    const world = setup({networkReady: false})
+    world.hypervisor.clone(BASE, CLONE)
+    const error = vmErrorFrom(() => world.hypervisor.launch(CLONE, {window: false, network: 'isolated'}))
+    expect(error.exitCode).toBe(EXIT.config)
+    expect(error.message).toContain('vm setup network')
+    expect(world.cloneState()).toBe('suspended')
+  })
+
+  test('the transfer share alone passes the check and the copy runs', () => {
+    const world = setup()
+    world.hypervisor.clone(BASE, CLONE)
+    world.hypervisor.stop(CLONE)
+    const [clone] = world.clones()
+    world.prlctl.set(clone?.uuid ?? '', {kind: 'share-add', name: 'vm-xfer', path: shareDir(CLONE)})
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    expect(world.cloneState()).toBe('running')
   })
 })
 

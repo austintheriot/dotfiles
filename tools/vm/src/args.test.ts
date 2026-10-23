@@ -269,6 +269,11 @@ describe('parseArgs', () => {
     expect(await run(['doctor', 'win'])).toEqual({kind: 'doctor', platform: 'win'})
   })
 
+  test('setup network takes no arguments', async () => {
+    expect(await run(['setup', 'network'])).toEqual({kind: 'setup-network'})
+    expect((await exit(['setup', 'network', 'win'])).code).toBe(64)
+  })
+
   test('doctor refuses a platform that is neither mac nor win', async () => {
     const refused = await exit(['doctor', 'linux'])
     expect(refused.code).toBe(64)

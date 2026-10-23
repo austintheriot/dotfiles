@@ -32,6 +32,8 @@ export const CORE_FILES = [
   'src/platform/win/tail.ts',
   'src/platform/win/pvs.ts',
   'src/platform/win/guest-paths.ts',
+  'src/platform/win/isolation.ts',
+  'src/platform/win/pf.ts',
   'video/cli-core.ts',
   'video/core.ts',
   'video/timeline.ts',

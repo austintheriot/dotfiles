@@ -70,7 +70,7 @@ const PrlEntry = z
 type PrlEntry = z.infer<typeof PrlEntry>
 
 const HostShare = z.object({path: z.string(), mode: z.string()}).passthrough()
-const HardwareDevice = z.object({enabled: z.boolean(), state: z.string().optional(), mac: z.string().optional()}).passthrough()
+const HardwareDevice = z.object({enabled: z.boolean(), state: z.string().optional(), mac: z.string().optional(), mixer: z.string().optional()}).passthrough()
 
 const PRL_STATES = new Map<string, PrlState>([
   ['stopped', 'stopped'],
@@ -158,8 +158,13 @@ const hardwareDevices = (entry: PrlEntry) =>
     return device.success ? [{kind, device: device.data}] : []
   })
 
+// A sound device's mixer is the host input it records from, so it shows as its own entry: <kind>/input is the host microphone.
 const parseDevices = (entry: PrlEntry): PrlSharing['devices'] =>
-  hardwareDevices(entry).map(({kind, device}) => ({kind, connected: device.enabled && device.state !== 'disconnected'}))
+  hardwareDevices(entry).flatMap(({kind, device}) => {
+    const connected = device.enabled && device.state !== 'disconnected'
+    const input = device.mixer === undefined || device.mixer === '' ? [] : [{kind: `${kind}/input`, connected}]
+    return [{kind, connected}, ...input]
+  })
 
 const parseMacAddress = (entry: PrlEntry): string =>
   hardwareDevices(entry).find(({kind, device}) => /^net\d+$/.test(kind) && device.mac !== undefined)?.device.mac ?? ''

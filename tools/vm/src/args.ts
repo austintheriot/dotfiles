@@ -36,6 +36,7 @@ export type Command =
   | {kind: 'image-audio'; platform: PlatformName}
   | {kind: 'session-inject-electron'; id: VmId; port: number; url: string | undefined}
   | {kind: 'doctor'; platform?: PlatformName}
+  | {kind: 'setup-network'}
 
 export type Parsed = {kind: 'run'; command: Command} | {kind: 'exit'; code: number; stdout: string; stderr: string}
 
@@ -355,6 +356,13 @@ function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, o
     .description('list the QA VMs and the session that owns each one')
     .option('--json', 'print machine-readable output')
     .action(options => emit({kind: 'list', json: options.json === true}))
+
+  program
+    .command('setup')
+    .description('one-time host setup that needs a person')
+    .command('network')
+    .description('load the pf rules that keep Windows guests off this Mac and the local network; run it in a terminal with sudo')
+    .action(() => emit({kind: 'setup-network'}))
 
   program
     .command('doctor')

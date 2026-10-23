@@ -375,8 +375,8 @@ async function exec(platform: IPlatform, id: VmId, commandLine: string): Promise
   return result.code
 }
 
-// doctor and list read every enabled platform, so they never run through one platform's commands.
-export type VmCommand = Exclude<Command, {kind: 'doctor'} | {kind: 'list'}>
+// doctor and list read every enabled platform, and setup-network changes only the host, so none of them runs through one platform's commands.
+export type VmCommand = Exclude<Command, {kind: 'doctor'} | {kind: 'list'} | {kind: 'setup-network'}>
 
 const imageProfile = (profile: PlatformProfile): ImageProfile => ({
   mediaOrigins: profile.chrome.mediaOrigins,

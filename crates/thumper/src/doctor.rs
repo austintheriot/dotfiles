@@ -6,9 +6,11 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use thumper_core::paths::{Platform, SocketLocation, log_directory, socket_location, state_directory};
+use thumper_core::native::{AlertStyle, NotificationAccess};
 use thumper_core::status::StatusReport;
+use thumper_core::system_focus::{FocusReading, FocusUnavailable};
 use thumper_core::wire::encode_line;
-use thumper_core::{DisplayText, PaneId};
+use thumper_core::{DisplayText, EpochMs, PaneId};
 
 use crate::child::wait_bounded;
 use crate::client;
@@ -26,6 +28,13 @@ const PERMISSION_RULES: [&str; 2] = ["Bash(thumper send:*)", "Bash(thumper quiet
 const CLI_LOG_WARN_BYTES: u64 = 50 * 1024 * 1024;
 const MEBIBYTE: u64 = 1024 * 1024;
 const CHILD_LIMIT: Duration = Duration::from_secs(2);
+/// When the committed `thumper-focus.shortcut` signature expires. A test ties
+/// this to the file.
+pub const SIGNED_SHORTCUT_EXPIRES: &str = "2027-11-16T20:04:16Z";
+/// [`SIGNED_SHORTCUT_EXPIRES`] in epoch milliseconds.
+pub const SIGNED_SHORTCUT_EXPIRES_MS: i64 = 1_826_395_456_000;
+const SIGNATURE_WARN_DAYS: i64 = 30;
+const DAY_MS: i64 = 86_400_000;
 
 /// Whether launchd runs the daemon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +87,8 @@ pub struct DoctorFacts {
     pub launchd: Option<LaunchdState>,
     /// The CLI log. `None` when there is no log yet.
     pub cli_log: Option<LogFile>,
+    /// The clock, read once.
+    pub now: EpochMs,
 }
 
 /// A check's result.
@@ -113,6 +124,11 @@ pub fn evaluate(facts: &DoctorFacts) -> Vec<Check> {
     if let Ok(report) = &facts.status {
         checks.push(current_check(report, facts.installed_stamp.as_deref()));
         checks.push(tools_check(report, facts.platform));
+        if facts.platform == Platform::MacOs {
+            checks.push(notifications_check(report));
+            checks.push(focus_shortcut_check(report));
+            checks.push(signature_check(facts.now));
+        }
     }
     checks.extend(settings_checks(facts.settings.as_deref()));
     checks.extend(tmux_checks(facts));
@@ -181,6 +197,72 @@ fn tools_check(report: &StatusReport, platform: Platform) -> Check {
             check("daemon tools", CheckStatus::Warn, format!("not found: {}; the raise uses app activation only", missing.join(", ")))
         }
         (false, _) => check("daemon tools", CheckStatus::Warn, format!("not found: {}", missing.join(", "))),
+    }
+}
+
+fn notifications_check(report: &StatusReport) -> Check {
+    const PERSISTENT: &str = "set System Settings > Notifications > thumperd > Alert style to Persistent";
+    let name = "notifications";
+    match report.notifications.access {
+        NotificationAccess::Allowed { style: AlertStyle::Alert } => check(name, CheckStatus::Pass, "allowed, alert style Persistent"),
+        NotificationAccess::Allowed { style: AlertStyle::Banner } => check(name, CheckStatus::Warn, format!("banners vanish after 5 s: {PERSISTENT}")),
+        NotificationAccess::Allowed { style: AlertStyle::None } => {
+            check(name, CheckStatus::Warn, format!("notifications go only to Notification Center: {PERSISTENT}"))
+        }
+        NotificationAccess::Unknown | NotificationAccess::NotAsked => check(name, CheckStatus::Warn, "not answered yet: run doctor again in 30 s"),
+        NotificationAccess::Denied => {
+            check(name, CheckStatus::Fail, "cards instead of notifications: allow thumperd in System Settings > Notifications")
+        }
+        NotificationAccess::Unsupported => {
+            check(name, CheckStatus::Warn, "the daemon reports no native notifications: run `config build --tools` to update it")
+        }
+    }
+}
+
+fn focus_shortcut_check(report: &StatusReport) -> Check {
+    let name = "focus shortcut";
+    let focus = &report.system_focus;
+    match &focus.reading {
+        FocusReading::Unavailable { reason: FocusUnavailable::Failed(_) } => check(
+            name,
+            CheckStatus::Fail,
+            "install the shortcut: `open ~/Applications/thumperd.app/Contents/Resources/thumper-focus.shortcut` and click Add Shortcut",
+        ),
+        FocusReading::Unavailable { reason: FocusUnavailable::Unsupported } => {
+            check(name, CheckStatus::Warn, "this daemon cannot read system Focus")
+        }
+        _ if focus.awaiting_permission => check(name, CheckStatus::Warn, "click Always Allow in the Shortcuts prompt"),
+        FocusReading::Unclear => check(name, CheckStatus::Warn, SLOW_FOCUS_CHECKS),
+        _ if focus.slow_in_a_row >= 2 => check(name, CheckStatus::Warn, SLOW_FOCUS_CHECKS),
+        FocusReading::Unknown => check(name, CheckStatus::Pass, "not checked yet: no notification has needed a check"),
+        FocusReading::Off | FocusReading::On { .. } => check(name, CheckStatus::Pass, "the thumper-focus shortcut answers"),
+    }
+}
+
+const SLOW_FOCUS_CHECKS: &str = "Focus checks were slow: Shortcuts asked to share Focus and got no Always Allow, or the Mac was busy. During a Focus, run `shortcuts run thumper-focus` and click Always Allow";
+
+fn signed_shortcut_date() -> String {
+    SIGNED_SHORTCUT_EXPIRES.split('T').next().unwrap_or(SIGNED_SHORTCUT_EXPIRES).to_string()
+}
+
+fn signature_check(now: EpochMs) -> Check {
+    let name = "focus shortcut signature";
+    let date = signed_shortcut_date();
+    let days_left = (SIGNED_SHORTCUT_EXPIRES_MS - now.0).div_euclid(DAY_MS);
+    if now.0 > SIGNED_SHORTCUT_EXPIRES_MS {
+        check(
+            name,
+            CheckStatus::Fail,
+            format!("the signed shortcut expired on {date}: run `bun scripts/sign-focus-shortcut.ts` and commit the result. Existing installs keep working, but new installs can fail"),
+        )
+    } else if SIGNED_SHORTCUT_EXPIRES_MS - now.0 <= SIGNATURE_WARN_DAYS * DAY_MS {
+        check(
+            name,
+            CheckStatus::Warn,
+            format!("the signed shortcut expires on {date}: run `bun scripts/sign-focus-shortcut.ts` and commit the result"),
+        )
+    } else {
+        check(name, CheckStatus::Pass, format!("valid until {date}, {days_left} days left"))
     }
 }
 
@@ -319,6 +401,7 @@ pub fn gather(env: &EnvSnapshot) -> DoctorFacts {
         fallback_notifier: find_on_path(notifier),
         launchd: (platform == Platform::MacOs).then(launchd_state),
         cli_log: cli_log(env),
+        now: context::clock(),
     }
 }
 
@@ -384,7 +467,10 @@ mod tests {
 
     use thumper_core::EpochMs;
     use thumper_core::paths::{Platform, SocketLocation};
-    use thumper_core::status::{DaemonFacts, DndStatus, StatusReport, ToolStatus};
+    use thumper_core::DisplayText;
+    use thumper_core::native::{AlertStyle, NotificationAccess, NotificationStatus, Surface};
+    use thumper_core::status::{DaemonFacts, DndStatus, StatusReport, SystemFocusStatus, ToolStatus};
+    use thumper_core::system_focus::{FocusReading, FocusUnavailable};
 
     use super::*;
 
@@ -407,6 +493,8 @@ mod tests {
             dnd: DndStatus { on: false, until_ms: None },
             sessions: Vec::new(),
             decisions: Vec::new(),
+            notifications: NotificationStatus { surface: Surface::Native, access: NotificationAccess::Allowed { style: AlertStyle::Alert } },
+            system_focus: Default::default(),
         }
     }
 
@@ -425,7 +513,26 @@ mod tests {
             fallback_notifier: Some(PathBuf::from("/opt/homebrew/bin/terminal-notifier")),
             launchd: Some(LaunchdState::Loaded),
             cli_log: Some(LogFile { path: PathBuf::from("/home/dev/Library/Logs/thumper/cli.log"), bytes: 1_024 }),
+            now: EpochMs(SIGNED_SHORTCUT_EXPIRES_MS - 365 * DAY_MS),
         }
+    }
+
+    fn with_report(change: impl FnOnce(&mut StatusReport)) -> DoctorFacts {
+        let mut changed = report("stamp-1", Some("/opt/homebrew/bin/aerospace"));
+        change(&mut changed);
+        DoctorFacts { status: Ok(changed), ..healthy() }
+    }
+
+    fn allowed(style: AlertStyle) -> NotificationAccess {
+        NotificationAccess::Allowed { style }
+    }
+
+    fn notifications_with(access: NotificationAccess) -> DoctorFacts {
+        with_report(|report| report.notifications = NotificationStatus { surface: Surface::Native, access })
+    }
+
+    fn focus_with(reading: FocusReading, awaiting_permission: bool, slow_in_a_row: u8) -> DoctorFacts {
+        with_report(|report| report.system_focus = SystemFocusStatus { reading, awaiting_permission, slow_in_a_row })
     }
 
     fn status_of(checks: &[Check], name: &str) -> CheckStatus {
@@ -441,6 +548,103 @@ mod tests {
         let checks = evaluate(&healthy());
         assert!(checks.iter().all(|check| check.status == CheckStatus::Pass), "{checks:?}");
         assert!(!any_failed(&checks));
+    }
+
+    #[test]
+    fn notifications_check_passes_alerts_warns_banners_none_and_unanswered_and_fails_denied() {
+        let checks = evaluate(&notifications_with(allowed(AlertStyle::Alert)));
+        assert_eq!(status_of(&checks, "notifications"), CheckStatus::Pass);
+
+        let checks = evaluate(&notifications_with(allowed(AlertStyle::Banner)));
+        assert_eq!(status_of(&checks, "notifications"), CheckStatus::Warn);
+        assert_eq!(
+            detail_of(&checks, "notifications"),
+            "banners vanish after 5 s: set System Settings > Notifications > thumperd > Alert style to Persistent"
+        );
+
+        let checks = evaluate(&notifications_with(allowed(AlertStyle::None)));
+        assert_eq!(status_of(&checks, "notifications"), CheckStatus::Warn);
+        assert_eq!(
+            detail_of(&checks, "notifications"),
+            "notifications go only to Notification Center: set System Settings > Notifications > thumperd > Alert style to Persistent"
+        );
+
+        for access in [NotificationAccess::Unknown, NotificationAccess::NotAsked] {
+            let checks = evaluate(&notifications_with(access));
+            assert_eq!(status_of(&checks, "notifications"), CheckStatus::Warn, "{access:?}");
+            assert_eq!(detail_of(&checks, "notifications"), "not answered yet: run doctor again in 30 s");
+        }
+
+        let checks = evaluate(&notifications_with(NotificationAccess::Denied));
+        assert_eq!(status_of(&checks, "notifications"), CheckStatus::Fail);
+        assert_eq!(detail_of(&checks, "notifications"), "cards instead of notifications: allow thumperd in System Settings > Notifications");
+    }
+
+    #[test]
+    fn the_new_checks_run_on_macos_with_a_report_only() {
+        let names = ["notifications", "focus shortcut", "focus shortcut signature"];
+        let linux = evaluate(&DoctorFacts { platform: Platform::Linux, ..healthy() });
+        let down = evaluate(&DoctorFacts { status: Err("the daemon is not running".to_string()), ..healthy() });
+        for name in names {
+            assert!(linux.iter().all(|check| check.name != name), "{name} on linux");
+            assert!(down.iter().all(|check| check.name != name), "{name} without a report");
+            assert!(evaluate(&healthy()).iter().any(|check| check.name == name), "{name} on macOS");
+        }
+    }
+
+    #[test]
+    fn focus_shortcut_check_rows() {
+        for reading in [FocusReading::Off, FocusReading::On { mode: DisplayText::new("Work") }] {
+            let checks = evaluate(&focus_with(reading.clone(), false, 0));
+            assert_eq!(status_of(&checks, "focus shortcut"), CheckStatus::Pass, "{reading:?}");
+            assert_eq!(detail_of(&checks, "focus shortcut"), "the thumper-focus shortcut answers", "{reading:?}");
+        }
+        let unknown = evaluate(&focus_with(FocusReading::Unknown, false, 0));
+        assert_eq!(status_of(&unknown, "focus shortcut"), CheckStatus::Pass);
+        assert_eq!(detail_of(&unknown, "focus shortcut"), "not checked yet: no notification has needed a check");
+
+        let checks = evaluate(&focus_with(FocusReading::Unknown, true, 0));
+        assert_eq!(status_of(&checks, "focus shortcut"), CheckStatus::Warn);
+        assert_eq!(detail_of(&checks, "focus shortcut"), "click Always Allow in the Shortcuts prompt");
+
+        let slow = "Focus checks were slow: Shortcuts asked to share Focus and got no Always Allow, or the Mac was busy. During a Focus, run `shortcuts run thumper-focus` and click Always Allow";
+        for facts in [focus_with(FocusReading::Unclear, false, 0), focus_with(FocusReading::Off, false, 2), focus_with(FocusReading::Off, false, 3)] {
+            let checks = evaluate(&facts);
+            assert_eq!(status_of(&checks, "focus shortcut"), CheckStatus::Warn);
+            assert_eq!(detail_of(&checks, "focus shortcut"), slow);
+        }
+        assert_eq!(status_of(&evaluate(&focus_with(FocusReading::Off, false, 1)), "focus shortcut"), CheckStatus::Pass);
+
+        let failed = FocusReading::Unavailable { reason: FocusUnavailable::Failed(DisplayText::new("no such shortcut")) };
+        let checks = evaluate(&focus_with(failed, false, 0));
+        assert_eq!(status_of(&checks, "focus shortcut"), CheckStatus::Fail);
+        assert_eq!(
+            detail_of(&checks, "focus shortcut"),
+            "install the shortcut: `open ~/Applications/thumperd.app/Contents/Resources/thumper-focus.shortcut` and click Add Shortcut"
+        );
+    }
+
+    #[test]
+    fn the_signature_check_warns_thirty_days_before_expiry_and_fails_after() {
+        let at = |now_ms: i64| evaluate(&DoctorFacts { now: EpochMs(now_ms), ..healthy() });
+        let name = "focus shortcut signature";
+
+        assert_eq!(status_of(&at(SIGNED_SHORTCUT_EXPIRES_MS - 31 * DAY_MS), name), CheckStatus::Pass);
+
+        let checks = at(SIGNED_SHORTCUT_EXPIRES_MS - 30 * DAY_MS);
+        assert_eq!(status_of(&checks, name), CheckStatus::Warn);
+        let detail = detail_of(&checks, name);
+        assert!(detail.contains("2027-11-16") && detail.contains("bun scripts/sign-focus-shortcut.ts"), "{detail}");
+
+        let checks = at(SIGNED_SHORTCUT_EXPIRES_MS + 1);
+        assert_eq!(status_of(&checks, name), CheckStatus::Fail);
+        let detail = detail_of(&checks, name);
+        assert!(detail.contains("2027-11-16") && detail.contains("new installs can fail"), "{detail}");
+    }
+
+    #[test]
+    fn the_signature_date_is_the_date_part_of_the_expiry_constant() {
+        assert_eq!(signed_shortcut_date(), "2027-11-16");
     }
 
     #[test]

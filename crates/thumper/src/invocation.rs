@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use thumper_core::fallback::{FallbackNote, fallback_note};
+use thumper_core::paths::Platform;
 use thumper_core::hook::{ClaudeHookInput, HookDecision, TagWrite, decide_hook};
 use thumper_core::wire::{AgentEvent, AgentKind, Control, DndCommand, Kind, Origin, Query, RepoInfo, Request, WIRE_VERSION, WindowLabel};
 use thumper_core::{DisplayText, EpochMs, EventId, PaneId, PaneKey, PromptId, ServerId, SessionId, SocketPath};
@@ -32,6 +33,8 @@ pub struct Inputs {
     pub repo: Option<RepoInfo>,
     /// The hook payload, for `hook` only.
     pub stdin: Option<String>,
+    /// This machine's platform.
+    pub platform: Platform,
 }
 
 /// The result of reading the current tmux pane.
@@ -95,7 +98,12 @@ pub enum Output {
     Status(StatusFormat),
     /// Print whether do-not-disturb is on.
     DndStatus,
+    /// Print system Focus. `dnd status` on macOS.
+    SystemFocus,
 }
+
+/// What `dnd on` and `dnd off` say on macOS, where Focus decides.
+pub const MAC_DND_MESSAGE: &str = "on macOS thumper follows system Focus: turn Focus on or off in Control Center";
 
 impl Output {
     /// How long the CLI waits for the daemon.
@@ -106,7 +114,7 @@ impl Output {
     /// True when the answer is a read of daemon state. `status --tmux` runs
     /// about once a second and `cli.log` never rotates, so a query logs at debug.
     pub fn is_query(self) -> bool {
-        matches!(self, Output::Status(_) | Output::DndStatus)
+        matches!(self, Output::Status(_) | Output::DndStatus | Output::SystemFocus)
     }
 
     /// The level `cli.log` records a send at. A silent control comes from a
@@ -239,7 +247,10 @@ fn plan_focus_changed(socket: &Path, pid: u32, start_time: i64, pane: &str, dire
 }
 
 fn plan_dnd(action: DndAction, inputs: &Inputs) -> Invocation {
+    let on_macos = inputs.platform == Platform::MacOs;
     match action {
+        DndAction::On { .. } | DndAction::Off if on_macos => Invocation::usage(MAC_DND_MESSAGE),
+        DndAction::Status if on_macos => Invocation::query(inputs, Query::Status, Output::SystemFocus),
         DndAction::On { for_minutes } => Invocation::control(
             inputs,
             Control::Dnd { command: DndCommand::On { for_minutes } },
@@ -333,6 +344,7 @@ mod tests {
     use thumper_core::hook::TagWrite;
     use thumper_core::wire::{AgentEvent, MAX_LINE_BYTES, QuietUntil, encode_line};
     use thumper_core::{DisplayText, PaneId, ServerId, SocketPath};
+    use thumper_core::paths::Platform;
     use proptest::prelude::*;
 
     fn pane_key() -> PaneKey {
@@ -359,6 +371,7 @@ mod tests {
             pane,
             repo: None,
             stdin: stdin.map(str::to_string),
+            platform: Platform::Linux,
         }
     }
 
@@ -592,7 +605,12 @@ mod tests {
             pane: PaneLookup::NotInTmux,
             repo: None,
             stdin: None,
+            platform: Platform::Linux,
         }
+    }
+
+    fn mac_inputs() -> Inputs {
+        Inputs { platform: Platform::MacOs, ..bare_inputs() }
     }
 
     fn focus_changed(pane: &str, socket: &str, direction: FocusDirection) -> Command {
@@ -646,6 +664,34 @@ mod tests {
     }
 
     #[test]
+    fn dnd_on_and_off_are_usage_errors_on_macos() {
+        for action in [DndAction::On { for_minutes: None }, DndAction::On { for_minutes: Some(30) }, DndAction::Off] {
+            let invocation = plan_invocation(&Command::Dnd { action }, &mac_inputs());
+            assert!(invocation.request.is_none(), "{action:?}");
+            assert_eq!(invocation.exit, Exit::Usage, "{action:?}");
+            assert_eq!(invocation.stderr.as_deref(), Some(MAC_DND_MESSAGE), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn dnd_status_on_macos_queries_system_focus() {
+        let invocation = plan_invocation(&Command::Dnd { action: DndAction::Status }, &mac_inputs());
+        assert!(matches!(invocation.request, Some(Request::Query { query: Query::Status, .. })));
+        assert_eq!(invocation.output, Output::SystemFocus);
+        assert_eq!(invocation.exit, Exit::Success);
+    }
+
+    #[test]
+    fn dnd_on_linux_is_unchanged() {
+        let on = plan_invocation(&Command::Dnd { action: DndAction::On { for_minutes: None } }, &bare_inputs());
+        assert!(matches!(on.request, Some(Request::Control { control: Control::Dnd { command: DndCommand::On { for_minutes: None } }, .. })));
+        let off = plan_invocation(&Command::Dnd { action: DndAction::Off }, &bare_inputs());
+        assert!(matches!(off.request, Some(Request::Control { control: Control::Dnd { command: DndCommand::Off }, .. })));
+        let status = plan_invocation(&Command::Dnd { action: DndAction::Status }, &bare_inputs());
+        assert_eq!(status.output, Output::DndStatus);
+    }
+
+    #[test]
     fn status_and_dnd_status_are_queries() {
         let cases = [
             (Command::Status { json: false, tmux: true }, Output::Status(StatusFormat::Tmux)),
@@ -662,7 +708,7 @@ mod tests {
 
     #[test]
     fn queries_get_the_longer_budget_and_everything_else_the_hook_budget() {
-        for output in [Output::Status(StatusFormat::Tmux), Output::Status(StatusFormat::Json), Output::Status(StatusFormat::Text), Output::DndStatus] {
+        for output in [Output::Status(StatusFormat::Tmux), Output::Status(StatusFormat::Json), Output::Status(StatusFormat::Text), Output::DndStatus, Output::SystemFocus] {
             assert_eq!(output.budget(), QUERY_BUDGET, "{output:?}");
         }
         for output in [Output::FallbackOnFailure, Output::Silent, Output::Confirm(None), Output::Confirm(Some("x"))] {
@@ -676,6 +722,7 @@ mod tests {
         let table = [
             (Output::Status(StatusFormat::Tmux), SendLog::Debug),
             (Output::DndStatus, SendLog::Debug),
+            (Output::SystemFocus, SendLog::Debug),
             (Output::Silent, SendLog::Debug),
             (Output::FallbackOnFailure, SendLog::Info),
             (Output::Confirm(None), SendLog::Info),

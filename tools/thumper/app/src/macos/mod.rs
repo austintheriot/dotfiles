@@ -1,12 +1,15 @@
 //! The macOS services and panel, and the composition root that wires them.
 
+pub mod notifications;
 pub mod panel;
+pub mod presenter;
 pub mod services;
 
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
 use thumper_core::paths::{SocketLocation, log_directory, socket_location, state_directory};
+use thumper_core::state::Dnd;
 use thumper_core::status::DaemonFacts;
 use thumper_daemon::actor::{Daemon, DaemonConfig};
 use thumper_daemon::dnd_store::DndStore;
@@ -14,6 +17,7 @@ use thumper_daemon::environment::DaemonEnvironment;
 use thumper_daemon::presence::IoregPresence;
 use thumper_daemon::services::{Services, system_clock};
 use thumper_daemon::socket::{BindOutcome, bind};
+use thumper_daemon::system_focus::{SHORTCUTS_PROGRAM, ShortcutsFocusChecker};
 use thumper_daemon::tmux::Tmux;
 use thumper_daemon::tools::ToolPaths;
 use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
@@ -82,21 +86,29 @@ pub fn run() -> ExitCode {
         .setup(move |app| {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let handle = app.handle().clone();
+            let dnd_store = DndStore::new(state.join("dnd.json"));
+            if let Err(error) = dnd_store.save(&Dnd::Off) {
+                tracing::error!(%error, "do-not-disturb did not reset to off; a saved do-not-disturb can still hide cards");
+            }
+            notifications::remove_all_delivered();
             let services = Arc::new(Services {
                 tmux: tools.tmux.clone().map(Tmux::new),
                 raiser: Arc::new(services::MacRaiser::new(handle.clone(), tools.aerospace.clone())),
-                presenter: Arc::new(panel::PanelPresenter::new(handle.clone())),
+                presenter: Arc::new(presenter::MacPresenter::new(notifications::NativeNotifier::new(), panel::PanelPresenter::new(handle.clone()))),
                 frontmost: Arc::new(services::MacFrontmost::new(handle.clone())),
                 presence: Arc::new(IoregPresence),
                 sound: Arc::new(services::AfplaySound),
-                dnd_store: DndStore::new(state.join("dnd.json")),
+                dnd_store,
                 clock,
                 facts,
+                system_focus: Arc::new(ShortcutsFocusChecker::new(SHORTCUTS_PROGRAM.into())),
             });
             let daemon = {
                 let _entered = runtime_handle.enter();
                 Daemon::start(services, listener, DaemonConfig::default())
             };
+            notifications::install_delegate(daemon.handle());
+            notifications::start_settings_poll(daemon.handle());
             exit_when_a_part_ends(&runtime_handle, &daemon, handle.clone());
             exit_on_signals(&runtime_handle, &handle);
             panel::build(&handle, daemon.handle()).inspect_err(|error| tracing::error!(%error, "the panel did not build"))?;

@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use thumper_core::EpochMs;
 use thumper_core::status::DaemonFacts;
+use thumper_core::system_focus::SystemFocusCheck;
 use thumper_core::update::Frontmost;
 use thumper_core::view::PanelViewModel;
 
@@ -23,6 +24,9 @@ use crate::tmux::Tmux;
 pub trait ToastPresenter: Send + Sync {
     /// Shows `view`, or hides the panel when it has no cards and no finished row.
     fn present(&self, view: &PanelViewModel);
+    /// Shows every card of `view` again, with no sound, because system Focus
+    /// ended while it held them back. The same rule as `present` applies: return at once.
+    fn repost(&self, view: &PanelViewModel);
 }
 
 /// Brings the terminal forward.
@@ -103,6 +107,8 @@ pub struct Services {
     pub clock: Clock,
     /// Facts for `status`.
     pub facts: DaemonFacts,
+    /// The system Focus checker. Each check runs on its own thread.
+    pub system_focus: Arc<dyn SystemFocusChecker>,
 }
 
 /// The system clock. A backwards step is an accepted risk, documented on the
@@ -149,6 +155,31 @@ impl PresenceReader for UnknownPresence {
     }
 }
 
+/// Reads system Focus.
+pub trait SystemFocusChecker: Send + Sync {
+    /// Runs one check. It blocks until the check ends, with no limit, because
+    /// a permission prompt can wait on the user. Call it on its own thread.
+    fn check(&self) -> SystemFocusCheck;
+    /// Kills a running check's process group. It does nothing when no check
+    /// runs, and a second call does nothing. After `stop`, every later
+    /// `check` returns at once and starts no process:
+    /// [`ShortcutsFocusChecker`](crate::system_focus::ShortcutsFocusChecker)
+    /// returns `Failed`.
+    fn stop(&self);
+}
+
+/// No Focus checker. Every check is `Unsupported`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoSystemFocus;
+
+impl SystemFocusChecker for NoSystemFocus {
+    fn check(&self) -> SystemFocusCheck {
+        SystemFocusCheck::Unsupported
+    }
+
+    fn stop(&self) {}
+}
+
 /// No sound.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Silent;
@@ -163,4 +194,6 @@ pub struct NoPresenter;
 
 impl ToastPresenter for NoPresenter {
     fn present(&self, _view: &PanelViewModel) {}
+
+    fn repost(&self, _view: &PanelViewModel) {}
 }

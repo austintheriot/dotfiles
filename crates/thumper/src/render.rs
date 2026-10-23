@@ -2,7 +2,9 @@
 
 use std::io;
 
-use thumper_core::status::StatusReport;
+use thumper_core::native::{AlertStyle, NotificationAccess, NotificationStatus, Surface};
+use thumper_core::status::{StatusReport, SystemFocusStatus};
+use thumper_core::system_focus::{FocusReading, FocusUnavailable};
 use thumper_core::{DisplayText, EpochMs};
 
 use crate::client::{Delivery, reply_code_name};
@@ -66,6 +68,41 @@ pub fn dnd_output(delivery: &Delivery) -> Printed {
     }
 }
 
+/// `dnd status` on macOS: what system Focus reads.
+pub fn system_focus_output(delivery: &Delivery) -> Printed {
+    match report_from(delivery) {
+        Ok(report) => Printed::ok(format!("{}\n", focus_text(&report.system_focus))),
+        Err(problem) => Printed::failed(problem),
+    }
+}
+
+/// What system Focus reads, in one line.
+pub fn focus_text(status: &SystemFocusStatus) -> String {
+    if status.awaiting_permission {
+        return "waiting for the Shortcuts permission prompt".to_string();
+    }
+    match &status.reading {
+        FocusReading::On { mode } => format!("on ({})", safe(mode.as_str())),
+        FocusReading::Off => "off".to_string(),
+        FocusReading::Unknown => "unknown".to_string(),
+        FocusReading::Unclear => "unclear: Shortcuts got no Always Allow".to_string(),
+        FocusReading::Unavailable { reason: FocusUnavailable::Failed(reason) } => format!("unavailable: {}", safe(reason.as_str())),
+        FocusReading::Unavailable { reason: FocusUnavailable::Unsupported } => "unavailable: not supported here".to_string(),
+    }
+}
+
+/// Where cards show and how macOS answered the permission, in one line.
+pub fn notifications_text(status: &NotificationStatus) -> String {
+    match (status.surface, status.access) {
+        (Surface::Native, NotificationAccess::Allowed { style: AlertStyle::Alert }) => "native, alerts".to_string(),
+        (Surface::Native, NotificationAccess::Allowed { style: AlertStyle::Banner }) => "native, banners".to_string(),
+        (Surface::Native, NotificationAccess::Allowed { style: AlertStyle::None }) => "native, no alerts".to_string(),
+        (Surface::Native, _) => "native, permission not answered yet".to_string(),
+        (Surface::Cards, NotificationAccess::Denied) => "cards: permission denied".to_string(),
+        (Surface::Cards, _) => "cards".to_string(),
+    }
+}
+
 /// The daemon's report, or one line that says why there is none.
 pub fn report_from(delivery: &Delivery) -> Result<StatusReport, String> {
     match delivery {
@@ -88,6 +125,10 @@ pub fn status_text(report: &StatusReport) -> String {
         format!("thumperd {}, up {}", safe(&report.daemon.stamp), duration_text(now.since(report.daemon.started_ms))),
         format!("do-not-disturb: {}", dnd_text(report, now)),
     ];
+    if report.notifications.access != NotificationAccess::Unsupported {
+        lines.push(format!("notifications: {}", notifications_text(&report.notifications)));
+        lines.push(format!("system focus: {}", focus_text(&report.system_focus)));
+    }
     lines.push("tools:".to_string());
     for tool in &report.daemon.tools {
         let path = tool.path.as_ref().map_or_else(|| "not found".to_string(), |path| safe(&path.display().to_string()));
@@ -147,6 +188,10 @@ pub fn duration_text(milliseconds: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use thumper_core::DisplayText;
+    use thumper_core::native::{AlertStyle, NotificationAccess, NotificationStatus, Surface};
+    use thumper_core::status::SystemFocusStatus;
+    use thumper_core::system_focus::{FocusReading, FocusUnavailable};
     use thumper_core::wire::ReplyCode;
 
     #[test]
@@ -195,6 +240,8 @@ mod tests {
                 kind: "needs_input".to_string(),
                 outcome: "card".to_string(),
             }],
+            notifications: Default::default(),
+            system_focus: Default::default(),
         }
     }
 
@@ -287,6 +334,77 @@ mod tests {
         assert_eq!(dnd_output(&acked(&report(true))).stdout, "on\n");
         assert_eq!(dnd_output(&acked(&report(false))).stdout, "off\n");
         assert!(!dnd_output(&Delivery::TimedOut).success);
+    }
+
+    fn focus_status(reading: FocusReading, awaiting_permission: bool) -> SystemFocusStatus {
+        SystemFocusStatus { reading, awaiting_permission, slow_in_a_row: 0 }
+    }
+
+    #[test]
+    fn focus_text_covers_every_reading() {
+        let cases = [
+            (focus_status(FocusReading::On { mode: DisplayText::new("Work") }, false), "on (Work)"),
+            (focus_status(FocusReading::Off, false), "off"),
+            (focus_status(FocusReading::Unknown, false), "unknown"),
+            (focus_status(FocusReading::Unknown, true), "waiting for the Shortcuts permission prompt"),
+            (focus_status(FocusReading::Off, true), "waiting for the Shortcuts permission prompt"),
+            (focus_status(FocusReading::Unclear, false), "unclear: Shortcuts got no Always Allow"),
+            (
+                focus_status(FocusReading::Unavailable { reason: FocusUnavailable::Failed(DisplayText::new("no such shortcut")) }, false),
+                "unavailable: no such shortcut",
+            ),
+            (focus_status(FocusReading::Unavailable { reason: FocusUnavailable::Unsupported }, false), "unavailable: not supported here"),
+        ];
+        for (status, expected) in cases {
+            assert_eq!(focus_text(&status), expected, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn notifications_text_covers_every_access() {
+        let status = |surface, access| NotificationStatus { surface, access };
+        let allowed = |style| NotificationAccess::Allowed { style };
+        let cases = [
+            (status(Surface::Native, allowed(AlertStyle::Alert)), "native, alerts"),
+            (status(Surface::Native, allowed(AlertStyle::Banner)), "native, banners"),
+            (status(Surface::Native, allowed(AlertStyle::None)), "native, no alerts"),
+            (status(Surface::Native, NotificationAccess::Unknown), "native, permission not answered yet"),
+            (status(Surface::Native, NotificationAccess::NotAsked), "native, permission not answered yet"),
+            (status(Surface::Cards, NotificationAccess::Denied), "cards: permission denied"),
+            (status(Surface::Cards, NotificationAccess::Unsupported), "cards"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(notifications_text(&input), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn status_text_shows_the_notification_and_focus_lines() {
+        let mut shown = report(false);
+        shown.notifications = NotificationStatus { surface: Surface::Native, access: NotificationAccess::Allowed { style: AlertStyle::Alert } };
+        shown.system_focus = focus_status(FocusReading::On { mode: DisplayText::new("Work") }, false);
+        let text = status_text(&shown);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[1].starts_with("do-not-disturb:"), "{text}");
+        assert_eq!(lines[2], "notifications: native, alerts", "{text}");
+        assert_eq!(lines[3], "system focus: on (Work)", "{text}");
+    }
+
+    #[test]
+    fn status_text_on_an_unsupported_platform_has_no_notification_or_focus_lines() {
+        let text = status_text(&report(false));
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[1].starts_with("do-not-disturb:"), "{text}");
+        assert_eq!(lines[2], "tools:", "{text}");
+        assert!(!text.contains("notifications:") && !text.contains("system focus:"), "{text}");
+    }
+
+    #[test]
+    fn system_focus_output_prints_the_reading_or_the_problem() {
+        let mut shown = report(false);
+        shown.system_focus = focus_status(FocusReading::Off, false);
+        assert_eq!(system_focus_output(&acked(&shown)).stdout, "off\n");
+        assert!(!system_focus_output(&Delivery::TimedOut).success);
     }
 
     #[test]

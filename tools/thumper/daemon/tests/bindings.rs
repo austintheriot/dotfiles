@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use thumper_core::native::Surface;
 use thumper_core::view::{CardView, FinishedEntry, PanelViewModel};
 use thumper_core::wire::Kind;
 use thumper_core::{CardId, EpochMs, EventId};
@@ -84,11 +85,11 @@ fn fixtures() -> Vec<(&'static str, PanelViewModel)> {
     let noted = card(3, Kind::Attention, "7 · api/auth", None, None, Some("Session ended"));
     let folded = FinishedEntry { card_id: card(4, Kind::Info, "", None, None, None).card_id, label: "6".to_string() };
     vec![
-        ("empty", PanelViewModel { revision: 1, cards: Vec::new(), finished_row: Vec::new(), dnd: false }),
-        ("mixed", PanelViewModel { revision: 5, cards: vec![attention.clone(), info.clone(), noted], finished_row: vec![folded], dnd: false }),
-        ("dndOn", PanelViewModel { revision: 6, cards: Vec::new(), finished_row: Vec::new(), dnd: true }),
-        ("revisionTen", PanelViewModel { revision: 10, cards: vec![info.clone()], finished_row: Vec::new(), dnd: false }),
-        ("revisionNine", PanelViewModel { revision: 9, cards: vec![attention, info], finished_row: Vec::new(), dnd: false }),
+        ("empty", PanelViewModel { revision: 1, cards: Vec::new(), finished_row: Vec::new(), dnd: false, surface: Surface::Cards }),
+        ("mixed", PanelViewModel { revision: 5, cards: vec![attention.clone(), info.clone(), noted], finished_row: vec![folded], dnd: false, surface: Surface::Cards }),
+        ("dndOn", PanelViewModel { revision: 6, cards: Vec::new(), finished_row: Vec::new(), dnd: true, surface: Surface::Cards }),
+        ("revisionTen", PanelViewModel { revision: 10, cards: vec![info.clone()], finished_row: Vec::new(), dnd: false, surface: Surface::Cards }),
+        ("revisionNine", PanelViewModel { revision: 9, cards: vec![attention, info], finished_row: Vec::new(), dnd: false, surface: Surface::Cards }),
     ]
 }
 

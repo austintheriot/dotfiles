@@ -203,6 +203,7 @@ fn execute(command: &Command, inputs: &Inputs, invocation: &Invocation, env: &En
             emit(&attempt_printed(&attempt, |delivery| render::status_output(format, delivery, socket_file_exists)))
         }
         Output::DndStatus => emit(&attempt_printed(&attempt, render::dnd_output)),
+        Output::SystemFocus => emit(&attempt_printed(&attempt, render::system_focus_output)),
     }
 }
 

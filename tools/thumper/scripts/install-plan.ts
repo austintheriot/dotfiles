@@ -1,6 +1,18 @@
+import { SHORTCUT_NAME } from "./focus-shortcut";
+
 export const LABEL = "dev.dotfiles.thumperd";
 export const BUNDLE_ID = "dev.dotfiles.thumperd";
 export const EXECUTABLE = "thumperd";
+export const SHORTCUT_FILE = `${SHORTCUT_NAME}.shortcut`;
+export const ICON_NAME = "thumperd";
+
+export const ICONSET_FILES: ReadonlyArray<{ name: string; pixels: number }> = [
+  { name: "icon_16x16.png", pixels: 16 },
+  { name: "icon_16x16@2x.png", pixels: 32 },
+  { name: "icon_32x32.png", pixels: 32 },
+  { name: "icon_32x32@2x.png", pixels: 64 },
+  { name: "icon_128x128.png", pixels: 128 },
+];
 
 export type InstallInputs = {
   home: string;
@@ -14,6 +26,9 @@ export type InstallInputs = {
 export type InstallPlan = {
   appDir: string;
   executablePath: string;
+  resourcesDir: string;
+  shortcutPath: string;
+  iconPath: string;
   infoPlist: string;
   launchAgentPath: string;
   launchAgent: string;
@@ -45,6 +60,7 @@ export function renderInfoPlist(): string {
     entry("CFBundleIdentifier", BUNDLE_ID),
     entry("CFBundleExecutable", EXECUTABLE),
     entry("CFBundleName", EXECUTABLE),
+    entry("CFBundleIconFile", ICON_NAME),
     entry("CFBundlePackageType", "APPL"),
     entry("LSMinimumSystemVersion", "26.0"),
     "  <key>LSUIElement</key>\n  <true/>",
@@ -77,11 +93,15 @@ export function renderLaunchAgent(inputs: InstallInputs, executablePath: string,
 export function planInstall(inputs: InstallInputs): InstallPlan {
   const appDir = `${inputs.home}/Applications/thumperd.app`;
   const executablePath = `${appDir}/Contents/MacOS/${EXECUTABLE}`;
+  const resourcesDir = `${appDir}/Contents/Resources`;
   const stateDir = `${inputs.home}/Library/Application Support/thumper`;
   const logDir = `${inputs.home}/Library/Logs/thumper`;
   return {
     appDir,
     executablePath,
+    resourcesDir,
+    shortcutPath: `${resourcesDir}/${SHORTCUT_FILE}`,
+    iconPath: `${resourcesDir}/${ICON_NAME}.icns`,
     infoPlist: renderInfoPlist(),
     launchAgentPath: `${inputs.home}/Library/LaunchAgents/${LABEL}.plist`,
     launchAgent: renderLaunchAgent(inputs, executablePath, logDir),
@@ -126,4 +146,9 @@ export function stampFrom(files: ReadonlyArray<{ path: string; bytes: Uint8Array
     hasher.update(file.bytes);
   }
   return hasher.digest("hex").slice(0, 16);
+}
+
+export function shouldOpenShortcut(state: { launchdManaged: boolean; listing: string | null }): boolean {
+  if (!state.launchdManaged || state.listing === null) return false;
+  return !state.listing.split("\n").some((line) => line === SHORTCUT_NAME);
 }

@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::label::location_line;
+use crate::native::{NotificationStatus, surface_for};
+use crate::system_focus::{FocusReading, awaiting_permission};
 use crate::state::{Card, CardPhase, DaemonState, Dnd, QuietMode, SessionRecord, Turn};
 use crate::update::{Effect, PaneState, SuppressReason};
 use crate::wire::{AgentEvent, Control, Kind, MAX_REPLY_BYTES, QuietUntil, Reply, Request, encode_line};
@@ -83,6 +85,17 @@ pub struct SessionStatus {
     pub card: Option<String>,
 }
 
+/// System Focus as `status` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SystemFocusStatus {
+    /// What the latest check found.
+    pub reading: FocusReading,
+    /// True while a Shortcuts permission prompt is likely on screen.
+    pub awaiting_permission: bool,
+    /// Slow empty checks in a row.
+    pub slow_in_a_row: u8,
+}
+
 /// The `thumper status` report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusReport {
@@ -96,6 +109,12 @@ pub struct StatusReport {
     pub sessions: Vec<SessionStatus>,
     /// The newest decisions, oldest first.
     pub decisions: Vec<Decision>,
+    /// Where cards show and how macOS answered the permission.
+    #[serde(default)]
+    pub notifications: NotificationStatus,
+    /// What the Focus checks found.
+    #[serde(default)]
+    pub system_focus: SystemFocusStatus,
 }
 
 /// Builds the report. `decisions` is the daemon's history, oldest first.
@@ -113,6 +132,12 @@ pub fn status_report(state: &DaemonState, now: EpochMs, daemon: &DaemonFacts, de
         dnd: dnd_status(state, now),
         sessions: Vec::new(),
         decisions: decisions.iter().skip(skip).cloned().collect(),
+        notifications: NotificationStatus { surface: surface_for(state.notification_access), access: state.notification_access },
+        system_focus: SystemFocusStatus {
+            reading: state.system_focus.reading.clone(),
+            awaiting_permission: awaiting_permission(&state.system_focus, now),
+            slow_in_a_row: state.system_focus.slow_in_a_row,
+        },
     };
     let sessions = sessions_that_fit(&without_sessions, newest_sessions(state, now));
     StatusReport { sessions, ..without_sessions }
@@ -324,6 +349,8 @@ fn reason_name(reason: SuppressReason) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native::{AlertStyle, NotificationAccess, Surface};
+    use crate::system_focus::SystemFocusState;
     use crate::test_support::{agent_input, event_id, every_event, has_card_from, origin, pane, send, session};
     use crate::text::DISPLAY_TEXT_MAX_BYTES;
     use crate::wire::{DndCommand, InputReason, WindowLabel};
@@ -435,6 +462,41 @@ mod tests {
         assert_eq!(window_state([PaneState::Finished, PaneState::Failed]), PaneState::Failed);
         assert_eq!(window_state([PaneState::Idle, PaneState::Working]), PaneState::Working);
         assert_eq!(window_state([]), PaneState::Idle);
+    }
+
+    #[test]
+    fn the_report_carries_surface_access_and_focus() {
+        let state = DaemonState {
+            notification_access: NotificationAccess::Allowed { style: AlertStyle::Alert },
+            system_focus: SystemFocusState {
+                reading: FocusReading::On { mode: DisplayText::new("Work") },
+                checking_since: Some(EpochMs(10)),
+                slow_in_a_row: 1,
+                ..SystemFocusState::default()
+            },
+            ..DaemonState::default()
+        };
+        let report = status_report(&state, EpochMs(5_000), &facts(), &[]);
+        assert_eq!(
+            report.notifications,
+            NotificationStatus { surface: Surface::Native, access: NotificationAccess::Allowed { style: AlertStyle::Alert } }
+        );
+        assert_eq!(
+            report.system_focus,
+            SystemFocusStatus { reading: FocusReading::On { mode: DisplayText::new("Work") }, awaiting_permission: true, slow_in_a_row: 1 }
+        );
+    }
+
+    #[test]
+    fn a_report_without_the_new_fields_still_decodes() {
+        let report = status_report(&DaemonState::default(), EpochMs(1), &facts(), &[]);
+        let mut value = serde_json::to_value(&report).expect("encodes");
+        let object = value.as_object_mut().expect("an object");
+        assert!(object.remove("notifications").is_some());
+        assert!(object.remove("system_focus").is_some());
+        let decoded: StatusReport = serde_json::from_value(value).expect("decodes");
+        assert_eq!(decoded.notifications, NotificationStatus::default());
+        assert_eq!(decoded.system_focus, SystemFocusStatus::default());
     }
 
     #[test]

@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 
 use crate::label::location_line;
+use crate::native::{Surface, surface_for};
 use crate::state::{Card, CardNote, CardPhase, DaemonState, FocusedPane};
+use crate::system_focus::held_by_focus;
 use crate::wire::Kind;
 use crate::{CardId, DisplayText, EpochMs, PaneKey};
 
@@ -21,6 +23,8 @@ pub struct PanelViewModel {
     pub finished_row: Vec<FinishedEntry>,
     /// True while do-not-disturb hides everything.
     pub dnd: bool,
+    /// Where cards show.
+    pub surface: Surface,
 }
 
 /// One card as drawn.
@@ -59,18 +63,46 @@ pub const MAX_VISIBLE_INFO_CARDS: usize = 3;
 /// Builds the panel view model from `state`.
 #[must_use]
 pub fn view(state: &DaemonState, now: EpochMs) -> PanelViewModel {
+    let surface = surface_for(state.notification_access);
     let dnd = state.dnd_active(now);
-    if dnd {
-        return PanelViewModel { revision: state.revision, cards: Vec::new(), finished_row: Vec::new(), dnd };
+    let Layout { cards, finished_row } = layout(state, now, surface);
+    let cards = if held_by_focus(state) { Vec::new() } else { cards };
+    PanelViewModel { revision: state.revision, cards, finished_row, dnd, surface }
+}
+
+/// The cards the view shows at `now`, newest first, before the system Focus hold.
+#[must_use]
+pub(crate) fn showing_cards(state: &DaemonState, now: EpochMs) -> Vec<CardView> {
+    layout(state, now, surface_for(state.notification_access)).cards
+}
+
+struct Layout {
+    cards: Vec<CardView>,
+    finished_row: Vec<FinishedEntry>,
+}
+
+impl Layout {
+    fn empty() -> Self {
+        Layout { cards: Vec::new(), finished_row: Vec::new() }
     }
+}
+
+fn layout(state: &DaemonState, now: EpochMs, surface: Surface) -> Layout {
+    if state.dnd_active(now) {
+        return Layout::empty();
+    }
+    let native = surface == Surface::Native;
     let mut showing = Vec::new();
     let mut folded = Vec::new();
     for placed in placed_cards(state) {
-        if hidden_by_focus(state.focus.as_ref(), &placed) || waits_for_hover_end(state.frozen_cards.as_ref(), &placed) {
+        let hidden = !native && hidden_by_focus(state.focus.as_ref(), &placed);
+        let frozen_out = !native && waits_for_hover_end(state.frozen_cards.as_ref(), &placed);
+        if hidden || frozen_out {
             continue;
         }
         match placed.card.phase {
             CardPhase::Showing { .. } | CardPhase::Expiring { .. } => showing.push(placed),
+            CardPhase::Folded if native => showing.push(placed),
             CardPhase::Folded => folded.push(placed),
             CardPhase::Snoozed { .. } => {}
         }
@@ -79,7 +111,7 @@ pub fn view(state: &DaemonState, now: EpochMs) -> PanelViewModel {
     let mut cards = Vec::new();
     let mut info_shown = 0;
     for placed in showing {
-        if placed.card.kind == Kind::Info {
+        if !native && placed.card.kind == Kind::Info {
             info_shown += 1;
             if info_shown > MAX_VISIBLE_INFO_CARDS {
                 folded.push(placed);
@@ -90,7 +122,7 @@ pub fn view(state: &DaemonState, now: EpochMs) -> PanelViewModel {
     }
     folded.sort_by_key(|placed| placed.card.created);
     let finished_row = folded.iter().map(finished_entry).collect();
-    PanelViewModel { revision: state.revision, cards, finished_row, dnd }
+    Layout { cards, finished_row }
 }
 
 struct Placed<'a> {
@@ -173,6 +205,7 @@ fn finished_entry(placed: &Placed<'_>) -> FinishedEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native::{NotificationAccess, Surface};
     use crate::state::{CardNote, CardPhase, DaemonState, Dnd, FocusedPane};
     use crate::test_support::{card, pane, send, session};
     use crate::wire::{AgentEvent, InputReason};
@@ -236,6 +269,35 @@ mod tests {
         assert!(view(&state, EpochMs(2)).cards.is_empty());
         state.focus = Some(FocusedPane { pane: pane(1), since: EpochMs(0) });
         assert_eq!(view(&state, EpochMs(2)).cards.len(), 1, "a card that arrived during focus still shows");
+    }
+
+    fn native_state() -> DaemonState {
+        DaemonState { notification_access: NotificationAccess::Unknown, ..DaemonState::default() }
+    }
+
+    #[test]
+    fn the_native_view_has_no_cap_no_finished_row_and_keeps_folded_cards() {
+        let mut state = native_state();
+        for (number, name) in [(1, "a"), (2, "b"), (3, "c"), (4, "d")] {
+            info(&mut state, number, name);
+        }
+        set_card(&mut state, "a", |shown| shown.phase = CardPhase::Folded);
+        let model = view(&state, EpochMs(5));
+        assert_eq!(model.surface, Surface::Native);
+        assert_eq!(model.cards.len(), 4);
+        assert!(model.finished_row.is_empty());
+    }
+
+    #[test]
+    fn the_native_view_keeps_a_card_while_its_pane_is_focused_until_the_dwell_clears_it() {
+        let mut state = native_state();
+        needs(&mut state, 1, "a");
+        state.focus = Some(FocusedPane { pane: pane(1), since: EpochMs(2) });
+        assert_eq!(view(&state, EpochMs(2)).cards.len(), 1);
+        let mut cards = DaemonState::default();
+        needs(&mut cards, 1, "a");
+        cards.focus = Some(FocusedPane { pane: pane(1), since: EpochMs(2) });
+        assert!(view(&cards, EpochMs(2)).cards.is_empty());
     }
 
     #[test]

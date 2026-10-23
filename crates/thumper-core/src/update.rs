@@ -3,7 +3,9 @@
 //! Cards are not effects. The shell calls [`view`](crate::view::view) after
 //! every update and pushes the result.
 
+use crate::native::{NotificationAccess, Surface, surface_for};
 use crate::label::{location_line, turn_ended_body, turn_failed_body};
+use crate::system_focus::{self, SystemFocusCheck};
 use crate::state::{Card, CardCause, CardNote, CardPhase, DaemonState, Dnd, FocusedPane, InfoLifetime, OneoffCard, QuietMode, SessionRecord, Turn};
 use crate::wire::{AgentEvent, Control, DndCommand, InputReason, Kind, Origin, QuietUntil, Request};
 use crate::{CardId, DisplayText, EpochMs, EventId, PaneId, PaneKey, PromptId, ServerId, SessionId};
@@ -50,6 +52,10 @@ pub enum DaemonInput {
         /// What happened.
         outcome: FocusOutcome,
     },
+    /// The app read the notification permission.
+    NotificationAccess(NotificationAccess),
+    /// A system Focus check finished.
+    SystemFocusChecked(SystemFocusCheck),
 }
 
 /// What the user did on the panel. Intents carry only ids.
@@ -158,6 +164,10 @@ pub enum Effect {
     },
     /// Save do-not-disturb to disk.
     PersistDnd(Dnd),
+    /// Run one system Focus check and report it as [`DaemonInput::SystemFocusChecked`].
+    CheckSystemFocus,
+    /// Post every live notification again, with no sound: system Focus ended.
+    RepostNotifications,
     /// An agent event put no new card on screen, and why. Under
     /// [`SuppressReason::Dnd`] the new card is stored but held off screen.
     /// For every other reason no new card exists. Goes to the log and `status`.
@@ -290,8 +300,20 @@ pub fn update(state: &mut DaemonState, input: DaemonInput, now: EpochMs) -> Vec<
         DaemonInput::Tick => tick(state, now, &mut effects),
         DaemonInput::PaneSnapshot(snapshot) => reap(state, &snapshot, &mut effects),
         DaemonInput::FocusOutcome { card, outcome } => focus_outcome(state, &card, outcome, now),
+        DaemonInput::NotificationAccess(access) => notification_access(state, access),
+        DaemonInput::SystemFocusChecked(check) => system_focus::on_checked(state, check, now, &mut effects),
     }
     effects
+}
+
+/// A change of surface drops the hover freeze: the panel that was hovered
+/// is gone, so no hover end will arrive to lift it.
+fn notification_access(state: &mut DaemonState, access: NotificationAccess) {
+    if surface_for(access) != surface_for(state.notification_access) {
+        state.frozen_cards = None;
+        state.stack_hovered = false;
+    }
+    state.notification_access = access;
 }
 
 fn receive(state: &mut DaemonState, request: Request, focus: &FocusSnapshot, now: EpochMs, effects: &mut Vec<Effect>) {
@@ -332,7 +354,7 @@ fn agent_event(state: &mut DaemonState, arrival: Arrival, focus: &FocusSnapshot,
         effects.push(Effect::Suppressed { event_id, reason: SuppressReason::NoCardForEvent });
         return;
     }
-    let context = OfferContext { now, dnd: state.dnd_active(now), info_lifetime: state.info_lifetime };
+    let context = offer_context(state, now);
     let record = state.sessions.entry(session).or_insert_with(|| SessionRecord::new(&origin));
     let stepped = step(record, origin.prompt.as_ref(), event, sent_at, now);
     if !stepped.is_stale() {
@@ -343,7 +365,7 @@ fn agent_event(state: &mut DaemonState, arrival: Arrival, focus: &FocusSnapshot,
             if is_suppressed_by_focus(focus, record.pane.as_ref()) {
                 effects.push(Effect::Suppressed { event_id, reason: SuppressReason::Focused });
             } else {
-                offer_card(&mut record.card, offer, event_id, context, &mut state.last_sound_at, effects);
+                offer_card(&mut record.card, offer, event_id, context, Ringer { last_sound_at: &mut state.last_sound_at, ring_pending: &mut state.system_focus.ring_pending }, effects);
             }
         }
         Step::Clear => {
@@ -376,9 +398,9 @@ fn oneoff_event(state: &mut DaemonState, event_id: EventId, origin: &Origin, eve
         effects.push(Effect::Suppressed { event_id, reason: SuppressReason::Focused });
         return;
     }
-    let context = OfferContext { now, dnd: state.dnd_active(now), info_lifetime: state.info_lifetime };
+    let context = offer_context(state, now);
     let mut slot = None;
-    offer_card(&mut slot, CardOffer { kind, cause: CardCause::Explicit, body }, event_id, context, &mut state.last_sound_at, effects);
+    offer_card(&mut slot, CardOffer { kind, cause: CardCause::Explicit, body }, event_id, context, Ringer { last_sound_at: &mut state.last_sound_at, ring_pending: &mut state.system_focus.ring_pending }, effects);
     if let Some(card) = slot {
         state.oneoff_cards.push(OneoffCard {
             location: location_line(origin.window.as_ref(), origin.repo.as_ref(), &origin.cwd),
@@ -589,10 +611,28 @@ struct OfferContext {
     now: EpochMs,
     dnd: bool,
     info_lifetime: InfoLifetime,
+    surface: Surface,
+    held_by_focus: bool,
 }
 
-fn offer_card(slot: &mut Option<Card>, offer: CardOffer, event_id: EventId, context: OfferContext, last_sound_at: &mut Option<EpochMs>, effects: &mut Vec<Effect>) {
-    let OfferContext { now, dnd, info_lifetime } = context;
+fn offer_context(state: &DaemonState, now: EpochMs) -> OfferContext {
+    OfferContext {
+        now,
+        dnd: state.dnd_active(now),
+        info_lifetime: state.info_lifetime,
+        surface: surface_for(state.notification_access),
+        held_by_focus: system_focus::held_by_focus(state),
+    }
+}
+
+/// Who may ring: the time of the last sound, and the sound Focus held back.
+struct Ringer<'a> {
+    last_sound_at: &'a mut Option<EpochMs>,
+    ring_pending: &'a mut bool,
+}
+
+fn offer_card(slot: &mut Option<Card>, offer: CardOffer, event_id: EventId, context: OfferContext, ringer: Ringer<'_>, effects: &mut Vec<Effect>) {
+    let OfferContext { now, dnd, info_lifetime, surface, held_by_focus } = context;
     let incoming = Card {
         id: CardId::for_event(&event_id),
         kind: offer.kind,
@@ -615,9 +655,13 @@ fn offer_card(slot: &mut Option<Card>, offer: CardOffer, event_id: EventId, cont
                 effects.push(Effect::Suppressed { event_id, reason: SuppressReason::Dnd });
                 return;
             }
-            let sound_allowed = last_sound_at.is_none_or(|at| now.since(at) >= SOUND_GAP_MS);
-            if attention && !replaced_attention && sound_allowed {
-                *last_sound_at = Some(now);
+            if !attention || replaced_attention || surface != Surface::Cards {
+                return;
+            }
+            if held_by_focus {
+                *ringer.ring_pending = true;
+            } else if ringer.last_sound_at.is_none_or(|at| now.since(at) >= SOUND_GAP_MS) {
+                *ringer.last_sound_at = Some(now);
                 effects.push(Effect::PlaySound);
             }
         }
@@ -754,6 +798,7 @@ fn tick(state: &mut DaemonState, now: EpochMs, effects: &mut Vec<Effect>) {
         }
     }
     state.oneoff_cards.retain_mut(|oneoff| advance(&mut oneoff.card, now, hovered, None));
+    system_focus::on_tick(state, now, effects);
 }
 
 /// Moves a card along its timers. Returns false when the card must go.
@@ -1242,6 +1287,7 @@ mod tests {
         assert_eq!(state.revision, 2);
     }
 
+    use crate::native::{NotificationAccess, Surface};
     use crate::state::Dnd;
     use crate::update::Frontmost;
     use crate::wire::{Control, DndCommand, Request, WIRE_VERSION};
@@ -1313,6 +1359,49 @@ mod tests {
         assert!(!info.contains(&Effect::PlaySound));
         let attention = send(&mut state, 2, "b", Some("p1"), needs_permission());
         assert!(attention.contains(&Effect::PlaySound));
+    }
+
+    #[test]
+    fn no_attention_sound_on_the_native_surface() {
+        let mut state = DaemonState { notification_access: NotificationAccess::Unknown, ..DaemonState::default() };
+        let effects = send(&mut state, 1, "a", Some("p1"), needs_permission());
+        assert!(!effects.contains(&Effect::PlaySound));
+        let mut cards = DaemonState::default();
+        assert!(send(&mut cards, 1, "a", Some("p1"), needs_permission()).contains(&Effect::PlaySound));
+    }
+
+    #[test]
+    fn denied_access_moves_live_cards_to_the_panel() {
+        let mut state = DaemonState { notification_access: NotificationAccess::Unknown, ..DaemonState::default() };
+        send(&mut state, 1, "a", Some("p1"), needs_permission());
+        update(&mut state, DaemonInput::NotificationAccess(NotificationAccess::Denied), EpochMs(2));
+        assert_eq!(crate::view::view(&state, EpochMs(2)).surface, Surface::Cards);
+        assert_eq!(crate::view::showing_cards(&state, EpochMs(2)).len(), 1);
+    }
+
+    #[test]
+    fn a_surface_change_drops_the_hover_freeze() {
+        let mut state = DaemonState { notification_access: NotificationAccess::Denied, ..DaemonState::default() };
+        state.system_focus.reading = system_focus::FocusReading::Off;
+        state.system_focus.fresh = true;
+        send(&mut state, 1, "a", Some("p1"), needs_permission());
+        assert_eq!(crate::view::view(&state, EpochMs(1)).cards.len(), 1);
+        update(&mut state, DaemonInput::Ui(UiIntent::HoverChanged { hovered: true }), EpochMs(2));
+        assert!(state.frozen_cards.is_some());
+        let allowed = NotificationAccess::Allowed { style: crate::native::AlertStyle::Alert };
+        update(&mut state, DaemonInput::NotificationAccess(allowed), EpochMs(3));
+        send(&mut state, 4, "b", Some("p2"), needs_permission());
+        let model = crate::view::view(&state, EpochMs(4));
+        assert_eq!((model.surface, model.cards.len()), (Surface::Native, 2));
+        assert!(!state.stack_hovered, "the card timers must not stay paused");
+    }
+
+    #[test]
+    fn the_native_layout_ignores_a_hover_freeze() {
+        let mut state = DaemonState { notification_access: NotificationAccess::Unknown, ..DaemonState::default() };
+        send(&mut state, 1, "a", Some("p1"), needs_permission());
+        state.frozen_cards = Some(std::collections::BTreeSet::new());
+        assert_eq!(crate::view::view(&state, EpochMs(2)).cards.len(), 1);
     }
 
     #[test]

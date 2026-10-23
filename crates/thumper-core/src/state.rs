@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use crate::native::NotificationAccess;
+use crate::system_focus::SystemFocusState;
 use crate::wire::{InputReason, Kind, Origin, QuietUntil, RepoInfo, WindowLabel};
 use crate::{CardId, DisplayText, EpochMs, EventId, PaneKey, PromptId, SessionId};
 
@@ -32,6 +34,10 @@ pub struct DaemonState {
     pub revision: u64,
     /// When info cards leave the screen on their own.
     pub info_lifetime: InfoLifetime,
+    /// How macOS answered the notification permission. Chooses the surface.
+    pub notification_access: NotificationAccess,
+    /// System Focus checks and what they found.
+    pub system_focus: SystemFocusState,
 }
 
 impl DaemonState {

@@ -76,7 +76,7 @@ impl EnvSnapshot {
 pub fn gather(command: &Command, env: &EnvSnapshot, now: EpochMs, random: [u8; 10]) -> Inputs {
     if !command.reads_origin() {
         let cwd = std::env::current_dir().unwrap_or_default();
-        return Inputs { now, event_id: EventId::from_parts(now, random), cwd, pane: PaneLookup::NotInTmux, repo: None, stdin: None };
+        return Inputs { now, event_id: EventId::from_parts(now, random), cwd, pane: PaneLookup::NotInTmux, repo: None, stdin: None, platform: Platform::current() };
     }
     let stdin = command.is_hook().then(read_stdin);
     let pane = lookup_pane(env);
@@ -85,7 +85,7 @@ pub fn gather(command: &Command, env: &EnvSnapshot, now: EpochMs, random: [u8; 1
         PaneLookup::Found(_) => None,
         PaneLookup::NotInTmux | PaneLookup::Unreadable { .. } => tmux_tools::repo::inspect(&repo_directory(stdin.as_deref(), &cwd)).map(repo_info),
     };
-    Inputs { now, event_id: EventId::from_parts(now, random), cwd, pane, repo, stdin }
+    Inputs { now, event_id: EventId::from_parts(now, random), cwd, pane, repo, stdin, platform: Platform::current() }
 }
 
 /// The directory whose git facts go on the card: the hook payload's `cwd`

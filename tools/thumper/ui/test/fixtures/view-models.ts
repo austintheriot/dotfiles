@@ -5,7 +5,8 @@ export const empty = {
   "revision": 1,
   "cards": [],
   "finished_row": [],
-  "dnd": false
+  "dnd": false,
+  "surface": "cards"
 } satisfies PanelViewModel;
 
 export const mixed = {
@@ -45,14 +46,16 @@ export const mixed = {
       "label": "6"
     }
   ],
-  "dnd": false
+  "dnd": false,
+  "surface": "cards"
 } satisfies PanelViewModel;
 
 export const dndOn = {
   "revision": 6,
   "cards": [],
   "finished_row": [],
-  "dnd": true
+  "dnd": true,
+  "surface": "cards"
 } satisfies PanelViewModel;
 
 export const revisionTen = {
@@ -69,7 +72,8 @@ export const revisionTen = {
     }
   ],
   "finished_row": [],
-  "dnd": false
+  "dnd": false,
+  "surface": "cards"
 } satisfies PanelViewModel;
 
 export const revisionNine = {
@@ -95,5 +99,6 @@ export const revisionNine = {
     }
   ],
   "finished_row": [],
-  "dnd": false
+  "dnd": false,
+  "surface": "cards"
 } satisfies PanelViewModel;

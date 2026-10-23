@@ -1,0 +1,102 @@
+import {describe, expect, test} from 'bun:test'
+import {readFileSync} from 'node:fs'
+import {join} from 'node:path'
+import {EXIT} from '../../config'
+import {vmErrorFrom} from '../../test-support/vm-error'
+import {parsePrlList, parsePrlSharing} from './prlctl'
+
+const fixture = (name: string) => readFileSync(join(import.meta.dir, 'fixtures', name), 'utf8')
+
+const withEntry = (json: string, change: (entry: Record<string, unknown>) => void): string => {
+  const parsed: unknown = JSON.parse(json)
+  if (!Array.isArray(parsed)) throw new Error('the fixture is not a list')
+  const [entry] = parsed
+  if (typeof entry !== 'object' || entry === null) throw new Error('the fixture has no entry')
+  change(entry)
+  return JSON.stringify(parsed)
+}
+
+describe('parsePrlList', () => {
+  test('parses a suspended VM', () => {
+    expect(parsePrlList(fixture('prlctl-list-info-suspended.json'))).toEqual([
+      {uuid: '00000000-0000-4000-8000-000000000001', name: 'pr-qa-spike-win', state: 'suspended', description: '', home: '/Users/qauser/Parallels/pr-qa-spike-win.pvm'}
+    ])
+  })
+
+  test('parses the running and stopped states', () => {
+    expect(parsePrlList(fixture('prlctl-list-info-running.json')).map(vm => vm.state)).toEqual(['running'])
+    expect(parsePrlList(fixture('prlctl-list-info-stopped.json')).map(vm => vm.state)).toEqual(['stopped'])
+  })
+
+  test('maps a state it does not know to transitioning', () => {
+    const json = withEntry(fixture('prlctl-list-info-stopped.json'), entry => (entry['State'] = 'resuming'))
+    expect(parsePrlList(json).map(vm => vm.state)).toEqual(['transitioning'])
+  })
+
+  test('maps an inherited object key to transitioning, not to a prototype value', () => {
+    const json = withEntry(fixture('prlctl-list-info-stopped.json'), entry => (entry['State'] = 'constructor'))
+    expect(parsePrlList(json).map(vm => vm.state)).toEqual(['transitioning'])
+  })
+
+  test('refuses output that is not a VM list with exit 69', () => {
+    for (const json of ['not json', '{}', '[{"ID": 3}]']) expect(vmErrorFrom(() => parsePrlList(json)).exitCode).toBe(EXIT.unavailable)
+  })
+})
+
+describe('parsePrlSharing', () => {
+  test('parses shares, switches, and devices', () => {
+    const sharing = parsePrlSharing(fixture('prlctl-list-info-suspended.json'), fixture('config-suspended.pvs'))
+    expect(sharing.hostShares).toEqual([{name: 'vmbrowser', path: '/Users/qauser/vm-xfer-root/share', writable: true}])
+    expect(sharing.switches).toMatchObject({
+      'Host Shared Folders/enabled': false,
+      'Host defined sharing': false,
+      'Miscellaneous Sharing/Shared clipboard mode': false,
+      'Miscellaneous Sharing/Shared cloud': false,
+      'Print Management/Synchronize with host printers': true,
+      'USB and Bluetooth/Automatic sharing cameras': true,
+      'Shared Applications/enabled': true,
+      'Advanced/Share host location': true
+    })
+    expect(sharing.devices).toEqual([
+      {kind: 'hdd0', connected: true},
+      {kind: 'cdrom0', connected: false},
+      {kind: 'usb', connected: true},
+      {kind: 'net0', connected: true},
+      {kind: 'sound0', connected: true}
+    ])
+    expect(sharing.macAddress).toBe('001C42000001')
+    expect(sharing.smbiosUuid).toBe('00000000-0000-4000-8000-000000000002')
+  })
+
+  test('reads the host share switch and the host defined sharing after a run', () => {
+    const sharing = parsePrlSharing(fixture('prlctl-list-info-stopped-after-run.json'), fixture('config-stopped.pvs'))
+    expect(sharing.switches['Host Shared Folders/enabled']).toBe(true)
+    expect(sharing.switches['Host defined sharing']).toBe(true)
+  })
+
+  test('parses the SMBIOS serial', () => {
+    expect(parsePrlSharing(fixture('prlctl-list-info-suspended.json'), fixture('config-suspended.pvs')).smbiosSerial).toBe('')
+    const json = withEntry(fixture('prlctl-list-info-suspended.json'), entry => (entry['SMBIOS settings'] = {'System serial number': 'Parallels-00 00 00 02'}))
+    expect(parsePrlSharing(json, fixture('config-suspended.pvs')).smbiosSerial).toBe('Parallels-00 00 00 02')
+  })
+
+  test('an unknown switch name parses as a switch, not an error', () => {
+    const json = withEntry(fixture('prlctl-list-info-suspended.json'), entry => {
+      entry['Miscellaneous Sharing'] = {'Shared clipboard mode': 'bidirectional', newFeature2027: 'on'}
+    })
+    const sharing = parsePrlSharing(json, fixture('config-suspended.pvs'))
+    expect(sharing.switches['Miscellaneous Sharing/newFeature2027']).toBe(true)
+    expect(sharing.switches['Miscellaneous Sharing/Shared clipboard mode']).toBe(true)
+  })
+
+  test('refuses a list that does not hold exactly one VM with exit 69', () => {
+    const pvs = fixture('config-suspended.pvs')
+    expect(vmErrorFrom(() => parsePrlSharing('[]', pvs)).exitCode).toBe(EXIT.unavailable)
+    const one = fixture('prlctl-list-info-suspended.json').trim().slice(1, -1)
+    expect(vmErrorFrom(() => parsePrlSharing(`[${one}, ${one}]`, pvs)).exitCode).toBe(EXIT.unavailable)
+  })
+
+  test('refuses a config with no SMBIOS UUID with exit 69', () => {
+    expect(vmErrorFrom(() => parsePrlSharing(fixture('prlctl-list-info-suspended.json'), '<ParallelsVirtualMachine/>')).exitCode).toBe(EXIT.unavailable)
+  })
+})

@@ -1,0 +1,197 @@
+[
+  {
+    "ID": "00000000-0000-4000-8000-000000000001",
+    "Name": "pr-qa-spike-win",
+    "Description": "",
+    "Type": "VM",
+    "State": "stopped",
+    "OS": "win-11",
+    "Template": "no",
+    "Uptime": "2948",
+    "Home path": "/Users/qauser/Parallels/pr-qa-spike-win.pvm/config.pvs",
+    "Home": "/Users/qauser/Parallels/pr-qa-spike-win.pvm/",
+    "Restore Image": "",
+    "GuestTools": {
+      "state": "installed",
+      "version": "27.0.3-58680"
+    },
+    "Mouse and Keyboard": {
+      "Smart mouse optimized for games": "auto",
+      "Sticky mouse": "off",
+      "Smooth scrolling": "on",
+      "Keyboard optimization mode": "auto"
+    },
+    "Print Management": {
+      "Synchronize with host printers": "on",
+      "Synchronize default printer": "on",
+      "Show host printer UI": "off"
+    },
+    "USB and Bluetooth": {
+      "Automatic sharing cameras": "on",
+      "Automatic sharing bluetooth": "off",
+      "Automatic sharing smart cards": "off",
+      "Automatic sharing gamepads": "on",
+      "Support USB 3.0": "on"
+    },
+    "Startup and Shutdown": {
+      "Autostart": "off",
+      "Autostart delay": 0,
+      "Autostop": "suspend",
+      "Startup view": "same",
+      "On shutdown": "close",
+      "On window close": "suspend",
+      "Pause idle": "off",
+      "Undo disks": "off"
+    },
+    "Optimization": {
+      "Faster virtual machine": "on",
+      "Hypervisor type": "apple",
+      "Adaptive hypervisor": "on",
+      "Disabled Windows logo": "on",
+      "Auto compress virtual disks": "off",
+      "Nested virtualization": "off",
+      "PMU virtualization": "off",
+      "Longer battery life": "off",
+      "Show battery status": "on"
+    },
+    "Security": {
+      "Encrypted": "no",
+      "TPM enabled": "yes",
+      "TPM type": "crb",
+      "Protected": "no",
+      "Archived": "no",
+      "Packed": "no"
+    },
+    "Smart Guard": {
+      "enabled": false
+    },
+    "Modality": {
+      "Opacity (percentage)": 50,
+      "Stay on top": "on",
+      "Show on all spaces ": "on",
+      "Capture mouse clicks": "on"
+    },
+    "Fullscreen": {
+      "Use all displays": "off",
+      "Activate spaces on click": "on",
+      "Optimize for games": "off",
+      "Gamma control": "on",
+      "Scale view mode": "auto"
+    },
+    "Coherence": {
+      "Show Windows systray in Mac menu": "off",
+      "Auto-switch to full screen": "on"
+    },
+    "Time Synchronization": {
+      "enabled": true,
+      "Smart mode": "off",
+      "Interval (in seconds)": 60,
+      "Timezone synchronization disabled": "off"
+    },
+    "Expiration": {
+      "enabled": false
+    },
+    "Boot order": "hdd0 cdrom0 usb ",
+    "BIOS type": "efi-arm64",
+    "EFI Secure boot": "on",
+    "Allow select boot device": "off",
+    "External boot device": "",
+    "SMBIOS settings": {
+      "BIOS Version": "",
+      "System serial number": "",
+      "Board Manufacturer": ""
+    },
+    "Hardware": {
+      "cpu": {
+        "cpus": 4,
+        "auto": "on",
+        "VT-x": true,
+        "hotplug": false,
+        "accl": "high",
+        "mode": "64",
+        "type": "arm"
+      },
+      "memory": {
+        "size": "16384Mb",
+        "auto": "on"
+      },
+      "video": {
+        "adapter-type": "parallels",
+        "size": "0Mb",
+        "3d-acceleration": "highest",
+        "vertical-sync": "on",
+        "high-resolution": "on",
+        "high-resolution-in-guest": "on",
+        "native-scaling-in-guest": "on",
+        "automatic-video-memory": "on"
+      },
+      "memory_quota": {
+        "auto": "yes"
+      },
+      "hdd0": {
+        "enabled": true,
+        "port": "sata:0",
+        "image": "/Users/qauser/Parallels/pr-qa-spike-win.pvm/harddisk.hdd",
+        "type": "expanded",
+        "size": "262144Mb",
+        "online-compact": "on"
+      },
+      "cdrom0": {
+        "enabled": true,
+        "port": "sata:1",
+        "image": "/Users/qauser/Library/Parallels/Downloads/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTCONSUMER_RET_A64FRE_en-us.iso",
+        "state": "disconnected"
+      },
+      "usb": {
+        "enabled": true
+      },
+      "net0": {
+        "enabled": true,
+        "type": "shared",
+        "mac": "001C42000001",
+        "card": "virtio"
+      },
+      "sound0": {
+        "enabled": true,
+        "output": "Default",
+        "mixer": "Default"
+      }
+    },
+    "Host Shared Folders": {
+      "enabled": false
+    },
+    "Host defined sharing": "Off",
+    "Guest Shared Folders": {
+      "enabled": false
+    },
+    "Shared Profile": {
+      "enabled": false
+    },
+    "Shared Applications": {
+      "enabled": true,
+      "Host-to-guest apps sharing": "off",
+      "Guest-to-host apps sharing": "off",
+      "Show guest apps folder in Dock": "off",
+      "Bounce dock icon when app flashes": "on"
+    },
+    "SmartMount": {
+      "enabled": false
+    },
+    "Network": {
+      "Conditioned": "off",
+      "ipAddresses": []
+    },
+    "Miscellaneous Sharing": {
+      "Shared clipboard mode": "off",
+      "Shared cloud": "off"
+    },
+    "Advanced": {
+      "VM hostname synchronization": "off",
+      "Public SSH keys synchronization": "off",
+      "Show developer tools": "off",
+      "Swipe from edges": "off",
+      "Share host location": "on",
+      "Rosetta Linux": "off"
+    }
+  }
+]

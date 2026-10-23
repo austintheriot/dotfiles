@@ -200,7 +200,7 @@ A check is never killed on a timer. A check killed while its prompt is on screen
 
 Showing held notifications again:
 
-- `fresh` is true when the reading came from a check that finished while a card was live. Every check result sets it. When no card is live, it is false, because checks stop and the reading goes stale.
+- `fresh` is true when the reading came from a check that finished while a card was live. Every check result sets it. When no card is live, it is false, because checks stop and the reading goes stale. When no card is live and `slow_in_a_row < 2` and the reading is not `Unavailable { Failed }`, `next_check_at` becomes `now`, so the first card after an idle gap starts a check at once. (Ruling during Task 2 review: without this a new card waited up to `FOCUS_POLL_MS`.)
 - `missed` is true when, at some tick, a card was live and either the reading was fresh and `On` or `Unclear`, or a check was awaiting permission. It covers notifications that Focus held back and notifications that were on screen when Focus started. `Unknown`, `Unavailable`, and a stale reading do not set it. Without that rule the first card after every daemon start, and the first card after an idle Focus ended, would post twice. (Refined after the builder check.)
 - On a reading of `Off`: when `missed` is true and a card is live, the core emits `Effect::RepostNotifications` and sets `missed` to false.
 - When no card is live, `missed` is false.
@@ -227,7 +227,7 @@ The user decided this on 2026-10-23, after the builder check. When access is `De
 
 - Checks run for `Native`, and for `Cards` when access is `Denied`. Linux (`Unsupported`) never checks.
 - "A card is live" counts cards before the Focus hold below, so a held card keeps the checks running.
-- `held_by_focus(state, now)` is true when access is `Denied`, the reading is not `Unavailable`, and the reading is not a fresh `Off`. While it is true, the view has no cards and an empty finished row.
+- `held_by_focus(state, now)` is true when access is `Denied`, the reading is not `Unavailable`, and the reading is not a fresh `Off`. While it is true, the view has no cards. The finished row stays: it is history and interrupts nothing. (Ruling during Task 2 review: holding the finished row made it vanish with Focus off once the last card folded.)
 - A card offered while held does not play a sound. It sets `ring_pending`. When a check reads a fast `Off` and `ring_pending` is true, the core emits `Effect::PlaySound` once and clears `ring_pending`.
 - A result: the first attention card after an idle gap shows about 0.4 s late (one warm check), and its sound plays then. During Focus nothing shows or plays. When Focus ends, the held cards show and one sound plays.
 - `RepostNotifications` is for `Native` only.

@@ -9,6 +9,7 @@ import {
   SCRIPT_PRELUDE,
   SHARE_INBOX_DIR,
   START_DEADLINE_MS,
+  SWEEP_EXITED_AGE_MS,
   SWEEP_HEARTBEAT_AGE_MS,
   VISIBILITY_DELAY_MS,
   commandScript,
@@ -292,24 +293,43 @@ describe('nextStep', () => {
 })
 
 describe('sweepable', () => {
-  const bound = SWEEP_HEARTBEAT_AGE_MS
   const HOUR_MS = 60 * 60 * 1000
+  const NOT_STARTED_BOUND_MS = START_DEADLINE_MS + SWEEP_HEARTBEAT_AGE_MS
 
-  test('an exited run of any age is sweepable', () => {
-    for (const heartbeatAgeMs of [0, bound, HOUR_MS]) expect(sweepable({hasExit: true, heartbeatAgeMs}, bound)).toBe(true)
+  test('the exited bound leaves the owning exec at least 10 minutes to read its output', () => {
+    expect(SWEEP_EXITED_AGE_MS).toBeGreaterThanOrEqual(10 * 60 * 1000)
   })
 
-  test('a run with no exit and a fresh heartbeat is not sweepable, even an hour after it started', () => {
-    expect(sweepable({hasExit: false, heartbeatAgeMs: HEARTBEAT_MS}, bound)).toBe(false)
-    expect(sweepable({hasExit: false, heartbeatAgeMs: bound}, bound)).toBe(false)
+  test('an exited run younger than the exited bound is not sweepable', () => {
+    for (const exitAgeMs of [0, VISIBILITY_DELAY_MS, SWEEP_EXITED_AGE_MS]) expect(sweepable({kind: 'exited', exitAgeMs})).toBe(false)
   })
 
-  test('a run with no exit and a stale heartbeat is sweepable', () => {
-    expect(sweepable({hasExit: false, heartbeatAgeMs: bound + 1}, bound)).toBe(true)
-    expect(sweepable({hasExit: false, heartbeatAgeMs: HOUR_MS}, bound)).toBe(true)
+  test('an exited run older than the exited bound is sweepable', () => {
+    expect(sweepable({kind: 'exited', exitAgeMs: SWEEP_EXITED_AGE_MS + 1})).toBe(true)
+    expect(sweepable({kind: 'exited', exitAgeMs: HOUR_MS})).toBe(true)
   })
 
-  test('a run with no exit and an unknown heartbeat age is not sweepable', () => {
-    expect(sweepable({hasExit: false, heartbeatAgeMs: Number.NaN}, bound)).toBe(false)
+  test('a running run with a fresh heartbeat is not sweepable, even an hour after it started', () => {
+    expect(sweepable({kind: 'running', heartbeatAgeMs: HEARTBEAT_MS})).toBe(false)
+    expect(sweepable({kind: 'running', heartbeatAgeMs: SWEEP_HEARTBEAT_AGE_MS})).toBe(false)
+  })
+
+  test('a running run with a stale heartbeat is sweepable', () => {
+    expect(sweepable({kind: 'running', heartbeatAgeMs: SWEEP_HEARTBEAT_AGE_MS + 1})).toBe(true)
+    expect(sweepable({kind: 'running', heartbeatAgeMs: HOUR_MS})).toBe(true)
+  })
+
+  test('a run that has not started is not sweepable inside the start window', () => {
+    for (const folderAgeMs of [0, START_DEADLINE_MS, NOT_STARTED_BOUND_MS]) expect(sweepable({kind: 'not-started', folderAgeMs})).toBe(false)
+  })
+
+  test('a run that never started is sweepable after the start window', () => {
+    expect(sweepable({kind: 'not-started', folderAgeMs: NOT_STARTED_BOUND_MS + 1})).toBe(true)
+  })
+
+  test('an unknown age is never sweepable', () => {
+    expect(sweepable({kind: 'exited', exitAgeMs: Number.NaN})).toBe(false)
+    expect(sweepable({kind: 'running', heartbeatAgeMs: Number.NaN})).toBe(false)
+    expect(sweepable({kind: 'not-started', folderAgeMs: Number.NaN})).toBe(false)
   })
 })

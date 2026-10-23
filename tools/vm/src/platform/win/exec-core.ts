@@ -165,4 +165,20 @@ export const nextStep = (input: StepInput): NextStep => {
   }
 }
 
-export const sweepable = (run: {hasExit: boolean; heartbeatAgeMs: number}, maxHeartbeatAgeMs: number): boolean => run.hasExit || run.heartbeatAgeMs > maxHeartbeatAgeMs
+// The owning exec keeps reading stdout and stderr to the exit record's byte counts after the exit file appears.
+// 15 minutes covers a loaded host and a slow reader on the host pipe, and stays far below the hours a leftover run costs.
+export const SWEEP_EXITED_AGE_MS = 15 * 60 * 1000
+const SWEEP_NOT_STARTED_AGE_MS = START_DEADLINE_MS + SWEEP_HEARTBEAT_AGE_MS
+
+export type SweepCandidate = {kind: 'exited'; exitAgeMs: number} | {kind: 'running'; heartbeatAgeMs: number} | {kind: 'not-started'; folderAgeMs: number}
+
+export const sweepable = (run: SweepCandidate): boolean => {
+  switch (run.kind) {
+    case 'exited':
+      return run.exitAgeMs > SWEEP_EXITED_AGE_MS
+    case 'running':
+      return run.heartbeatAgeMs > SWEEP_HEARTBEAT_AGE_MS
+    case 'not-started':
+      return run.folderAgeMs > SWEEP_NOT_STARTED_AGE_MS
+  }
+}

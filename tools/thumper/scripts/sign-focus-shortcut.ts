@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { leafCertificate, SHORTCUT_NAME, signatureRecord, signingHeader } from "./focus-shortcut";
+import { leafCertificate, sha256Hex, SHORTCUT_NAME, signatureRecord, signingHeader, signingSummary } from "./focus-shortcut";
 
 const resources = join(import.meta.dir, "../app/resources");
 const sourcePath = join(resources, `${SHORTCUT_NAME}.plist`);
@@ -27,10 +27,8 @@ try {
   writeFileSync(headerPath, signingHeader(new Uint8Array(readFileSync(signedPath))));
   const record = signatureRecord(leafCertificate(headerPath));
   writeFileSync(recordPath, `${JSON.stringify(record, null, 2)}\n`);
-  console.log(`sign-focus-shortcut: signed ${signedPath}`);
-  console.log(`sign-focus-shortcut: the signature expires ${record.not_after}`);
-  console.log(`sign-focus-shortcut: set SIGNED_SHORTCUT_EXPIRES to "${record.not_after}" and SIGNED_SHORTCUT_EXPIRES_MS to ${Date.parse(record.not_after)} in crates/thumper/src/doctor.rs`);
-  console.log("sign-focus-shortcut: bun test fails until the two constants match");
+  const sha256 = sha256Hex(new Uint8Array(readFileSync(signedPath)));
+  for (const line of signingSummary(signedPath, record, sha256)) console.log(line);
 } catch (error) {
   console.error(`sign-focus-shortcut: ${error instanceof Error ? error.message : String(error)}`);
   process.exitCode = 1;

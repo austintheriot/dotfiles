@@ -17,6 +17,7 @@ import {
   SHORTCUT_REPO_PATH,
   signatureRecord,
   signingHeader,
+  signingSummary,
   verifyShortcut,
   verifyShortcutAgainstRepo,
   verifyShortcutFile,
@@ -300,6 +301,14 @@ test.skipIf(!onDarwin)("the expiry record matches the signing certificate", () =
   expect(notAfter(der).toISOString()).toBe(new Date(record().not_after).toISOString());
   expect(signatureRecord(der)).toEqual(record());
   expect(record().leaf_subject).toBe(new X509Certificate(der).subject);
+});
+
+test("the signing summary prints the new sha256 and the allowlist line to update", () => {
+  const signed = { not_after: "2027-11-16T20:04:16Z", leaf_subject: "CN=test" };
+  const lines = signingSummary("/tmp/thumper-focus.shortcut", signed, OTHER_SHA);
+  expect(lines).toContain(`sign-focus-shortcut: the new sha256 is ${OTHER_SHA}`);
+  expect(lines).toContain(`sign-focus-shortcut: update the line in tests/leak-binary-allow to "${SHORTCUT_REPO_PATH} ${OTHER_SHA}"`);
+  expect(lines).toContain(`sign-focus-shortcut: set SIGNED_SHORTCUT_EXPIRES to "2027-11-16T20:04:16Z" and SIGNED_SHORTCUT_EXPIRES_MS to 1826395456000 in crates/thumper/src/doctor.rs`);
 });
 
 test("the CLI's expiry constants match the expiry record", () => {

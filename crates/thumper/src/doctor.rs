@@ -234,7 +234,8 @@ fn focus_shortcut_check(report: &StatusReport) -> Check {
         _ if focus.awaiting_permission => check(name, CheckStatus::Warn, "click Always Allow in the Shortcuts prompt"),
         FocusReading::Unclear => check(name, CheckStatus::Warn, SLOW_FOCUS_CHECKS),
         _ if focus.slow_in_a_row >= 2 => check(name, CheckStatus::Warn, SLOW_FOCUS_CHECKS),
-        FocusReading::Off | FocusReading::On { .. } | FocusReading::Unknown => check(name, CheckStatus::Pass, "the thumper-focus shortcut answers"),
+        FocusReading::Unknown => check(name, CheckStatus::Pass, "not checked yet: no notification has needed a check"),
+        FocusReading::Off | FocusReading::On { .. } => check(name, CheckStatus::Pass, "the thumper-focus shortcut answers"),
     }
 }
 
@@ -593,10 +594,14 @@ mod tests {
 
     #[test]
     fn focus_shortcut_check_rows() {
-        for reading in [FocusReading::Off, FocusReading::On { mode: DisplayText::new("Work") }, FocusReading::Unknown] {
+        for reading in [FocusReading::Off, FocusReading::On { mode: DisplayText::new("Work") }] {
             let checks = evaluate(&focus_with(reading.clone(), false, 0));
             assert_eq!(status_of(&checks, "focus shortcut"), CheckStatus::Pass, "{reading:?}");
+            assert_eq!(detail_of(&checks, "focus shortcut"), "the thumper-focus shortcut answers", "{reading:?}");
         }
+        let unknown = evaluate(&focus_with(FocusReading::Unknown, false, 0));
+        assert_eq!(status_of(&unknown, "focus shortcut"), CheckStatus::Pass);
+        assert_eq!(detail_of(&unknown, "focus shortcut"), "not checked yet: no notification has needed a check");
 
         let checks = evaluate(&focus_with(FocusReading::Unknown, true, 0));
         assert_eq!(status_of(&checks, "focus shortcut"), CheckStatus::Warn);

@@ -124,9 +124,11 @@ pub fn status_text(report: &StatusReport) -> String {
     let mut lines = vec![
         format!("thumperd {}, up {}", safe(&report.daemon.stamp), duration_text(now.since(report.daemon.started_ms))),
         format!("do-not-disturb: {}", dnd_text(report, now)),
-        format!("notifications: {}", notifications_text(&report.notifications)),
-        format!("system focus: {}", focus_text(&report.system_focus)),
     ];
+    if report.notifications.access != NotificationAccess::Unsupported {
+        lines.push(format!("notifications: {}", notifications_text(&report.notifications)));
+        lines.push(format!("system focus: {}", focus_text(&report.system_focus)));
+    }
     lines.push("tools:".to_string());
     for tool in &report.daemon.tools {
         let path = tool.path.as_ref().map_or_else(|| "not found".to_string(), |path| safe(&path.display().to_string()));
@@ -386,6 +388,15 @@ mod tests {
         assert!(lines[1].starts_with("do-not-disturb:"), "{text}");
         assert_eq!(lines[2], "notifications: native, alerts", "{text}");
         assert_eq!(lines[3], "system focus: on (Work)", "{text}");
+    }
+
+    #[test]
+    fn status_text_on_an_unsupported_platform_has_no_notification_or_focus_lines() {
+        let text = status_text(&report(false));
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[1].starts_with("do-not-disturb:"), "{text}");
+        assert_eq!(lines[2], "tools:", "{text}");
+        assert!(!text.contains("notifications:") && !text.contains("system focus:"), "{text}");
     }
 
     #[test]

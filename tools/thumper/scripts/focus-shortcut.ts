@@ -141,7 +141,19 @@ export function verifyShortcut(facts: ShortcutFacts, pinnedSha256: string): Verd
   return workflowVerdict(facts.workflow);
 }
 
-function sha256Hex(bytes: Uint8Array): string {
+export function signingSummary(signedPath: string, record: SignatureRecord, sha256: string): string[] {
+  return [
+    `sign-focus-shortcut: signed ${signedPath}`,
+    `sign-focus-shortcut: the signature expires ${record.not_after}`,
+    `sign-focus-shortcut: set SIGNED_SHORTCUT_EXPIRES to "${record.not_after}" and SIGNED_SHORTCUT_EXPIRES_MS to ${Date.parse(record.not_after)} in crates/thumper/src/doctor.rs`,
+    "sign-focus-shortcut: bun test fails until the two constants match",
+    `sign-focus-shortcut: the new sha256 is ${sha256}`,
+    `sign-focus-shortcut: update the line in ${BINARY_ALLOWLIST_PATH} to "${SHORTCUT_REPO_PATH} ${sha256}"`,
+    "sign-focus-shortcut: the leak check and install refuse the new file until that line matches",
+  ];
+}
+
+export function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 

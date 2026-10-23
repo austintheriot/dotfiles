@@ -122,7 +122,9 @@ fn apply(plan: &NativePlan) {
     let center = center();
     if !plan.remove.is_empty() {
         let identifiers: Vec<Retained<NSString>> = plan.remove.iter().map(|id| NSString::from_str(id.as_str())).collect();
-        center.removeDeliveredNotificationsWithIdentifiers(&NSArray::from_retained_slice(&identifiers));
+        let identifiers = NSArray::from_retained_slice(&identifiers);
+        center.removePendingNotificationRequestsWithIdentifiers(&identifiers);
+        center.removeDeliveredNotificationsWithIdentifiers(&identifiers);
     }
     for post in &plan.post {
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(post.notification.id.as_str()), &content(post), None);

@@ -62,6 +62,19 @@ fn stop_with_no_check_running_does_nothing_and_can_repeat() {
     checker.stop();
 }
 
+#[test]
+fn a_check_after_stop_fails_at_once_and_runs_nothing() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let program = script_stub(directory.path(), "shortcuts", "touch \"$DIR/ran\"");
+    let checker = ShortcutsFocusChecker::new(program);
+    checker.stop();
+    let started = Instant::now();
+    let result = checker.check();
+    assert!(started.elapsed() < Duration::from_secs(2), "the check took {:?}", started.elapsed());
+    assert!(matches!(result, SystemFocusCheck::Failed(_)), "got {result:?}");
+    assert!(!directory.path().join("ran").exists(), "the check spawned the program after stop");
+}
+
 struct KillOnDrop<'a>(&'a Path);
 
 impl Drop for KillOnDrop<'_> {

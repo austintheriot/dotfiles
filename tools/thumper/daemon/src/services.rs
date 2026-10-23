@@ -161,7 +161,10 @@ pub trait SystemFocusChecker: Send + Sync {
     /// a permission prompt can wait on the user. Call it on its own thread.
     fn check(&self) -> SystemFocusCheck;
     /// Kills a running check's process group. It does nothing when no check
-    /// runs, and a second call does nothing.
+    /// runs, and a second call does nothing. After `stop`, every later
+    /// `check` returns at once and starts no process:
+    /// [`ShortcutsFocusChecker`](crate::system_focus::ShortcutsFocusChecker)
+    /// returns `Failed`.
     fn stop(&self);
 }
 

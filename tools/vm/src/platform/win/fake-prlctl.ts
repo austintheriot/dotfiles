@@ -37,7 +37,16 @@ export interface IFakeDisk {
   read(home: string): FakeBundle | undefined
   remove(home: string): void
 }
-export type FakePrlctlOptions = {execFlake?: (call: number) => ExecFlake | undefined; guest?: IFakeGuest; bundles?: readonly FakeBundle[]; disk?: IFakeDisk}
+// after-registering models the real register that times out, or that cannot find the new VM in the list,
+// after Parallels registered the bundle.
+export type RegisterFault = 'after-registering'
+export type FakePrlctlOptions = {
+  execFlake?: (call: number) => ExecFlake | undefined
+  guest?: IFakeGuest
+  bundles?: readonly FakeBundle[]
+  disk?: IFakeDisk
+  registerFault?: RegisterFault
+}
 
 const NOTHING = new Uint8Array()
 // The text Parallels printed for the exec flake in Tasks 1 and 2.
@@ -183,6 +192,7 @@ export function fakePrlctl(seed: readonly FakeVm[], options: FakePrlctlOptions =
     if ([...vms.values()].some(vm => vm.name === bundle.name)) throw refuse(`the name "${bundle.name}" is already in use`)
     const uuid = nextUuid()
     vms.set(uuid, {...structuredClone(bundle), uuid, window: false})
+    if (options.registerFault === 'after-registering') throw refuse(`prlctl register ${home} ran longer than its 60 s bound, so vm killed it`)
     return uuid
   }
 
@@ -238,8 +248,10 @@ export function fakePrlctl(seed: readonly FakeVm[], options: FakePrlctlOptions =
       const vm = vmFor(uuid)
       vms.set(uuid, {...vm, state: stoppedState(vm.state, mode)})
     },
+    // Not measured: real prlctl delete of a running or suspended VM. The fake refuses it, so callers stop first.
     unregisterAndDelete: uuid => {
       const vm = vmFor(uuid)
+      if (vm.state !== 'stopped') throw refuse(`cannot delete the virtual machine ${uuid}: it is ${vm.state}`)
       vms.delete(uuid)
       bundles.delete(vm.home)
       options.disk?.remove(vm.home)

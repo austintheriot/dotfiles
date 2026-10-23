@@ -123,6 +123,25 @@ describe('fakePrlctl', () => {
     expect(vmErrorFrom(() => prlctl.register('/vms/pr-qa-1-win.pvm')).exitCode).toBe(EXIT.unavailable)
   })
 
+  test('unregisterAndDelete refuses a VM that is not stopped and keeps it', () => {
+    const running = fakeVm({name: 'pr-qa-1-win', state: 'running', home: '/vms/pr-qa-1-win.pvm'})
+    const suspended = fakeVm({name: 'pr-qa-2-win', state: 'suspended', home: '/vms/pr-qa-2-win.pvm'})
+    const prlctl = fakePrlctl([running, suspended])
+    expect(vmErrorFrom(() => prlctl.unregisterAndDelete(running.uuid)).exitCode).toBe(EXIT.unavailable)
+    expect(vmErrorFrom(() => prlctl.unregisterAndDelete(suspended.uuid)).exitCode).toBe(EXIT.unavailable)
+    expect(prlctl.list().map(vm => [vm.name, vm.state])).toEqual([
+      ['pr-qa-1-win', 'running'],
+      ['pr-qa-2-win', 'suspended']
+    ])
+  })
+
+  test('a register fault registers the bundle and then throws', () => {
+    const base = fakeVm({name: 'pr-qa-base-win-1', state: 'suspended', home: '/vms/pr-qa-base-win-1.pvm'})
+    const prlctl = fakePrlctl([base], {bundles: [copyOf(base, '/vms/pr-qa-7-win.pvm', 'pr-qa-7-win')], registerFault: 'after-registering'})
+    expect(vmErrorFrom(() => prlctl.register('/vms/pr-qa-7-win.pvm')).exitCode).toBe(EXIT.unavailable)
+    expect(prlctl.list().map(vm => vm.name)).toEqual(['pr-qa-base-win-1', 'pr-qa-7-win'])
+  })
+
   test('exec as desktop writes into the shared in-memory folder', async () => {
     const vm = fakeVm({name: 'pr-qa-1-win', state: 'running'})
     const guest = memoryGuest({programs: {[TOOL]: writeStdinToShare}})

@@ -36,10 +36,17 @@ function diskOver(store: MemoryBundleStore, regenerateMac: boolean): IFakeDisk {
   }
 }
 
-type ProbeScript = {readyAfterMs: number; offsetMs: number; offsetAfterStepMs: number}
+type ProbeScript = {readyAfterMs: number; offsetMs: number; offsetAfterStepMs: number; throwsBeforeMs?: number}
 const SETTLING_CLOCK: ProbeScript = {readyAfterMs: 7_000, offsetMs: 5_000, offsetAfterStepMs: 300}
 
-type WorldOptions = {probe?: ProbeScript; regenerateMac?: boolean; wrapStore?: (store: IBundleStore, world: {resumeBase(): void}) => IBundleStore}
+type WorldOptions = {
+  probe?: ProbeScript
+  regenerateMac?: boolean
+  registerFault?: 'after-registering'
+  wrapStore?: (store: IBundleStore, world: {resumeBase(): void}) => IBundleStore
+}
+
+const FOREIGN = 'Windows 11'
 
 function setup(options: WorldOptions = {}) {
   const store = memoryBundleStore()
@@ -47,13 +54,23 @@ function setup(options: WorldOptions = {}) {
   store.seed(shareDir(CLONE), {'in.txt': 'x'})
   const template = fakeVm({name: BASE})
   const base = fakeVm({name: BASE, state: 'suspended', home: BASE_HOME, sharing: {...template.sharing, macAddress: BASE_MAC, smbiosUuid: BASE_SMBIOS}})
-  const prlctl = fakePrlctl([base], {disk: diskOver(store, options.regenerateMac ?? false)})
+  const foreign = fakeVm({name: FOREIGN, state: 'running', home: '/owner/Windows 11.pvm'})
+  const prlctl = fakePrlctl([base, foreign], {disk: diskOver(store, options.regenerateMac ?? false), ...(options.registerFault === undefined ? {} : {registerFault: options.registerFault})})
   const time = {nowMs: 0}
   const script = options.probe ?? SETTLING_CLOCK
   const guestClock = {offsetMs: script.offsetMs}
+  const execFlake = () => {
+    if (time.nowMs < (script.throwsBeforeMs ?? 0)) throw new VmError('prlctl exec failed: PrlJob_GetRetCode: Invalid argument', EXIT.unavailable)
+  }
   const probe: IGuestProbe = {
-    agentReady: () => time.nowMs >= script.readyAfterMs,
-    clockOffsetMs: () => guestClock.offsetMs,
+    agentReady: () => {
+      execFlake()
+      return time.nowMs >= script.readyAfterMs
+    },
+    clockOffsetMs: () => {
+      execFlake()
+      return guestClock.offsetMs
+    },
     stepClock: () => void (guestClock.offsetMs = script.offsetAfterStepMs)
   }
   const bundles = options.wrapStore?.(store, {resumeBase: () => prlctl.resume(base.uuid, false)}) ?? store
@@ -68,7 +85,8 @@ function setup(options: WorldOptions = {}) {
   })
   const clones = () => prlctl.vms().filter(vm => vm.name === CLONE)
   const cloneState = () => hypervisor.listVms().find(vm => vm.name === CLONE)?.state
-  return {store, prlctl, hypervisor, guestClock, clones, cloneState, time}
+  const foreignState = () => prlctl.vms().find(vm => vm.name === FOREIGN)?.state
+  return {store, prlctl, hypervisor, guestClock, clones, cloneState, foreignState, time}
 }
 
 describe('clone', () => {
@@ -122,6 +140,16 @@ describe('clone', () => {
   test('a clone whose MAC differs from the base leaves no clone, no bundle, and no partial', () => {
     const world = setup({regenerateMac: true})
     expect(vmErrorFrom(() => world.hypervisor.clone(BASE, CLONE)).exitCode).toBe(EXIT.unavailable)
+    expect(world.clones()).toEqual([])
+    expect(world.store.directories()).not.toContain(CLONE_HOME)
+    expect(world.store.partials(CLONE_DIR)).toEqual([])
+  })
+
+  test('a register that fails after registering leaves no registered clone and no bundle', () => {
+    const world = setup({registerFault: 'after-registering'})
+    const error = vmErrorFrom(() => world.hypervisor.clone(BASE, CLONE))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.cause).toBeInstanceOf(VmError)
     expect(world.clones()).toEqual([])
     expect(world.store.directories()).not.toContain(CLONE_HOME)
     expect(world.store.partials(CLONE_DIR)).toEqual([])
@@ -203,6 +231,43 @@ describe('launch and stop', () => {
   })
 })
 
+describe('a VM that vm does not manage', () => {
+  test('launch refuses a foreign VM with EXIT.usage and leaves its state', () => {
+    const world = setup()
+    world.prlctl.suspend(world.prlctl.list().find(vm => vm.name === FOREIGN)?.uuid ?? '')
+    expect(vmErrorFrom(() => world.hypervisor.launch(FOREIGN, {window: false, network: 'isolated'})).exitCode).toBe(EXIT.usage)
+    expect(world.foreignState()).toBe('suspended')
+  })
+
+  test('stop refuses a foreign VM with EXIT.usage and leaves its state', () => {
+    const world = setup()
+    expect(vmErrorFrom(() => world.hypervisor.stop(FOREIGN)).exitCode).toBe(EXIT.usage)
+    expect(world.foreignState()).toBe('running')
+  })
+
+  test('waitForAgent refuses a foreign VM with EXIT.usage and leaves its state', async () => {
+    const world = setup()
+    const error = await world.hypervisor.waitForAgent(FOREIGN).then(
+      () => undefined,
+      (failure: unknown) => failure
+    )
+    expect(error instanceof VmError && error.exitCode).toBe(EXIT.usage)
+    expect(world.foreignState()).toBe('running')
+  })
+
+  test('destroy refuses a foreign VM with EXIT.usage and leaves its state', () => {
+    const world = setup()
+    expect(vmErrorFrom(() => world.hypervisor.destroy(FOREIGN)).exitCode).toBe(EXIT.usage)
+    expect(world.foreignState()).toBe('running')
+  })
+
+  test('clone refuses a foreign base with EXIT.usage and leaves its state', () => {
+    const world = setup()
+    expect(vmErrorFrom(() => world.hypervisor.clone(FOREIGN, CLONE)).exitCode).toBe(EXIT.usage)
+    expect(world.foreignState()).toBe('running')
+  })
+})
+
 describe('destroy', () => {
   test('destroy of a running clone leaves no registered VM, no bundle, and no share folder', () => {
     const world = setup()
@@ -231,7 +296,10 @@ describe('destroy', () => {
   test('destroy refuses a base and leaves it registered with its bundle', () => {
     const world = setup()
     expect(vmErrorFrom(() => world.hypervisor.destroy(BASE)).exitCode).toBe(EXIT.usage)
-    expect(world.prlctl.vms().map(vm => [vm.name, vm.state])).toEqual([[BASE, 'suspended']])
+    expect(world.prlctl.vms().map(vm => [vm.name, vm.state])).toEqual([
+      [BASE, 'suspended'],
+      [FOREIGN, 'running']
+    ])
     expect(world.store.directories()).toContain(BASE_HOME)
   })
 })
@@ -244,6 +312,28 @@ describe('waitForAgent', () => {
     await world.hypervisor.waitForAgent(CLONE)
     expect(world.guestClock.offsetMs).toBeLessThanOrEqual(1_000)
     expect(world.time.nowMs).toBeGreaterThanOrEqual(SETTLING_CLOCK.readyAfterMs)
+  })
+
+  test('waitForAgent retries a probe that throws for the first 7 s after resume, then returns', async () => {
+    const world = setup({probe: {readyAfterMs: 0, offsetMs: 5_000, offsetAfterStepMs: 300, throwsBeforeMs: 7_000}})
+    world.hypervisor.clone(BASE, CLONE)
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    await world.hypervisor.waitForAgent(CLONE)
+    expect(world.guestClock.offsetMs).toBeLessThanOrEqual(1_000)
+    expect(world.time.nowMs).toBeGreaterThanOrEqual(7_000)
+  })
+
+  test('waitForAgent fails with EXIT.unavailable and keeps the last probe error when the probe throws past 60 s', async () => {
+    const world = setup({probe: {readyAfterMs: 0, offsetMs: 0, offsetAfterStepMs: 0, throwsBeforeMs: Number.POSITIVE_INFINITY}})
+    world.hypervisor.clone(BASE, CLONE)
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    const error = await world.hypervisor.waitForAgent(CLONE).then(
+      () => undefined,
+      (failure: unknown) => failure
+    )
+    expect(error instanceof VmError && error.exitCode).toBe(EXIT.unavailable)
+    expect(error instanceof VmError && error.cause instanceof VmError && error.cause.message).toBe('prlctl exec failed: PrlJob_GetRetCode: Invalid argument')
+    expect(world.time.nowMs).toBeGreaterThanOrEqual(60_000)
   })
 
   test('waitForAgent fails with EXIT.unavailable when the offset stays over 1000 ms', async () => {

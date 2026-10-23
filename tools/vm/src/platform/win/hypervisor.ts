@@ -8,6 +8,7 @@ import {partialBundlePath, type IBundleStore} from './bundles'
 import type {IPrlctl, PrlState, PrlStopMode, PrlVm} from './prlctl'
 import {withCloneIdentity} from './pvs'
 
+// A throw from any probe method counts as "not ready yet": prlctl exec fails for about 7 s after resume (Task 2).
 export interface IGuestProbe {
   agentReady(): boolean
   clockOffsetMs(): number
@@ -59,23 +60,50 @@ function undoing<Result>(undo: () => void, action: () => Result, keep: (error: u
     try {
       undo()
     } catch (undoError) {
-      const exitCode = error instanceof VmError ? error.exitCode : EXIT.software
-      throw new VmError(`${errorText(error)}, and the cleanup failed: ${errorText(undoError)}`, exitCode, {cause: error})
+      throw new VmError(`${errorText(error)}, and the cleanup failed: ${errorText(undoError)}`, exitCodeOf(error), {cause: error})
     }
     throw error
   }
 }
 
 const isInUse = (error: unknown) => error instanceof VmError && error.exitCode === EXIT.inUse
+const exitCodeOf = (error: unknown) => (error instanceof VmError ? error.exitCode : EXIT.software)
 
-async function waitUntil(ready: () => boolean, limitMs: number, deps: Pick<WinHypervisorDeps, 'clock' | 'sleep'>, timeout: () => VmError): Promise<void> {
-  const startedMs = deps.clock()
-  for (;;) {
-    if (ready()) return
-    if (deps.clock() - startedMs >= limitMs) throw timeout()
-    await deps.sleep(POLL_MS)
+function withContext<Result>(prefix: string, action: () => Result): Result {
+  try {
+    return action()
+  } catch (error) {
+    throw new VmError(`${prefix}: ${errorText(error)}`, exitCodeOf(error), {cause: error})
   }
 }
+
+type Poll = {done: true} | {done: false; failure: unknown}
+
+function poll(check: () => boolean): Poll {
+  try {
+    return check() ? {done: true} : {done: false, failure: undefined}
+  } catch (error) {
+    return {done: false, failure: error}
+  }
+}
+
+async function pollUntil(
+  check: () => boolean,
+  deadlineMs: number,
+  deps: Pick<WinHypervisorDeps, 'clock' | 'sleep'>,
+  timeout: (lastFailure: unknown) => VmError,
+  lastFailure: unknown = undefined
+): Promise<void> {
+  const result = poll(check)
+  if (result.done) return
+  const failure = result.failure ?? lastFailure
+  if (deps.clock() >= deadlineMs) throw timeout(failure)
+  await deps.sleep(POLL_MS)
+  return pollUntil(check, deadlineMs, deps, timeout, failure)
+}
+
+const timedOut = (message: string) => (lastFailure: unknown) =>
+  new VmError(lastFailure === undefined ? message : `${message}. The last probe failed: ${errorText(lastFailure)}`, EXIT.unavailable, lastFailure === undefined ? undefined : {cause: lastFailure})
 
 export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
   const {prlctl, bundles} = deps
@@ -110,6 +138,21 @@ export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
       }
     })()
     return stopUntilStopped(vm, attemptsLeft - 1, failure)
+  }
+
+  const stopAndDelete = (vm: PrlVm) => {
+    const stopped = stopUntilStopped(vm, STOP_ATTEMPTS, '')
+    if (!stopped.ok) throw unavailable(`vm cannot delete ${vm.name}: ${stopped.detail}`)
+    prlctl.unregisterAndDelete(vm.uuid)
+  }
+
+  // A register that times out, or that cannot find the new VM in the list, can come after Parallels registered the bundle.
+  const removeClone = (vm: string, bundle: string) => {
+    prlctl
+      .list()
+      .filter(entry => entry.home === bundle || entry.name === vm)
+      .forEach(stopAndDelete)
+    bundles.remove(bundle)
   }
 
   const cloneableBase = (base: string): PrlVm => {
@@ -153,27 +196,28 @@ export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
 
   const registerCopy = (source: PrlVm, vm: string, bundle: string) => {
     const uuid = undoing(
-      () => bundles.remove(bundle),
-      () => prlctl.register(bundle)
+      () => removeClone(vm, bundle),
+      () => withContext(`prlctl register of ${vm} failed, so vm removed the clone`, () => prlctl.register(bundle))
     )
     undoing(
-      () => {
-        prlctl.unregisterAndDelete(uuid)
-        bundles.remove(bundle)
-      },
+      () => removeClone(vm, bundle),
       () => requireSameIdentity(source, vm, uuid)
     )
   }
 
   const settleClock = async (vm: string, probe: IGuestProbe): Promise<void> => {
-    const startedMs = deps.clock()
-    for (;;) {
-      const offsetMs = Math.abs(probe.clockOffsetMs())
-      if (offsetMs <= CLOCK_TOLERANCE_MS) return
-      if (deps.clock() - startedMs >= CLOCK_SETTLE_MS) throw unavailable(`${vm}: guest clock is ${Math.round(offsetMs)} ms off the host after resume`)
+    const measured: {offsetMs: number | undefined} = {offsetMs: undefined}
+    const settled = () => {
+      measured.offsetMs = Math.abs(probe.clockOffsetMs())
+      if (measured.offsetMs <= CLOCK_TOLERANCE_MS) return true
       probe.stepClock()
-      await deps.sleep(POLL_MS)
+      return false
     }
+    const message = () =>
+      measured.offsetMs === undefined
+        ? `${vm}: vm could not measure the guest clock within ${CLOCK_SETTLE_MS / 1000} s after resume`
+        : `${vm}: guest clock is ${Math.round(measured.offsetMs)} ms off the host after resume`
+    await pollUntil(settled, deps.clock() + CLOCK_SETTLE_MS, deps, lastFailure => timedOut(message())(lastFailure))
   }
 
   return {
@@ -188,6 +232,7 @@ export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
     },
 
     launch(vm, options) {
+      requireClone(vm)
       const target = requireRegistered(vm)
       switch (target.state) {
         case 'running':
@@ -207,19 +252,21 @@ export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
     },
 
     async waitForAgent(vm) {
+      requireClone(vm)
       const {uuid} = requireRegistered(vm)
       const probe = deps.probe(uuid)
-      await waitUntil(
+      await pollUntil(
         () => probe.agentReady(),
-        AGENT_WAIT_MS,
+        deps.clock() + AGENT_WAIT_MS,
         deps,
-        () => unavailable(`${vm}: the guest agent did not answer within ${AGENT_WAIT_MS / 1000} s after resume`)
+        timedOut(`${vm}: the guest agent did not answer within ${AGENT_WAIT_MS / 1000} s after resume`)
       )
       prlctl.wakeDisplay(uuid)
       await settleClock(vm, probe)
     },
 
     stop(vm) {
+      requireClone(vm)
       const target = findVm(vm)
       if (target === undefined) return {ok: false, detail: `${vm} is not registered with Parallels`}
       return stopUntilStopped(target, STOP_ATTEMPTS, '')
@@ -228,11 +275,7 @@ export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
     destroy(vm) {
       requireClone(vm)
       const target = findVm(vm)
-      if (target !== undefined) {
-        const stopped = stopUntilStopped(target, STOP_ATTEMPTS, '')
-        if (!stopped.ok) throw unavailable(`vm cannot delete ${vm}: ${stopped.detail}`)
-        prlctl.unregisterAndDelete(target.uuid)
-      }
+      if (target !== undefined) stopAndDelete(target)
       bundles.remove(bundlePath(vm))
       bundles.remove(deps.shareDir(vm))
     },

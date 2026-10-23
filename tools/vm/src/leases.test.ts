@@ -24,6 +24,9 @@ import {baseName, vmName, type VmId} from './naming'
 import {ADMISSION_WAIT_MS, HOLDER_WORST_CASE_MS, RECLAIM_LIMIT, VM_LOCK_POLL_MS, VM_LOCK_TIMEOUT_MS} from './admission-budget'
 import {createMacHypervisor} from './platform/mac/hypervisor'
 import {fakePrlctl, fakeVm, type FakeVm} from './platform/win/fake-prlctl'
+import {createRealPrlctl} from './platform/win/prlctl'
+import {installedParallelsGuests} from './host-guests'
+import type {RunResult} from './proc'
 import {LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS, PRLCTL_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from './platform/time-bounds'
 import type {Hypervisors, IHypervisor} from './platform/types'
 import {createFakeTart, type TartFailures} from './test-support/fake-tart'
@@ -80,13 +83,14 @@ type SetupOptions = {
   others?: Hypervisors
   pullDir?: string
   parallels?: FakeVm[]
+  prlctlList?: RunResult
 }
 
 const NO_PULL_DIR = join(tmpdir(), 'vm-leases-test-no-pull-dir')
 
 // afterFirstRead runs right after prepareLease takes its first snapshot, so a test can act as another session in that gap.
 function setup(vms: Record<string, VmState>, leases: StoredLease[], options: SetupOptions = {owner: SELF}) {
-  const {owner, freshTable = TABLE, afterFirstRead, freeBytes = 100 * GB, slots = [], placement = MAC_PLACEMENT, tart: failures = {}, others = {}, pullDir = NO_PULL_DIR, parallels = []} = options
+  const {owner, freshTable = TABLE, afterFirstRead, freeBytes = 100 * GB, slots = [], placement = MAC_PLACEMENT, tart: failures = {}, others = {}, pullDir = NO_PULL_DIR, parallels = [], prlctlList} = options
   const tart = createFakeTart(vms, failures)
   const hypervisor = createMacHypervisor(tart.runner, tart)
   const reads = {count: 0}
@@ -99,7 +103,9 @@ function setup(vms: Record<string, VmState>, leases: StoredLease[], options: Set
   const slotStore = createMemorySlots(slots)
   const sinks = collectingReport()
   const prlctl = fakePrlctl(parallels)
-  const shell = {store: store.store, lock: lock.lock, readTable: () => freshTable, admission: admission.admission, slots: slotStore.store, freeBytes: () => freeBytes, selfPid: ADMITTER.pid, pullDir, parallelsGuests: () => prlctl.list()}
+  // prlctlList runs the real prlctl wrapper over one canned result, so its failure and time-bound errors are the real ones.
+  const parallelsGuests = prlctlList === undefined ? () => prlctl.list() : installedParallelsGuests(() => true, () => createRealPrlctl(() => prlctlList))
+  const shell = {store: store.store, lock: lock.lock, readTable: () => freshTable, admission: admission.admission, slots: slotStore.store, freeBytes: () => freeBytes, selfPid: ADMITTER.pid, pullDir, parallelsGuests}
   const prepareAs = (request: UpRequest, onHypervisor: IHypervisor = hypervisor) => prepareLease(request, () => owner, {...others, ...on(request.platform, onHypervisor)}, placement, shell, sinks.report)
   const prepare = (pr: number) => prepareAs(macRequest(pr))
   return {tart, hypervisor, store, lock, admission, slots: slotStore, sinks, shell, prepare, prepareAs}
@@ -497,6 +503,30 @@ describe('prepareLease on every enabled platform', () => {
     )
     expect([...world.tart.table]).toEqual([['pr-qa-5-mac', 'running']])
     expect(heldLeases(world)).toEqual([stored(macLease(5, OTHER))])
+  })
+
+  test('a failing prlctl list admits a mac up on Tart rows and warns', async () => {
+    const world = setup({'pr-qa-5-mac': 'running'}, [stored(macLease(5, OTHER))], {owner: SELF, prlctlList: {code: 1, stdout: '', stderr: 'Parallels Desktop license has expired\n'}})
+    await world.prepare(1)
+    expect([...world.tart.table]).toEqual([
+      ['pr-qa-5-mac', 'running'],
+      ['pr-qa-1-mac', 'running']
+    ])
+    expect(world.sinks.notes).toEqual(['vm: could not list Parallels guests (prlctl list failed: Parallels Desktop license has expired); counting Tart guests only'])
+  })
+
+  test('a prlctl list past its bound admits on Tart rows and warns', async () => {
+    const world = setup({}, [], {owner: SELF, prlctlList: {code: 1, stdout: '', stderr: '', timedOut: true}})
+    await world.prepare(1)
+    expect([...world.tart.table]).toEqual([['pr-qa-1-mac', 'running']])
+    expect(world.sinks.notes).toEqual(['vm: could not list Parallels guests (prlctl list ran longer than its 60 s bound, so vm killed it); counting Tart guests only'])
+  })
+
+  test('a failing prlctl list still counts the Tart guests, so two running Tart guests refuse a third with 75', async () => {
+    const world = setup({'pr-qa-5-mac': 'running', 'pr-qa-6-mac': 'running'}, [stored(macLease(5, OTHER)), stored(macLease(6, OTHER))], {owner: SELF, prlctlList: {code: 1, stdout: '', stderr: 'no license\n'}})
+    const refusal = await rejectionOf(() => world.prepare(1))
+    expect(refusal.exitCode).toBe(EXIT.tempFail)
+    expect(world.tart.table.has('pr-qa-1-mac')).toBe(false)
   })
 
   test('refuses with 69 when no hypervisor serves the requested platform', async () => {

@@ -4,8 +4,11 @@ export type GuestOs = 'macos' | 'windows' | 'linux' | 'other'
 export type GuestHypervisor = 'tart' | 'parallels'
 export type HostGuest = {name: string; hypervisor: GuestHypervisor; os: GuestOs; state: VmState}
 
+// warnings are lines for stderr about a source that the census left out.
+export type HostCensus = {guests: HostGuest[]; warnings: string[]}
+
 export interface IHostGuests {
-  list(): HostGuest[]
+  census(): HostCensus
 }
 
 // A paused or transitioning VM still holds its guest process, and a suspended one has given it up.
@@ -24,7 +27,8 @@ export function parseGuestOs(value: string | undefined): GuestOs {
   return LINUX_PREFIXES.some(prefix => os.startsWith(prefix)) ? 'linux' : 'other'
 }
 
-// Spike S3 recorded the Tart text once, from tart run. The Parallels text is not measured yet.
-const GUEST_LIMIT_REFUSALS = ['The number of VMs exceeds the system limit']
+// Spike S3 recorded the Tart text once, from tart run, so the match keeps only its stable part and ignores case.
+// The Parallels text is not measured yet.
+const GUEST_LIMIT_REFUSALS = ['exceeds the system limit']
 
-export const isGuestLimitRefusal = (stderr: string): boolean => GUEST_LIMIT_REFUSALS.some(text => stderr.includes(text))
+export const isGuestLimitRefusal = (stderr: string): boolean => GUEST_LIMIT_REFUSALS.some(text => stderr.toLowerCase().includes(text))

@@ -45,6 +45,7 @@ describe('isGuestLimitRefusal', () => {
   test('isGuestLimitRefusal matches each recorded refusal text and not a generic launch error', () => {
     expect(isGuestLimitRefusal('The number of VMs exceeds the system limit (other running VMs: pr-qa-64956-mac)\n')).toBe(true)
     expect(isGuestLimitRefusal('starting\nThe number of VMs exceeds the system limit (other running VMs: pr-qa-1-mac)\n')).toBe(true)
+    expect(isGuestLimitRefusal('Error: the number of VMs EXCEEDS THE SYSTEM LIMIT\n')).toBe(true)
     for (const text of ['Error: the disk image of the VM is locked\n', 'the VM "pr-qa-1-mac" is not running\n', '', 'exceeds the disk limit']) expect(isGuestLimitRefusal(text)).toBe(false)
   })
 })

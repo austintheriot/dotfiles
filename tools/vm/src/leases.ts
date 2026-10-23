@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto'
 import {closeSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {admit, hostRunningClones, planSlotRelease, type Admit, type Slot, type WinCapacity} from './admission'
-import {holdsGuest, type HostGuest} from './host-guests-core'
+import {holdsGuest, type HostCensus} from './host-guests-core'
 import {createHostGuests, installedParallelsGuests} from './host-guests'
 import type {PrlVm} from './platform/win/prlctl'
 import {RECLAIM_LIMIT, VM_LOCK_POLL_MS, VM_LOCK_TIMEOUT_MS} from './admission-budget'
@@ -511,15 +511,17 @@ type Limits = Pick<Placement, 'capacity' | 'winCapacity'>
 const asOccupied = <Vm extends HypervisorVm>(vms: readonly Vm[], unreclaimed: ReadonlySet<string>): Vm[] =>
   vms.map(entry => (unreclaimed.has(entry.name) && entry.state !== 'missing' ? {...entry, state: 'running'} : entry))
 
-const hostGuestsOf = (hypervisors: Hypervisors, shell: AdmissionFacts): HostGuest[] => {
+const hostCensus = (hypervisors: Hypervisors, shell: AdmissionFacts): HostCensus => {
   const {mac} = hypervisors
-  return createHostGuests({tart: mac === undefined ? undefined : () => mac.listVms(), parallels: shell.parallelsGuests}).list()
+  return createHostGuests({tart: mac === undefined ? undefined : () => mac.listVms(), parallels: shell.parallelsGuests}).census()
 }
 
 type TargetVms = {vms: HypervisorVm[]; unreclaimed: ReadonlySet<string>}
 
-function decide(id: VmId, owner: Owner | undefined, limits: Limits, target: TargetVms, hypervisors: Hypervisors, shell: AdmissionFacts): Admit {
-  const hostGuests = asOccupied(hostGuestsOf(hypervisors, shell), target.unreclaimed)
+function decide(id: VmId, owner: Owner | undefined, limits: Limits, target: TargetVms, hypervisors: Hypervisors, shell: AdmissionFacts, report: Report): Admit {
+  const census = hostCensus(hypervisors, shell)
+  census.warnings.forEach(report.note)
+  const hostGuests = asOccupied(census.guests, target.unreclaimed)
   return admit({
     id,
     capacity: limits.capacity,
@@ -537,12 +539,12 @@ function decide(id: VmId, owner: Owner | undefined, limits: Limits, target: Targ
 const refusal = (vm: string, decision: Extract<Admit, {kind: 'refuse'}>): VmError => new VmError(`refusing ${vm}: ${decision.reason}`, decision.code)
 
 // A restart of a VM that holds no guest takes a new one, so it passes the same admission as vm up. The caller holds the admission lock.
-export function admitRelaunch(id: VmId, vm: string, owner: Owner | undefined, limits: Limits, hypervisors: Hypervisors, shell: AdmissionFacts): void {
+export function admitRelaunch(id: VmId, vm: string, owner: Owner | undefined, limits: Limits, hypervisors: Hypervisors, shell: AdmissionFacts, report: Report = STDERR): void {
   const target = hypervisors[id.platform]
   if (target === undefined) throw new VmError(`vm restart has no hypervisor for ${id.platform}`, EXIT.unavailable)
   const vms = target.listVms()
   if (holdsGuest(vms.find(entry => entry.name === vm)?.state ?? 'missing')) return
-  const decision = decide(id, owner, limits, {vms, unreclaimed: new Set()}, hypervisors, shell)
+  const decision = decide(id, owner, limits, {vms, unreclaimed: new Set()}, hypervisors, shell, report)
   if (decision.kind === 'refuse') throw refusal(vm, decision)
 }
 
@@ -555,7 +557,7 @@ function cloneAdmitted(admission: Admission, shell: AdmissionShell, report: Repo
   const id: VmId = {pr: request.pr, platform: request.platform}
   const vm = vmName(id)
   const vms = target.listVms()
-  const decision = decide(id, owner, placement, {vms, unreclaimed: admission.unreclaimed}, admission.hypervisors, shell)
+  const decision = decide(id, owner, placement, {vms, unreclaimed: admission.unreclaimed}, admission.hypervisors, shell, report)
   if (decision.kind === 'refuse') throw refusal(vm, decision)
   const handedOver = withOwner(leaseRequestFor(request, decision.slot), owner)
   if (vms.some(entry => entry.name === vm)) replaceOldClone(target, vm)

@@ -4,8 +4,8 @@ import {errorText, VmError} from '../../errors'
 import {
   LOST_RUN_EXIT,
   START_DEADLINE_MS,
-  SWEEP_HEARTBEAT_AGE_MS,
   commandScript,
+  heartbeatStale,
   mapGuestExit,
   newRunId,
   nextStep,
@@ -13,8 +13,10 @@ import {
   runFiles,
   runState,
   sweepable,
+  watchHeartbeat,
   type CommandBody,
   type ExitRecord,
+  type HeartbeatWatch,
   type LauncherMode,
   type NextStep,
   type RunFiles,
@@ -57,9 +59,12 @@ const POLL_MS = 50
 const DRAIN_DEADLINE_MS = 5000
 
 type Launch = {attempts: number; returnedAt: number | undefined; lastFailure: string | undefined}
-type Observation = {state: RunState; heartbeatAgeMs: number | undefined}
+type Observation = {state: RunState; statusMs: number | undefined}
 
 class Halted extends Error {}
+
+// The VM is not running, so its run can still be alive: vm neither stops the run nor deletes its folder.
+class KeptRunError extends VmError {}
 
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
@@ -77,24 +82,32 @@ function startRun(deps: RunDeps, share: Share, body: CommandBody, stdin: Uint8Ar
   return {runId, run}
 }
 
-function observe(files: IShareFiles, run: RunFiles, now: number): Observation {
+function observe(files: IShareFiles, run: RunFiles): Observation {
   const statusMs = files.modifiedMs(run.status)
   const exit = files.read(run.exit)
-  return {
-    state: runState({status: statusMs === undefined ? undefined : 'started', exit: exit === undefined ? undefined : decoder.decode(exit)}),
-    heartbeatAgeMs: statusMs === undefined ? undefined : now - statusMs
-  }
+  return {state: runState({status: statusMs === undefined ? undefined : 'started', exit: exit === undefined ? undefined : decoder.decode(exit)}), statusMs}
 }
 
-// A heartbeat older than the sweep bound means the launcher is gone: the guest restarted, or the launcher died.
-const decide = (observation: Observation, launch: Launch, now: number): NextStep =>
+// A heartbeat that vm watched stay unchanged for the sweep bound means the launcher is gone: the guest restarted, or the launcher died.
+const decide = (observation: Observation, heartbeat: HeartbeatWatch | undefined, launch: Launch, now: number): NextStep =>
   nextStep({
     state: observation.state,
     launcherReturned: launch.returnedAt !== undefined,
     attempts: launch.attempts,
     startDeadlinePassed: launch.returnedAt !== undefined && now - launch.returnedAt >= START_DEADLINE_MS,
-    guestRebooted: (observation.heartbeatAgeMs ?? 0) > SWEEP_HEARTBEAT_AGE_MS
+    guestRebooted: heartbeatStale(heartbeat, now)
   })
+
+type VmState = {name: string; state: string}
+
+function readVmState(prlctl: IPrlctl, uuid: string): VmState {
+  try {
+    const vm = prlctl.list().find(entry => entry.uuid === uuid)
+    return vm === undefined ? {name: uuid, state: 'not registered'} : {name: vm.name, state: vm.state}
+  } catch (error) {
+    return {name: uuid, state: `in an unknown state (${errorText(error)})`}
+  }
+}
 
 const exitedRecord = (state: RunState, runId: RunId): ExitRecord => {
   if (state.kind !== 'exited') throw new VmError(`vm: internal error: run ${runId} is done but has no exit record`, EXIT.software)
@@ -103,6 +116,13 @@ const exitedRecord = (state: RunState, runId: RunId): ExitRecord => {
 
 const lostError = (runId: RunId, reason: string, launch: Launch): VmError =>
   new VmError(`vm: guest run ${runId} was lost: ${reason}${launch.lastFailure === undefined ? '' : ` (last launcher call: ${launch.lastFailure})`}`, LOST_RUN_EXIT)
+
+// A suspended VM or a stopped guest looks like a lost run from the share, so vm reads the VM state before it gives up on a run.
+function lostOrKept(prlctl: IPrlctl, uuid: string, runId: RunId, reason: string, launch: Launch): VmError {
+  const vm = readVmState(prlctl, uuid)
+  if (vm.state === 'running') return lostError(runId, reason, launch)
+  return new KeptRunError(`vm: ${vm.name} is ${vm.state}; the run ${runId} is kept`, EXIT.unavailable)
+}
 
 function sweepCandidate(files: IShareFiles, run: RunFiles, now: number): SweepCandidate | undefined {
   const exitMs = files.modifiedMs(run.exit)
@@ -113,7 +133,8 @@ function sweepCandidate(files: IShareFiles, run: RunFiles, now: number): SweepCa
   return folderMs === undefined ? undefined : {kind: 'not-started', folderAgeMs: now - folderMs}
 }
 
-function sweepRuns(files: IShareFiles, share: Share, now: number): void {
+// A stale heartbeat on a VM that is not running is a paused run, not a dead one, so the sweep keeps it.
+function sweepRuns(files: IShareFiles, share: Share, now: number, vmRunning: () => boolean): void {
   const runIds = files.list(join(share.hostDir, 'runs')).flatMap(name => {
     const runId = parseRunId(name)
     return runId === undefined ? [] : [runId]
@@ -121,7 +142,17 @@ function sweepRuns(files: IShareFiles, share: Share, now: number): void {
   for (const runId of runIds) {
     const run = runFiles(share.hostDir, runId)
     const candidate = sweepCandidate(files, run, now)
-    if (candidate !== undefined && sweepable(candidate)) files.remove(run.dir)
+    if (candidate === undefined || !sweepable(candidate)) continue
+    if (candidate.kind === 'running' && !vmRunning()) continue
+    files.remove(run.dir)
+  }
+}
+
+const memoized = (read: () => boolean): (() => boolean) => {
+  const cache: {value: boolean | undefined} = {value: undefined}
+  return () => {
+    cache.value = cache.value ?? read()
+    return cache.value
   }
 }
 
@@ -165,9 +196,10 @@ const abortedOutcome = (signal: AbortSignal): number => {
 
 export async function winExec(deps: RunDeps & {sleep: (ms: number) => Promise<void>}, uuid: string, request: WinExecRequest): Promise<number> {
   if (request.signal.aborted) return abortedOutcome(request.signal)
-  sweepRuns(deps.files, request.share, deps.clock())
+  sweepRuns(deps.files, request.share, deps.clock(), memoized(() => readVmState(deps.prlctl, uuid).state === 'running'))
   const {runId, run} = startRun(deps, request.share, request.body, request.stdin)
   const launch: Launch = {attempts: 0, returnedAt: undefined, lastFailure: undefined}
+  const heartbeat: {watch: HeartbeatWatch | undefined} = {watch: undefined}
   const launcherCalls: Promise<void>[] = []
   const outcome: {record: ExitRecord | undefined} = {record: undefined}
   const halt = new AbortController()
@@ -199,13 +231,14 @@ export async function winExec(deps: RunDeps & {sleep: (ms: number) => Promise<vo
   const watch = async (): Promise<void> => {
     callLauncher()
     for (;;) {
-      const observation = observe(deps.files, run, deps.clock())
-      const step = decide(observation, launch, deps.clock())
+      const observation = observe(deps.files, run)
+      heartbeat.watch = watchHeartbeat(heartbeat.watch, observation.statusMs, deps.clock())
+      const step = decide(observation, heartbeat.watch, launch, deps.clock())
       if (step.kind === 'done') {
         outcome.record = exitedRecord(observation.state, runId)
         return
       }
-      if (step.kind === 'lost') throw lostError(runId, step.reason, launch)
+      if (step.kind === 'lost') throw lostOrKept(deps.prlctl, uuid, runId, step.reason, launch)
       if (step.kind === 'retry') callLauncher()
       await pause(POLL_MS)
     }
@@ -230,6 +263,10 @@ export async function winExec(deps: RunDeps & {sleep: (ms: number) => Promise<vo
   const record = outcome.record
   const finished = !request.signal.aborted && failure === undefined && record !== undefined
 
+  if (failure instanceof KeptRunError) {
+    await Promise.allSettled(launcherCalls)
+    throw failure
+  }
   const stopNote = finished ? undefined : await stopRun(deps, uuid, request.share, runId)
   await Promise.allSettled(launcherCalls)
   deps.files.remove(run.dir)
@@ -257,6 +294,7 @@ export function runToExit(deps: RunDeps & {sleepSync: (ms: number) => void}, uui
   const {runId, run} = startRun(deps, request.share, request.body, request.stdin)
   const startedAt = deps.clock()
   const launch: Launch = {attempts: 0, returnedAt: undefined, lastFailure: undefined}
+  const heartbeat: {watch: HeartbeatWatch | undefined} = {watch: undefined}
 
   const callLauncher = () => {
     launch.attempts += 1
@@ -287,10 +325,15 @@ export function runToExit(deps: RunDeps & {sleepSync: (ms: number) => void}, uui
   callLauncher()
   for (;;) {
     if (deps.clock() - startedAt > request.timeoutMs) abandon(new VmError(`vm: guest run ${runId} did not finish within ${request.timeoutMs} ms`, EXIT.unavailable))
-    const observation = observe(deps.files, run, deps.clock())
-    const step = decide(observation, launch, deps.clock())
+    const observation = observe(deps.files, run)
+    heartbeat.watch = watchHeartbeat(heartbeat.watch, observation.statusMs, deps.clock())
+    const step = decide(observation, heartbeat.watch, launch, deps.clock())
     if (step.kind === 'done') return collect(exitedRecord(observation.state, runId))
-    if (step.kind === 'lost') abandon(lostError(runId, step.reason, launch))
+    if (step.kind === 'lost') {
+      const error = lostOrKept(deps.prlctl, uuid, runId, step.reason, launch)
+      if (error instanceof KeptRunError) throw error
+      abandon(error)
+    }
     if (step.kind === 'retry') callLauncher()
     deps.sleepSync(POLL_MS)
   }

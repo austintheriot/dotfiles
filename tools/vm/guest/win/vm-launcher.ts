@@ -3,7 +3,21 @@ import {closeSync, existsSync, fstatSync, openSync, readFileSync, renameSync, st
 import {join} from 'node:path'
 import {EXIT} from '../../src/config'
 import {errorText} from '../../src/errors'
-import {HEARTBEAT_MS, launcherExitCode, parseLauncherArgv, parseTaskRunIds, renderExitRecord, runFiles, type ExitRecord, type RunFiles, type RunId} from '../../src/platform/win/exec-core'
+import {
+  HEARTBEAT_MS,
+  launcherExitCode,
+  parseLauncherArgv,
+  parseLauncherRecord,
+  parseTaskRunIds,
+  renderExitRecord,
+  renderLauncherRecord,
+  runFiles,
+  stopDecision,
+  type ExitRecord,
+  type LauncherRecord,
+  type RunFiles,
+  type RunId
+} from '../../src/platform/win/exec-core'
 
 const PWSH = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
 const PWSH_ARGS = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-OutputFormat', 'Text', '-File']
@@ -17,8 +31,9 @@ const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 const EXTENDED_LIMIT_INFORMATION_BYTES = 144
 const LIMIT_FLAGS_OFFSET = 16
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
-const JOB_OBJECT_TERMINATE = 0x0008
+const PROCESS_TERMINATE = 0x0001
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+const FILETIME_COUNT = 4
 const STOPPED_EXIT_CODE = 0x40010004
 
 const loadKernel32 = () =>
@@ -26,10 +41,10 @@ const loadKernel32 = () =>
     CreateFileW: {args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr], returns: FFIType.u64},
     CloseHandle: {args: [FFIType.u64], returns: FFIType.i32},
     CreateJobObjectW: {args: [FFIType.ptr, FFIType.ptr], returns: FFIType.u64},
-    OpenJobObjectW: {args: [FFIType.u32, FFIType.i32, FFIType.ptr], returns: FFIType.u64},
     SetInformationJobObject: {args: [FFIType.u64, FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32},
     AssignProcessToJobObject: {args: [FFIType.u64, FFIType.u64], returns: FFIType.i32},
-    TerminateJobObject: {args: [FFIType.u64, FFIType.u32], returns: FFIType.i32},
+    TerminateProcess: {args: [FFIType.u64, FFIType.u32], returns: FFIType.i32},
+    GetProcessTimes: {args: [FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32},
     GetCurrentProcess: {args: [], returns: FFIType.u64},
     OpenProcess: {args: [FFIType.u32, FFIType.i32, FFIType.u32], returns: FFIType.u64},
     GetExitCodeProcess: {args: [FFIType.u64, FFIType.ptr], returns: FFIType.i32},
@@ -39,7 +54,6 @@ const loadKernel32 = () =>
 type Kernel = ReturnType<typeof loadKernel32>
 
 const wide = (text: string) => Buffer.from(`${text}\0`, 'utf16le')
-const jobName = (runId: RunId) => `Global\\${runId}`
 
 // CREATE_NEW fails when status exists, so a second launcher for one run id runs nothing.
 function createStatus(kernel: Kernel, path: string): boolean {
@@ -50,8 +64,9 @@ function createStatus(kernel: Kernel, path: string): boolean {
 }
 
 // The launcher joins the job before it starts pwsh, so every descendant is in the job, and the job ends when the launcher dies.
-function joinKillOnCloseJob(kernel: Kernel, runId: RunId): void {
-  const job = kernel.CreateJobObjectW(null, ptr(wide(jobName(runId))))
+// The job has no name: a name in the Global namespace needs SeCreateGlobalPrivilege, which a standard desktop user lacks.
+function joinKillOnCloseJob(kernel: Kernel): void {
+  const job = kernel.CreateJobObjectW(null, null)
   if (job === 0n) throw new Error(`CreateJobObjectW failed with error ${kernel.GetLastError()}`)
   const limits = Buffer.alloc(EXTENDED_LIMIT_INFORMATION_BYTES)
   limits.writeUInt32LE(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, LIMIT_FLAGS_OFFSET)
@@ -70,10 +85,26 @@ function processCodeReader(kernel: Kernel, pid: number): () => number | undefine
   }
 }
 
-function writeExit(files: RunFiles, record: ExitRecord): void {
-  const temp = `${files.exit}.tmp`
-  writeFileSync(temp, renderExitRecord(record))
-  renameSync(temp, files.exit)
+function writeAtomic(path: string, text: string): void {
+  const temp = `${path}.tmp`
+  writeFileSync(temp, text)
+  renameSync(temp, path)
+}
+
+const writeExit = (files: RunFiles, record: ExitRecord): void => writeAtomic(files.exit, renderExitRecord(record))
+
+// The FILETIME creation time, as a decimal string, so a stop can tell this process from a later one with the same PID.
+function creationTimeOf(kernel: Kernel, handle: bigint): string | undefined {
+  const times = new BigUint64Array(FILETIME_COUNT)
+  const read = kernel.GetProcessTimes(handle, ptr(times), ptr(times, 8), ptr(times, 16), ptr(times, 24)) !== 0
+  return read ? `${times[0] ?? 0n}` : undefined
+}
+
+function writeLauncherRecord(kernel: Kernel, files: RunFiles): void {
+  const creationTime = creationTimeOf(kernel, kernel.GetCurrentProcess())
+  if (creationTime === undefined) throw new Error(`GetProcessTimes failed with error ${kernel.GetLastError()}`)
+  const record: LauncherRecord = {pid: process.pid, creationTime}
+  writeAtomic(files.launcher, renderLauncherRecord(record))
 }
 
 // The heartbeat is a write, not a utimes call, because the host stamps its own clock on a guest write.
@@ -115,7 +146,8 @@ async function runStandard(shareRoot: string, runId: RunId): Promise<number> {
   writeFileSync(files.status, 'started 0\n')
   const heartbeat = startHeartbeat(files.status)
   try {
-    joinKillOnCloseJob(kernel, runId)
+    writeLauncherRecord(kernel, files)
+    joinKillOnCloseJob(kernel)
     writeExit(files, await runPwsh(kernel, files))
   } catch (error) {
     writeFileSync(files.stderr, `vm-launcher: ${errorText(error)}\n`, {flag: 'a'})
@@ -193,13 +225,21 @@ function runElevated(shareRoot: string, runId: RunId): number {
   return 0
 }
 
-function stop(runId: RunId): number {
-  const kernel = loadKernel32()
-  const job = kernel.OpenJobObjectW(JOB_OBJECT_TERMINATE, 0, ptr(wide(jobName(runId))))
-  if (job !== 0n) {
-    kernel.TerminateJobObject(job, STOPPED_EXIT_CODE)
-    kernel.CloseHandle(job)
+// Ending the launcher closes its kill-on-close job, which ends the whole pwsh tree.
+function stopLauncher(kernel: Kernel, files: RunFiles): void {
+  const record = parseLauncherRecord(existsSync(files.launcher) ? readFileSync(files.launcher, 'utf8') : undefined)
+  const handle = record === undefined ? 0n : kernel.OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, record.pid)
+  try {
+    const creationTime = handle === 0n ? undefined : creationTimeOf(kernel, handle)
+    const decision = stopDecision(record, creationTime === undefined ? undefined : {creationTime})
+    if (decision.kind === 'terminate') kernel.TerminateProcess(handle, STOPPED_EXIT_CODE)
+  } finally {
+    if (handle !== 0n) kernel.CloseHandle(handle)
   }
+}
+
+function stop(shareRoot: string, runId: RunId): number {
+  stopLauncher(loadKernel32(), runFiles(shareRoot, runId))
   Bun.spawnSync(['schtasks', '/Delete', '/TN', runId, '/F'], {stdout: 'ignore', stderr: 'ignore', windowsHide: true})
   return 0
 }
@@ -213,7 +253,7 @@ async function main(argv: readonly string[]): Promise<number> {
     case 'elevated':
       return runElevated(parsed.shareRoot, parsed.runId)
     case 'stop':
-      return stop(parsed.runId)
+      return stop(parsed.shareRoot, parsed.runId)
   }
 }
 

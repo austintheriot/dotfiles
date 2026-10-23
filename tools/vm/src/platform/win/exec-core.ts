@@ -21,7 +21,7 @@ export const newRunId = (randomBytes: (count: number) => Uint8Array): RunId => {
   return id
 }
 
-export type RunFiles = {dir: string; script: string; stdin: string; stdout: string; stderr: string; status: string; exit: string; code: string}
+export type RunFiles = {dir: string; script: string; stdin: string; stdout: string; stderr: string; status: string; exit: string; code: string; launcher: string}
 
 export const runFiles = (shareRoot: string, runId: RunId): RunFiles => {
   const dir = join(shareRoot, 'runs', runId)
@@ -33,7 +33,8 @@ export const runFiles = (shareRoot: string, runId: RunId): RunFiles => {
     stderr: join(dir, 'stderr'),
     status: join(dir, 'status'),
     exit: join(dir, 'exit'),
-    code: join(dir, 'code')
+    code: join(dir, 'code'),
+    launcher: join(dir, 'launcher')
   }
 }
 
@@ -234,3 +235,37 @@ export const parseTaskRunIds = (csv: string): RunId[] =>
     const runId = name === undefined ? undefined : parseRunId(name)
     return runId === undefined ? [] : [runId]
   })
+
+export type HeartbeatWatch = {statusMs: number; seenSince: number; lastPollAt: number}
+
+// A poll gap longer than one heartbeat means vm itself was not watching (a Mac sleep, a blocked process), so it proves nothing.
+const MAX_POLL_GAP_MS = HEARTBEAT_MS
+
+export const watchHeartbeat = (previous: HeartbeatWatch | undefined, statusMs: number | undefined, now: number): HeartbeatWatch | undefined => {
+  if (statusMs === undefined) return undefined
+  const unchangedAndWatched = previous !== undefined && previous.statusMs === statusMs && now - previous.lastPollAt <= MAX_POLL_GAP_MS
+  return unchangedAndWatched ? {...previous, lastPollAt: now} : {statusMs, seenSince: now, lastPollAt: now}
+}
+
+export const heartbeatStale = (watch: HeartbeatWatch | undefined, now: number): boolean => watch !== undefined && now - watch.seenSince > SWEEP_HEARTBEAT_AGE_MS
+
+export type LauncherRecord = {pid: number; creationTime: string}
+
+const launcherRecordSchema = z.object({pid: z.number().int().positive().max(UINT32_MAX), creationTime: z.string().regex(/^\d{1,20}$/)})
+
+export const renderLauncherRecord = (record: LauncherRecord): string => `${JSON.stringify({pid: record.pid, creationTime: record.creationTime})}\n`
+
+export const parseLauncherRecord = (text: string | undefined): LauncherRecord | undefined => {
+  const parsed = launcherRecordSchema.safeParse(parseJson((text ?? '').trim()))
+  return parsed.success ? parsed.data : undefined
+}
+
+export type StopDecision = {kind: 'terminate'; pid: number} | {kind: 'nothing'; reason: string}
+
+// The creation time guards against PID reuse: a PID alone can name another process after the launcher exits.
+export const stopDecision = (record: LauncherRecord | undefined, running: {creationTime: string} | undefined): StopDecision => {
+  if (record === undefined) return {kind: 'nothing', reason: 'the run has no launcher record'}
+  if (running === undefined) return {kind: 'nothing', reason: `process ${record.pid} is gone`}
+  if (running.creationTime !== record.creationTime) return {kind: 'nothing', reason: `process ${record.pid} is a different process than the launcher`}
+  return {kind: 'terminate', pid: record.pid}
+}

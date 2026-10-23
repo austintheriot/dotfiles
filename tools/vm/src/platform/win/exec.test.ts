@@ -82,7 +82,7 @@ function world(options: WorldOptions = {}) {
     return existsSync(runs) ? deps.files.list(runs) : []
   }
 
-  return {share, start, time, model, deps, exec, runSync, effects, runDirs}
+  return {share, start, time, model, deps, vm, prlctl, exec, runSync, effects, runDirs}
 }
 
 const seedRun = (hostDir: string, name: string, files: Record<string, string>, modifiedAt: number) => {
@@ -225,7 +225,69 @@ describe('winExec', () => {
   })
 })
 
+describe('winExec when the VM or the host stops', () => {
+  const errorOf = async (pending: Promise<unknown>) => pending.then(() => undefined, (caught: unknown) => caught)
+
+  test('a suspend during a long command keeps the run folder and exits unavailable', async () => {
+    const env = world({commands: () => ({code: 0, stdout: 'started\n', durationMs: 600_000})})
+    const pending = errorOf(env.exec('Start-Sleep 600'))
+    await env.time.sleep(5000)
+    env.prlctl.suspend(env.vm.uuid)
+    env.time.suspendGuest()
+    const error = await pending
+    expect(error).toBeInstanceOf(VmError)
+    expect(error instanceof VmError ? error.exitCode : undefined).toBe(EXIT.unavailable)
+    expect(error instanceof VmError ? error.message : '').toContain('pr-qa-1-win is suspended')
+    expect(env.runDirs().length).toBe(1)
+    expect(env.model.liveRuns().length).toBe(1)
+  })
+
+  test('a host sleep longer than the heartbeat bound does not stop a live run', async () => {
+    const env = world({commands: () => ({code: 5, stdout: 'survived\n', durationMs: 30_000})})
+    const pending = env.exec('Start-Sleep 30')
+    await env.time.sleep(5000)
+    env.time.jump(3 * 3_600_000)
+    expect(await pending).toEqual({code: 5, stdout: 'survived\n', stderr: ''})
+    expect(env.effects()).toEqual(['Start-Sleep 30'])
+  })
+
+  test('a sweep while the VM is suspended deletes nothing', async () => {
+    const env = world()
+    const stale = newRunId(() => new Uint8Array(16).fill(4))
+    seedRun(env.share.hostDir, stale, {'cmd.ps1': '', status: 'started 9\n'}, env.start - 3_600_000)
+    env.prlctl.suspend(env.vm.uuid)
+    const error = await errorOf(env.exec('Write-Output never'))
+    expect(error instanceof VmError ? error.exitCode : undefined).toBe(EXIT.unavailable)
+    expect(error instanceof VmError ? error.message : '').toContain('is suspended')
+    expect(existsSync(runFiles(env.share.hostDir, stale).dir)).toBe(true)
+    expect(env.runDirs().length).toBe(2)
+  })
+
+  test('a running VM whose launcher died still exits 69', async () => {
+    const env = world({commands: () => ({code: 0, stdout: 'x\n', durationMs: 600_000})})
+    const pending = errorOf(env.exec('Start-Sleep 600'))
+    await env.time.sleep(5000)
+    env.model.killLaunchers()
+    const error = await pending
+    expect(error instanceof VmError ? error.exitCode : undefined).toBe(EXIT.unavailable)
+    expect(error instanceof VmError ? error.message : '').toContain('was lost')
+    expect(env.runDirs()).toEqual([])
+  })
+})
+
 describe('runToExit', () => {
+  test('runToExit keeps the run of a suspended VM and exits unavailable', () => {
+    const env = world({commands: () => ({code: 0, durationMs: 600_000})})
+    env.time.at(env.start + 5000, () => {
+      env.prlctl.suspend(env.vm.uuid)
+      env.time.suspendGuest()
+    })
+    const error = vmErrorFrom(() => env.runSync('Start-Sleep 600'))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toContain('is suspended')
+    expect(env.runDirs().length).toBe(1)
+  })
+
   test('runToExit returns the guest code and output with no await', () => {
     const env = world({commands: () => ({code: 1603, stdout: 'installed\r\n', stderr: 'warning\n', ending: 'explicit-exit', durationMs: 2500})})
     const result = env.runSync('msiexec /i x.msi')

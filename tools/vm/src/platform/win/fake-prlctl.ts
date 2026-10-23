@@ -2,7 +2,20 @@ import {appendFileSync, existsSync, readFileSync, renameSync, utimesSync, writeF
 import {join} from 'node:path'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
-import {HEARTBEAT_MS, SCRIPT_POSTLUDE, SCRIPT_PRELUDE, launcherExitCode, parseLauncherArgv, renderExitRecord, runFiles, type RunFiles, type RunId} from './exec-core'
+import {
+  HEARTBEAT_MS,
+  SCRIPT_POSTLUDE,
+  SCRIPT_PRELUDE,
+  launcherExitCode,
+  parseLauncherArgv,
+  parseLauncherRecord,
+  renderExitRecord,
+  renderLauncherRecord,
+  runFiles,
+  stopDecision,
+  type RunFiles,
+  type RunId
+} from './exec-core'
 import {
   ABORTED_EXIT_CODE,
   boundedExecArgv,
@@ -268,15 +281,35 @@ export function fakePrlctl(seed: readonly FakeVm[], options: FakePrlctlOptions =
   }
 }
 
-export type FakeTime = {clock(): number; sleep(ms: number): Promise<void>; sleepSync(ms: number): void; at(time: number, action: () => void): void}
+export type FakeTime = {
+  clock(): number
+  sleep(ms: number): Promise<void>
+  sleepSync(ms: number): void
+  at(time: number, action: () => void): void
+  // The guest stops, as in a VM suspend: the host clock runs on, and no guest event runs until resumeGuest.
+  suspendGuest(): void
+  resumeGuest(): void
+  // The host and the guest both stop for ms, as in a Mac sleep: the clock moves on, and every guest event moves with it.
+  jump(ms: number): void
+}
 
 // Each sleep moves the clock forward and runs the guest events that fall due, in time order.
 export function fakeTime(start: number): FakeTime {
-  const state = {now: start, order: 0}
+  const state: {now: number; order: number; suspendedAt: number | undefined} = {now: start, order: 0, suspendedAt: undefined}
   const events: {time: number; order: number; action: () => void}[] = []
+  const suspendGuest = () => {
+    state.suspendedAt = state.suspendedAt ?? state.now
+  }
+  const resumeGuest = () => {
+    if (state.suspendedAt === undefined) return
+    const shift = state.now - state.suspendedAt
+    for (const event of events) event.time += shift
+    state.suspendedAt = undefined
+  }
   const advance = (ms: number) => {
     const target = state.now + ms
     for (;;) {
+      if (state.suspendedAt !== undefined) break
       events.sort((left, right) => left.time - right.time || left.order - right.order)
       const next = events[0]
       if (next === undefined || next.time > target) break
@@ -296,6 +329,14 @@ export function fakeTime(start: number): FakeTime {
     at: (time, action) => {
       state.order += 1
       events.push({time, order: state.order, action})
+    },
+    suspendGuest,
+    resumeGuest,
+    jump: ms => {
+      const wasSuspended = state.suspendedAt !== undefined
+      suspendGuest()
+      state.now += ms
+      if (!wasSuspended) resumeGuest()
     }
   }
 }
@@ -306,7 +347,7 @@ export type FakeCommandEnding = 'postlude' | 'explicit-exit'
 export type FakeCommand = {code: number; stdout?: string | Uint8Array; stderr?: string; ending?: FakeCommandEnding; durationMs?: number; lateStdout?: string}
 export type FakeCommandCall = {body: string; stdin: Uint8Array | undefined; elevated: boolean}
 export type FakeShare = {hostDir: string; guestUnc: string}
-export type LauncherModel = {program: GuestProgram; liveRuns(): string[]; tasks(): string[]; launcherStarts(): number}
+export type LauncherModel = {program: GuestProgram; liveRuns(): string[]; tasks(): string[]; launcherStarts(): number; killLaunchers(): void}
 
 // The fake guest appends each command body it starts to this file in the share root, so a test counts real runs.
 export const FAKE_EFFECTS_FILE = 'effects.log'
@@ -326,7 +367,14 @@ const bytesOf = (output: string | Uint8Array | undefined): Uint8Array => (typeof
 export function launcherModel(setup: {time: FakeTime; shares: readonly FakeShare[]; commands: (call: FakeCommandCall) => FakeCommand; startDelayMs?: number}): LauncherModel {
   const live = new Map<string, {cancelled: boolean}>()
   const tasks = new Set<RunId>()
-  const counters = {starts: 0}
+  const processes = new Map<number, {creationTime: string; runId: string}>()
+  const counters = {starts: 0, pid: 1000}
+  const end = (runId: string) => {
+    const run = live.get(runId)
+    if (run !== undefined) run.cancelled = true
+    live.delete(runId)
+    for (const [pid, process] of processes) if (process.runId === runId) processes.delete(pid)
+  }
   const startDelayMs = setup.startDelayMs ?? DEFAULT_START_DELAY_MS
 
   const stamp = (path: string) => {
@@ -361,6 +409,11 @@ export function launcherModel(setup: {time: FakeTime; shares: readonly FakeShare
   const start = (share: FakeShare, files: RunFiles, runId: string, elevated: boolean) => {
     if (!existsSync(files.dir) || existsSync(files.status)) return
     replace(files.status, 'started 0\n')
+    counters.pid += 4
+    const record = {pid: counters.pid, creationTime: `${setup.time.clock()}`}
+    processes.set(record.pid, {creationTime: record.creationTime, runId})
+    replace(`${files.launcher}.tmp`, renderLauncherRecord(record))
+    renameSync(`${files.launcher}.tmp`, files.launcher)
     const run = {cancelled: false}
     live.set(runId, run)
     const stdin = existsSync(files.stdin) ? new Uint8Array(readFileSync(files.stdin)) : undefined
@@ -375,7 +428,7 @@ export function launcherModel(setup: {time: FakeTime; shares: readonly FakeShare
     setup.time.at(endAt, () => {
       if (run.cancelled || !existsSync(files.dir)) return
       finish(files, command, late)
-      live.delete(runId)
+      end(runId)
       if (late.length > 0) setup.time.at(endAt + LATE_OUTPUT_DELAY_MS, () => existsSync(files.dir) && append(files.stdout, late))
     })
   }
@@ -388,9 +441,13 @@ export function launcherModel(setup: {time: FakeTime; shares: readonly FakeShare
     const files = runFiles(share.hostDir, parsed.runId)
     switch (parsed.mode) {
       case 'stop': {
-        const run = live.get(parsed.runId)
-        if (run !== undefined) run.cancelled = true
-        live.delete(parsed.runId)
+        const record = parseLauncherRecord(existsSync(files.launcher) ? readFileSync(files.launcher, 'utf8') : undefined)
+        const running = record === undefined ? undefined : processes.get(record.pid)
+        const decision = stopDecision(record, running)
+        if (decision.kind === 'terminate') {
+          const target = processes.get(decision.pid)
+          if (target !== undefined) end(target.runId)
+        }
         tasks.delete(parsed.runId)
         return {code: 0}
       }
@@ -411,5 +468,11 @@ export function launcherModel(setup: {time: FakeTime; shares: readonly FakeShare
     }
   }
 
-  return {program, liveRuns: () => [...live.keys()], tasks: () => [...tasks], launcherStarts: () => counters.starts}
+  return {
+    program,
+    liveRuns: () => [...live.keys()],
+    tasks: () => [...tasks],
+    launcherStarts: () => counters.starts,
+    killLaunchers: () => [...live.keys()].forEach(end)
+  }
 }

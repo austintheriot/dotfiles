@@ -14,17 +14,22 @@ import {
   SWEEP_HEARTBEAT_AGE_MS,
   VISIBILITY_DELAY_MS,
   commandScript,
+  heartbeatStale,
   launcherExitCode,
   mapGuestExit,
   newRunId,
   nextStep,
   parseLauncherArgv,
+  parseLauncherRecord,
   parseRunId,
   parseTaskRunIds,
   renderExitRecord,
+  renderLauncherRecord,
   runFiles,
   runState,
+  stopDecision,
   sweepable,
+  watchHeartbeat,
   type RunId,
   type RunState
 } from './exec-core'
@@ -104,7 +109,8 @@ describe('runFiles', () => {
       stderr: join(dir, 'stderr'),
       status: join(dir, 'status'),
       exit: join(dir, 'exit'),
-      code: join(dir, 'code')
+      code: join(dir, 'code'),
+      launcher: join(dir, 'launcher')
     })
   })
 })
@@ -383,5 +389,63 @@ describe('the launcher protocol', () => {
     const other = newRunId(seededBytes(10))
     const csv = [`"\\${runId}","N/A","Ready"`, '"\\Microsoft\\Windows\\Defrag","N/A","Ready"', `"\\${other}","N/A","Running"`, '', `"\\vm-nothex","N/A","Ready"`].join('\r\n')
     expect(parseTaskRunIds(csv)).toEqual([runId, other])
+  })
+})
+
+describe('watchHeartbeat', () => {
+  const polls = (statusMs: number, times: readonly number[]) =>
+    times.reduce<ReturnType<typeof watchHeartbeat>>((watch, now) => watchHeartbeat(watch, statusMs, now), undefined)
+
+  test('a heartbeat unchanged across the bound of steady polling is stale', () => {
+    const times = Array.from({length: 220}, (_, i) => 1000 + i * 50)
+    const last = times.at(-1) ?? 0
+    expect(heartbeatStale(polls(0, times), last)).toBe(true)
+  })
+
+  test('a heartbeat that is hours old on the first poll is not stale', () => {
+    expect(heartbeatStale(polls(0, [10_000_000]), 10_000_000)).toBe(false)
+  })
+
+  test('one poll after a long gap is not evidence, and the watch starts again', () => {
+    const before = Array.from({length: 100}, (_, i) => i * 50)
+    const gapEnd = 4 * 3_600_000
+    const watch = polls(0, [...before, gapEnd, gapEnd + 50])
+    expect(heartbeatStale(watch, gapEnd + 50)).toBe(false)
+    expect(watch?.seenSince).toBe(gapEnd)
+  })
+
+  test('a changed heartbeat starts the watch again', () => {
+    const watch = watchHeartbeat(watchHeartbeat(undefined, 0, 0), 2000, 50)
+    expect(watch?.seenSince).toBe(50)
+    expect(heartbeatStale(watch, 50 + SWEEP_HEARTBEAT_AGE_MS)).toBe(false)
+  })
+
+  test('no status gives no watch', () => {
+    expect(watchHeartbeat(watchHeartbeat(undefined, 0, 0), undefined, 50)).toBeUndefined()
+    expect(heartbeatStale(undefined, 1e12)).toBe(false)
+  })
+})
+
+describe('the launcher record and stop', () => {
+  const record = {pid: 4242, creationTime: '133420000000000000'}
+
+  test('a launcher record survives its file', () => {
+    expect(parseLauncherRecord(renderLauncherRecord(record))).toEqual(record)
+    for (const text of [undefined, '', '{"pid":"x","creationTime":"1"}', '{"pid":1}', '{"pid":-1,"creationTime":"1"}', '{"pid":1,"creationTime":"1.5"}']) {
+      expect(parseLauncherRecord(text)).toBeUndefined()
+    }
+  })
+
+  test('stop ends a run whose launcher record matches', () => {
+    expect(stopDecision(record, {creationTime: record.creationTime})).toEqual({kind: 'terminate', pid: 4242})
+  })
+
+  test('stop does nothing for a reused PID', () => {
+    expect(stopDecision(record, {creationTime: '133420000000000001'}).kind).toBe('nothing')
+    expect(stopDecision(record, undefined).kind).toBe('nothing')
+  })
+
+  test('stop does nothing when the launcher record is missing', () => {
+    expect(stopDecision(undefined, {creationTime: record.creationTime}).kind).toBe('nothing')
   })
 })

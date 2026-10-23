@@ -34,6 +34,8 @@ const shellQuote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const DROP_ROOT = dropRootFor(HOME)
 const pulledPath = (name: string) => join(DROP_ROOT, RESERVED_VM, name)
+const CLOCK_SLACK_SECONDS = 0.25
+const RENDER_FRAME_SLACK_SECONDS = 0.2
 
 describe.skipIf(skipReason !== undefined)('mac contract: lifecycle', () => {
   test('up then down leaves no VM and no lease', async () => {
@@ -185,8 +187,12 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
       await sleep(3000)
       const beforeStop = Date.now()
       const stopped = await runVm(vmArgs('record stop', target, []))
+      const afterStop = Date.now()
       expect(stopped.code).toBe(0)
-      expect(new TextDecoder().decode(stopped.stdout)).toBe(`${join(videoDir(RESERVED_VM, DROP_ROOT), `step-${step}`)}\n`)
+      const kept = join(videoDir(RESERVED_VM, DROP_ROOT), `step-${step}`)
+      expect(new TextDecoder().decode(stopped.stdout)).toBe(`${kept}\n`)
+      const recorded = JSON.parse(readFileSync(join(kept, 'recording.json'), 'utf8')) as {startedAt: number; stoppedAt: number}
+      const recordedSpan = recorded.stoppedAt - recorded.startedAt
       const rendered = await runVm(vmArgs('render', target, [step]))
       expect(rendered.code).toBe(0)
       expect(new TextDecoder().decode(rendered.stdout)).toBe(`${output}\n`)
@@ -195,10 +201,12 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
       const facts = JSON.parse(probe.stdout.toString()) as {streams: {codec_type: string}[]; format: {duration: string}}
       expect(facts.streams.filter(stream => stream.codec_type === 'video').length).toBe(1)
       const duration = Number(facts.format.duration)
-      const shortestWall = (beforeStop - afterStart) / 1000
-      const longestWall = (beforeStop - beforeStart) / 1000
-      expect(duration).toBeGreaterThanOrEqual(shortestWall - 1)
-      expect(duration).toBeLessThanOrEqual(longestWall + 1)
+      // The guest logs its first frame inside record start and its stop inside record stop, so the logged span falls
+      // between these host spans. The slack covers the guest and host clocks only.
+      expect(recordedSpan).toBeGreaterThanOrEqual((beforeStop - afterStart) / 1000 - CLOCK_SLACK_SECONDS)
+      expect(recordedSpan).toBeLessThanOrEqual((afterStop - beforeStart) / 1000 + CLOCK_SLACK_SECONDS)
+      // The screen stays still while the case sleeps, so only the held last frame makes the video span the step.
+      expect(Math.abs(duration - recordedSpan)).toBeLessThan(RENDER_FRAME_SLACK_SECONDS)
     } finally {
       rmSync(output, {force: true})
       rmSync(videoDir(RESERVED_VM, DROP_ROOT), {recursive: true, force: true})

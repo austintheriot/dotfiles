@@ -95,3 +95,41 @@ test('keeps still stretches of a capture that only writes frames when the screen
   const video = await probeVideo(out)
   expect(Math.abs(video.duration - result.duration)).toBeLessThan(0.2)
 }, RENDER_BUDGET_MS)
+
+test('holds the last frame until the logged stop when the screen stayed still at the end', async () => {
+  const dir = scratchDir('qa-video-tail-')
+  const movie = await makeRecording(dir, 1.1)
+  const out = join(dir, 'tail.mp4')
+
+  const result = await renderVideo({
+    movie,
+    recording: {step: 1, caption: 'Still end', startedAt: STARTED_AT, stoppedAt: STARTED_AT + 4.5},
+    events: [{kind: 'note', label: 'Action', text: 'Saved', at: STARTED_AT + 4, endAt: STARTED_AT + 4.3}],
+    fonts: {ui: '/missing/ui.woff2', uiBold: '/missing/bold.woff2', mono: '/missing/mono.woff2'},
+    renderDeadlineMs: 150_000,
+    out
+  })
+
+  const video = await probeVideo(out)
+  expect(Math.abs(video.duration - 4.5)).toBeLessThan(0.2)
+  expect(Math.abs(result.duration - 4.5)).toBeLessThan(0.2)
+}, RENDER_BUDGET_MS)
+
+test('cuts the last frame hold at the logged stop when the movie runs past it', async () => {
+  const dir = scratchDir('qa-video-overrun-')
+  const movie = await makeRecording(dir, 4)
+  const out = join(dir, 'overrun.mp4')
+
+  const result = await renderVideo({
+    movie,
+    recording: {step: 1, caption: 'Overrun', startedAt: STARTED_AT, stoppedAt: STARTED_AT + 3},
+    events: [{kind: 'note', label: 'Action', text: 'Saved', at: STARTED_AT + 2.5, endAt: STARTED_AT + 2.8}],
+    fonts: {ui: '/missing/ui.woff2', uiBold: '/missing/bold.woff2', mono: '/missing/mono.woff2'},
+    renderDeadlineMs: 150_000,
+    out
+  })
+
+  const video = await probeVideo(out)
+  expect(Math.abs(video.duration - 3)).toBeLessThan(0.2)
+  expect(Math.abs(result.duration - 3)).toBeLessThan(0.2)
+}, RENDER_BUDGET_MS)

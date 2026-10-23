@@ -5,10 +5,10 @@
 import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {buildSegments, filterGraph, holdPad, holdsBetween, inputWarnings, mapTime, outputCanvas, overlayPlan, screenOf, type Layout, type Size, type TimelineEvent} from './core'
+import {buildSegments, filterGraph, holdPad, holdsBetween, inputWarnings, mapTime, outputCanvas, overlayPlan, screenOf, stepDuration, stillTail, type Layout, type Size, type TimelineEvent} from './core'
 import {bandHtml, chipHtml, FONT_FILES, OVERLAY_SIZES, RENDER_TIMEOUT_MS, renderPngs, ringHtml, speedHtml, type Fonts, type OverlayJob} from './overlays'
 
-export type Recording = {step: number | string; caption: string; startedAt: number; captureLag?: number; segments?: {startedAt: number; resumed?: boolean}[]; screen?: Size}
+export type Recording = {step: number | string; caption: string; startedAt: number; stoppedAt?: number; captureLag?: number; segments?: {startedAt: number; resumed?: boolean}[]; screen?: Size}
 
 const OUTPUT_FPS = 15
 const BAND_HEIGHT = 96
@@ -74,7 +74,9 @@ export async function renderVideo(options: {
   out: string
   renderDeadlineMs?: number
 }): Promise<{duration: number}> {
-  const sourceDuration = await durationOf(options.movie)
+  const movieDuration = await durationOf(options.movie)
+  const tail = stillTail(movieDuration, options.recording.startedAt, options.recording.stoppedAt)
+  const sourceDuration = stepDuration(movieDuration, options.recording.startedAt, options.recording.stoppedAt)
   const events = relativeEvents(options.events, options.recording, sourceDuration)
   const segments = buildSegments(events, sourceDuration)
   const plan = overlayPlan(events, segments)
@@ -98,6 +100,7 @@ export async function renderVideo(options: {
       segments,
       plan,
       layout,
+      stillTail: tail,
       inputs: {
         band: inputIndex('band'),
         ring: inputIndex('ring'),

@@ -16,6 +16,8 @@ import {
   parseScreenPoints,
   screenOf,
   screenPoint,
+  stepDuration,
+  stillTail,
   type TimelineEvent
 } from './core'
 
@@ -267,6 +269,58 @@ describe('holdsBetween', () => {
 
   test('a single segment needs no hold', () => {
     expect(holdsBetween([{startedAt: 5, duration: 60}])).toEqual([0])
+  })
+})
+
+describe('stepDuration', () => {
+  test('is the logged span, because the movie container adds a hold of about 1 s after the last frame', () => {
+    expect(stepDuration(5.55, 100, 104.721)).toBe(4.721)
+  })
+
+  test('is the logged span when the screen stayed still and the movie ends early', () => {
+    expect(stepDuration(1.133333, 100, 104.5)).toBe(4.5)
+  })
+
+  test('is the movie length for a recording with no logged stop', () => {
+    expect(stepDuration(5.55, 100, undefined)).toBe(5.55)
+  })
+})
+
+describe('stillTail', () => {
+  test('holds the last frame until the recorder stopped, because screencapture writes no frame after the last screen change', () => {
+    expect(stillTail(1.133333, 100, 104.5)).toBe(3.367)
+  })
+
+  test('never holds a negative time when the movie runs past the logged stop', () => {
+    expect(stillTail(4.6, 100, 104.5)).toBe(0)
+  })
+
+  test('holds nothing for a recording with no logged stop', () => {
+    expect(stillTail(1.1, 100, undefined)).toBe(0)
+  })
+})
+
+describe('filterGraph with a still tail', () => {
+  test('clones the last frame for the still tail before the segments are cut', () => {
+    const graph = filterGraph({
+      segments: [{from: 0, to: 4.5, speed: 1}],
+      plan: {rings: [], chips: [], speedUps: []},
+      layout: {width: 1024, height: 768, band: 96, ring: 64, fps: 15, pointScale: 1},
+      inputs: {band: 1, ring: 2, chips: {}, speeds: {}},
+      stillTail: 3.367
+    })
+    expect(graph).toContain('[0:v]fps=30,tpad=stop_mode=clone:stop_duration=3.367,split=1[c0]')
+  })
+
+  test('adds no pad when the movie already reaches the stop', () => {
+    const graph = filterGraph({
+      segments: [{from: 0, to: 4, speed: 1}],
+      plan: {rings: [], chips: [], speedUps: []},
+      layout: {width: 1024, height: 768, band: 96, ring: 64, fps: 15, pointScale: 1},
+      inputs: {band: 1, ring: 2, chips: {}, speeds: {}},
+      stillTail: 0
+    })
+    expect(graph).toContain('[0:v]fps=30,split=1[c0]')
   })
 })
 

@@ -274,11 +274,12 @@ function speedOverlays(speedUps: Segment[], speedInputs: Record<number, number>)
   })
 }
 
-export function filterGraph(spec: {segments: Segment[]; plan: OverlayPlan; layout: Layout; inputs: OverlayInputs}): string {
-  const {segments, plan, layout, inputs} = spec
+export function filterGraph(spec: {segments: Segment[]; plan: OverlayPlan; layout: Layout; inputs: OverlayInputs; stillTail?: number}): string {
+  const {segments, plan, layout, inputs, stillTail = 0} = spec
   const copies = segments.map((_segment, index) => `[c${index}]`).join('')
+  const tailPad = stillTail > 0 ? `,${holdPad(stillTail, false)}` : ''
   const chains = [
-    `[0:v]fps=${SOURCE_FPS},split=${segments.length}${copies}`,
+    `[0:v]fps=${SOURCE_FPS}${tailPad},split=${segments.length}${copies}`,
     ...segments.map(
       (segment, index) => `[c${index}]trim=start=${segment.from}:end=${segment.to},setpts=(PTS-STARTPTS)/${segment.speed}[s${index}]`
     )
@@ -314,6 +315,18 @@ export function filterGraph(spec: {segments: Segment[]; plan: OverlayPlan; layou
   })
   if (current !== 'out') chains.push(`[${current}]null[out]`)
   return chains.join(';')
+}
+
+// The container duration is the last frame's time plus a hold of about 1 s, so it is neither the step's start-to-stop
+// time nor a safe upper bound. The logged span is.
+export function stepDuration(movieDuration: number, startedAt: number, stoppedAt: number | undefined): number {
+  return stoppedAt === undefined ? movieDuration : round3(stoppedAt - startedAt)
+}
+
+// screencapture also writes no frame after the last screen change, so a movie of a still end stops early.
+export function stillTail(movieDuration: number, startedAt: number, stoppedAt: number | undefined): number {
+  if (stoppedAt === undefined) return 0
+  return round3(Math.max(0, stoppedAt - startedAt - movieDuration))
 }
 
 export type TimedSegment = {startedAt: number; duration: number}

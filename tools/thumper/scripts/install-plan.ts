@@ -1,9 +1,10 @@
+import { SHORTCUT_NAME } from "./focus-shortcut";
+
 export const LABEL = "dev.dotfiles.thumperd";
 export const BUNDLE_ID = "dev.dotfiles.thumperd";
 export const EXECUTABLE = "thumperd";
-export const SHORTCUT_FILE = "thumper-focus.shortcut";
+export const SHORTCUT_FILE = `${SHORTCUT_NAME}.shortcut`;
 export const ICON_NAME = "thumperd";
-export const FOCUS_SHORTCUT_NAME = "thumper-focus";
 
 export const ICONSET_FILES: ReadonlyArray<{ name: string; pixels: number }> = [
   { name: "icon_16x16.png", pixels: 16 },
@@ -149,5 +150,5 @@ export function stampFrom(files: ReadonlyArray<{ path: string; bytes: Uint8Array
 
 export function shouldOpenShortcut(state: { launchdManaged: boolean; listing: string | null }): boolean {
   if (!state.launchdManaged || state.listing === null) return false;
-  return !state.listing.split("\n").some((line) => line === FOCUS_SHORTCUT_NAME);
+  return !state.listing.split("\n").some((line) => line === SHORTCUT_NAME);
 }

@@ -195,6 +195,8 @@ mod tests {
                 kind: "needs_input".to_string(),
                 outcome: "card".to_string(),
             }],
+            notifications: Default::default(),
+            system_focus: Default::default(),
         }
     }
 

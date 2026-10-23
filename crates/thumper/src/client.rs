@@ -281,6 +281,8 @@ mod tests {
             dnd: DndStatus { on: true, until_ms: Some(EpochMs(1_800_000_000_000)) },
             sessions,
             decisions,
+            notifications: Default::default(),
+            system_focus: Default::default(),
         }
     }
 

@@ -407,6 +407,8 @@ mod tests {
             dnd: DndStatus { on: false, until_ms: None },
             sessions: Vec::new(),
             decisions: Vec::new(),
+            notifications: Default::default(),
+            system_focus: Default::default(),
         }
     }
 

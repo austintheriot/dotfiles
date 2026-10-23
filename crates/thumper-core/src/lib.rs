@@ -12,6 +12,7 @@ pub mod native;
 pub mod paths;
 pub mod state;
 pub mod status;
+pub mod system_focus;
 pub mod text;
 pub mod tmux_text;
 pub mod update;

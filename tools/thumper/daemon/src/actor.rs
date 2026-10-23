@@ -407,6 +407,7 @@ fn log_input(input: &DaemonInput) {
         DaemonInput::Received { focus, .. } => tracing::debug!(?focus, "focus snapshot"),
         DaemonInput::FocusOutcome { card, outcome } => tracing::debug!(%card, ?outcome, "focus outcome"),
         DaemonInput::NotificationAccess(access) => tracing::debug!(?access, "notification access"),
+        DaemonInput::SystemFocusChecked(check) => tracing::debug!(?check, "system focus checked"),
         DaemonInput::Tick | DaemonInput::PaneSnapshot(_) => {}
     }
 }
@@ -501,6 +502,8 @@ fn apply(services: &Services, jobs: &std::sync::mpsc::Sender<Job>, effects: Vec<
             Effect::PlaySound => services.sound.play(),
             Effect::SetPaneState { pane, state } => send_job(jobs, Job::PaneState { pane, state }),
             Effect::PersistDnd(dnd) => send_job(jobs, Job::SaveDnd(dnd)),
+            Effect::CheckSystemFocus => tracing::debug!("system focus check requested"),
+            Effect::RepostNotifications => tracing::debug!("notification repost requested"),
             Effect::Suppressed { event_id, reason } => tracing::info!(
                 %event_id,
                 session_id = context.and_then(|context| context.session.as_ref()).map_or("-", SessionId::as_str),

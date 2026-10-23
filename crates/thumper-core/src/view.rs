@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::label::location_line;
 use crate::native::{Surface, surface_for};
 use crate::state::{Card, CardNote, CardPhase, DaemonState, FocusedPane};
+use crate::system_focus::held_by_focus;
 use crate::wire::Kind;
 use crate::{CardId, DisplayText, EpochMs, PaneKey};
 
@@ -64,11 +65,11 @@ pub const MAX_VISIBLE_INFO_CARDS: usize = 3;
 pub fn view(state: &DaemonState, now: EpochMs) -> PanelViewModel {
     let surface = surface_for(state.notification_access);
     let dnd = state.dnd_active(now);
-    let finished_row = layout(state, now, surface).finished_row;
-    PanelViewModel { revision: state.revision, cards: showing_cards(state, now), finished_row, dnd, surface }
+    let Layout { cards, finished_row } = if held_by_focus(state) { Layout::empty() } else { layout(state, now, surface) };
+    PanelViewModel { revision: state.revision, cards, finished_row, dnd, surface }
 }
 
-/// The cards the view shows at `now`, newest first.
+/// The cards the view shows at `now`, newest first, before the system Focus hold.
 #[must_use]
 pub(crate) fn showing_cards(state: &DaemonState, now: EpochMs) -> Vec<CardView> {
     layout(state, now, surface_for(state.notification_access)).cards
@@ -79,9 +80,15 @@ struct Layout {
     finished_row: Vec<FinishedEntry>,
 }
 
+impl Layout {
+    fn empty() -> Self {
+        Layout { cards: Vec::new(), finished_row: Vec::new() }
+    }
+}
+
 fn layout(state: &DaemonState, now: EpochMs, surface: Surface) -> Layout {
     if state.dnd_active(now) {
-        return Layout { cards: Vec::new(), finished_row: Vec::new() };
+        return Layout::empty();
     }
     let native = surface == Surface::Native;
     let mut showing = Vec::new();

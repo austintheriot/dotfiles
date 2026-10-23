@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use thumper_core::focus::{FocusPlan, FocusWorld, WorldClient, WorldPane, plan_focus};
+use thumper_core::native::{AlertStyle, NotificationAccess};
+use thumper_core::system_focus::SystemFocusCheck;
 use thumper_core::state::{Card, CardCause, CardPhase, DaemonState, QuietMode, SessionRecord, Turn};
 use thumper_core::update::{
     DaemonInput, Effect, FOCUS_DWELL_MS, FocusOutcome, FocusSnapshot, FocusTarget, PaneSnapshot, PaneTag, SNOOZE_MS, SuppressReason, UiIntent, update,
@@ -476,8 +478,91 @@ fn focus_target() -> impl Strategy<Value = FocusTarget> {
     ]
 }
 
+#[derive(Debug, Clone)]
+enum FocusOp {
+    AddAttentionCard,
+    Tick { advance_ms: i64 },
+    Checked(SystemFocusCheck),
+    Access(NotificationAccess),
+}
+
+fn system_focus_check() -> impl Strategy<Value = SystemFocusCheck> {
+    prop_oneof![
+        Just(SystemFocusCheck::Named(DisplayText::new("Work"))),
+        Just(SystemFocusCheck::Empty),
+        Just(SystemFocusCheck::Failed(DisplayText::new("no shortcut"))),
+        Just(SystemFocusCheck::Unsupported),
+    ]
+}
+
+fn notification_access() -> impl Strategy<Value = NotificationAccess> {
+    prop_oneof![
+        Just(NotificationAccess::Unsupported),
+        Just(NotificationAccess::Unknown),
+        Just(NotificationAccess::NotAsked),
+        Just(NotificationAccess::Allowed { style: AlertStyle::Banner }),
+        Just(NotificationAccess::Denied),
+    ]
+}
+
+fn focus_ops() -> impl Strategy<Value = Vec<FocusOp>> {
+    let op = prop_oneof![
+        2 => Just(FocusOp::AddAttentionCard),
+        4 => (0_i64..20_000).prop_map(|advance_ms| FocusOp::Tick { advance_ms }),
+        2 => system_focus_check().prop_map(FocusOp::Checked),
+        1 => notification_access().prop_map(FocusOp::Access),
+    ];
+    vec(op, 1..80)
+}
+
+fn focus_input(op: &FocusOp, number: usize, now: i64) -> DaemonInput {
+    match op {
+        FocusOp::AddAttentionCard => {
+            let index = u8::try_from(number % 3).expect("small");
+            let origin = Origin {
+                agent: AgentKind::ClaudeCode,
+                session: Some(session_named(index)),
+                prompt: Some(prompt_id(0)),
+                pane: Some(pane_key(u32::from(index) + 1)),
+                window: None,
+                repo: None,
+                session_title: None,
+                cwd: PathBuf::from("/x"),
+            };
+            let event = AgentEvent::Explicit { kind: Kind::Attention, body: DisplayText::new("x") };
+            let request = Request::Agent { v: WIRE_VERSION, event_id: event_id(number), sent_at_ms: EpochMs(now), origin, event };
+            DaemonInput::Received { request, focus: FocusSnapshot::unknown() }
+        }
+        FocusOp::Tick { .. } => DaemonInput::Tick,
+        FocusOp::Checked(check) => DaemonInput::SystemFocusChecked(check.clone()),
+        FocusOp::Access(access) => DaemonInput::NotificationAccess(*access),
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// Once a check is in flight, no input starts another until its result arrives.
+    #[test]
+    fn at_most_one_system_focus_check_is_in_flight(ops in focus_ops()) {
+        let mut state = DaemonState::default();
+        let mut now = 0;
+        let mut in_flight = false;
+        for (number, op) in ops.iter().enumerate() {
+            if let FocusOp::Tick { advance_ms } = op {
+                now += advance_ms;
+            }
+            let effects = update(&mut state, focus_input(op, number + 1, now), EpochMs(now));
+            if matches!(op, FocusOp::Checked(_)) {
+                in_flight = false;
+            }
+            let started = effects.iter().filter(|effect| **effect == Effect::CheckSystemFocus).count();
+            prop_assert!(started <= 1, "{:?} started {} checks in {:?}", op, started, ops);
+            prop_assert!(!(in_flight && started > 0), "{:?} started a second check in {:?}", op, ops);
+            in_flight |= started > 0;
+            prop_assert_eq!(in_flight, state.system_focus.checking_since.is_some(), "after {:?} in {:?}", op, ops);
+        }
+    }
 
     #[test]
     fn every_agent_event_yields_a_new_card_or_a_reason(ops in ops()) {

@@ -237,6 +237,21 @@ impl Fixture {
         git(&self.repo(), &["add", "--", path]);
     }
 
+    /// Writes raw `bytes` at `path` inside the fixture repo and stages it.
+    fn stage_bytes(&self, path: &str, bytes: &[u8]) {
+        let full = self.repo().join(path);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).expect("creatable");
+        }
+        fs::write(&full, bytes).expect("writable");
+        git(&self.repo(), &["add", "--", path]);
+    }
+
+    fn commit_staged(&self, message: &str) -> String {
+        git(&self.repo(), &["commit", "-q", "-m", message]);
+        git_stdout(&self.repo(), &["rev-parse", "HEAD"])
+    }
+
     fn unstage_all(&self) {
         let repo = self.repo();
         git(&repo, &["reset", "-q"]);
@@ -911,6 +926,270 @@ fn an_empty_file_is_scanned_but_a_non_empty_unreadable_one_still_blocks() {
     fixture
         .run(&["--range", "HEAD~1..HEAD"])
         .assert_status(2, "a non-empty unreadable file still blocks");
+}
+
+// --- content-pinned binary allowlist ----------------------------------------
+//
+// `tests/leak-binary-allow` lets one reviewed binary through by exact path AND
+// exact sha256. Every test below that expects a pass has a sibling that
+// expects the block, because an allowlist that lets through more than it
+// names is a hole in the guard, not a convenience.
+
+/// The allowlist path the guard reads, from the index or from each commit.
+const BINARY_ALLOW: &str = "tests/leak-binary-allow";
+
+const BINARY_PATH: &str = "resources/signed.bin";
+
+/// A NUL byte makes git treat the file as binary, so it has no diff header.
+const BINARY_BYTES: &[u8] = b"AEA1\0fixture signed bytes\x01\x02\x03\n";
+
+/// sha256 of [`BINARY_BYTES`], computed once with `openssl dgst -sha256`
+/// rather than by the tool the guard calls, so the oracle is independent.
+const BINARY_SHA256: &str = "6f27db7b8781c5e63d46e5cbfd612a30e1a5461cf10f3e2db00e1d3495d573a7";
+
+/// [`BINARY_BYTES`] with its last content byte changed.
+const CHANGED_BYTES: &[u8] = b"AEA1\0fixture signed bytes\x01\x02\x04\n";
+
+const CHANGED_SHA256: &str = "4f6e7d0535fcb0b94ccfe01106040a401bf493c6c0a00093fd4784afaf3edadf";
+
+fn allow_entry(path: &str, sha256: &str) -> String {
+    format!("# reviewed binaries\n\n{path} {sha256}\n")
+}
+
+#[test]
+fn binary_staged_with_its_listed_hash_passes() {
+    let fixture = Fixture::new();
+    fixture.stage(BINARY_ALLOW, &allow_entry(BINARY_PATH, BINARY_SHA256));
+    fixture.stage_bytes(BINARY_PATH, BINARY_BYTES);
+
+    fixture
+        .run(&[])
+        .assert_status(0, "a binary whose path and sha256 are listed passes");
+}
+
+#[test]
+fn binary_staged_with_a_different_hash_is_blocked_and_names_its_hash() {
+    let fixture = Fixture::new();
+    fixture.stage(BINARY_ALLOW, &allow_entry(BINARY_PATH, BINARY_SHA256));
+    fixture.stage_bytes(BINARY_PATH, CHANGED_BYTES);
+
+    let run = fixture.run(&[]);
+    run.assert_status(2, "a listed path with different bytes is blocked");
+    run.assert_contains("no readable diff", "the block keeps the existing message");
+    run.assert_contains(BINARY_ALLOW, "the block names the allowlist file");
+    run.assert_contains(
+        &format!("{BINARY_PATH} {CHANGED_SHA256}"),
+        "the block prints the actual sha256 of the staged bytes",
+    );
+}
+
+#[test]
+fn binary_staged_without_an_entry_is_blocked() {
+    let fixture = Fixture::new();
+    fixture.stage(BINARY_ALLOW, "# reviewed binaries\n");
+    fixture.stage_bytes(BINARY_PATH, BINARY_BYTES);
+
+    let run = fixture.run(&[]);
+    run.assert_status(2, "an unlisted binary is blocked");
+    run.assert_contains(
+        &format!("{BINARY_PATH} {BINARY_SHA256}"),
+        "the block prints the sha256 a reviewer would list",
+    );
+}
+
+#[test]
+fn binary_staged_with_no_allowlist_is_blocked() {
+    let fixture = Fixture::new();
+    fixture.stage_bytes(BINARY_PATH, BINARY_BYTES);
+
+    fixture
+        .run(&[])
+        .assert_status(2, "a binary is blocked when no allowlist exists");
+}
+
+/// The entry carries the right hash under another path. The pin is the pair,
+/// so the same bytes at an unreviewed path still block.
+#[test]
+fn binary_staged_when_the_allowlist_names_another_path_is_blocked() {
+    let fixture = Fixture::new();
+    fixture.stage(BINARY_ALLOW, &allow_entry("resources/other.bin", BINARY_SHA256));
+    fixture.stage_bytes(BINARY_PATH, BINARY_BYTES);
+
+    fixture
+        .run(&[])
+        .assert_status(2, "the right hash under a different path does not allow");
+}
+
+/// A path that ends with the listed path is a different path.
+#[test]
+fn binary_staged_under_a_longer_path_is_blocked() {
+    let fixture = Fixture::new();
+    fixture.stage(BINARY_ALLOW, &allow_entry(BINARY_PATH, BINARY_SHA256));
+    fixture.stage_bytes(&format!("vendor/{BINARY_PATH}"), BINARY_BYTES);
+
+    fixture
+        .run(&[])
+        .assert_status(2, "a listed path does not match a longer path ending in it");
+}
+
+/// Fail closed: one line the parser cannot read voids the whole file, so a
+/// typo can never be read as some looser rule.
+#[test]
+fn binary_staged_with_a_malformed_allowlist_line_is_blocked() {
+    let fixture = Fixture::new();
+    fixture.stage(
+        BINARY_ALLOW,
+        &format!(
+            "{}not-a-valid-line\n",
+            allow_entry(BINARY_PATH, BINARY_SHA256)
+        ),
+    );
+    fixture.stage_bytes(BINARY_PATH, BINARY_BYTES);
+
+    fixture
+        .run(&[])
+        .assert_status(2, "a malformed allowlist line blocks even a listed binary");
+}
+
+#[test]
+fn binary_staged_with_an_uppercase_hash_is_blocked() {
+    let fixture = Fixture::new();
+    fixture.stage(
+        BINARY_ALLOW,
+        &allow_entry(BINARY_PATH, &BINARY_SHA256.to_uppercase()),
+    );
+    fixture.stage_bytes(BINARY_PATH, BINARY_BYTES);
+
+    fixture
+        .run(&[])
+        .assert_status(2, "only the lowercase hex the hash tools print is accepted");
+}
+
+/// The allowlist is read from the index, so an entry and the binary it
+/// allows are reviewed in the same commit. An entry only in the working tree
+/// does not count.
+#[test]
+fn binary_staged_with_an_unstaged_allowlist_entry_is_blocked() {
+    let fixture = Fixture::new();
+    fixture.stage(BINARY_ALLOW, "# reviewed binaries\n");
+    fs::write(
+        fixture.repo().join(BINARY_ALLOW),
+        allow_entry(BINARY_PATH, BINARY_SHA256),
+    )
+    .expect("writable");
+    fixture.stage_bytes(BINARY_PATH, BINARY_BYTES);
+
+    fixture
+        .run(&[])
+        .assert_status(2, "an allowlist entry that is not staged does not allow");
+}
+
+/// Every version of the path in the pushed range must match the allowlist of
+/// its own commit. A later commit that changes the bytes without changing the
+/// allowlist blocks, and so does the range that changes them and changes them
+/// back, because both versions are published.
+#[test]
+fn range_a_listed_binary_passes_and_a_later_byte_change_blocks() {
+    let fixture = Fixture::new();
+    let base = fixture.commit("README.md", &clean_text(), "base");
+
+    fixture.stage(BINARY_ALLOW, &allow_entry(BINARY_PATH, BINARY_SHA256));
+    fixture.stage_bytes(BINARY_PATH, BINARY_BYTES);
+    let listed = fixture.commit_staged("add a reviewed binary");
+
+    fixture
+        .run(&["--range", &format!("{base}..{listed}")])
+        .assert_status(0, "range: a listed binary passes");
+
+    fixture.stage_bytes(BINARY_PATH, CHANGED_BYTES);
+    let changed = fixture.commit_staged("change its bytes, not the allowlist");
+
+    let run = fixture.run(&["--range", &format!("{listed}..{changed}")]);
+    run.assert_status(2, "range: changed bytes without an allowlist change block");
+    run.assert_contains(
+        &format!("{BINARY_PATH} {CHANGED_SHA256}"),
+        "range: the block prints the sha256 of the failing version",
+    );
+
+    fixture.stage_bytes(BINARY_PATH, BINARY_BYTES);
+    let restored = fixture.commit_staged("change the bytes back");
+
+    fixture
+        .run(&["--range", &format!("{base}..{restored}")])
+        .assert_status(
+            2,
+            "range: an unlisted version in the middle of the range still blocks",
+        );
+}
+
+/// The re-sign flow: a new binary and its new hash land in one commit, and
+/// each commit's version is checked against that commit's own allowlist.
+#[test]
+fn range_a_binary_and_its_new_hash_in_one_commit_pass() {
+    let fixture = Fixture::new();
+    let base = fixture.commit("README.md", &clean_text(), "base");
+
+    fixture.stage(BINARY_ALLOW, &allow_entry(BINARY_PATH, BINARY_SHA256));
+    fixture.stage_bytes(BINARY_PATH, BINARY_BYTES);
+    fixture.commit_staged("add a reviewed binary");
+
+    fixture.stage(BINARY_ALLOW, &allow_entry(BINARY_PATH, CHANGED_SHA256));
+    fixture.stage_bytes(BINARY_PATH, CHANGED_BYTES);
+    let resigned = fixture.commit_staged("re-sign: new bytes and new hash");
+
+    fixture
+        .run(&["--range", &format!("{base}..{resigned}")])
+        .assert_status(0, "range: each version matches its own commit's allowlist");
+}
+
+/// A later allowlist edit cannot launder an earlier commit: the earlier
+/// commit's version is checked against the earlier commit's allowlist.
+#[test]
+fn range_an_allowlist_fixed_in_a_later_commit_does_not_allow_an_earlier_one() {
+    let fixture = Fixture::new();
+    let base = fixture.commit("README.md", &clean_text(), "base");
+
+    fixture.stage(BINARY_ALLOW, "# reviewed binaries\n");
+    fixture.stage_bytes(BINARY_PATH, BINARY_BYTES);
+    fixture.commit_staged("add a binary nobody listed");
+
+    let listed_later = fixture.commit(
+        BINARY_ALLOW,
+        &allow_entry(BINARY_PATH, BINARY_SHA256),
+        "list it afterwards",
+    );
+
+    fixture
+        .run(&["--range", &format!("{base}..{listed_later}")])
+        .assert_status(2, "range: an entry added later does not cover an earlier commit");
+}
+
+/// A merge that brings the binary in is checked against the merge commit's
+/// own allowlist, not only the side branch's.
+#[test]
+fn range_a_binary_merged_against_a_stale_allowlist_is_blocked() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    let merge_base = fixture.commit(BINARY_ALLOW, &allow_entry(BINARY_PATH, BINARY_SHA256), "base");
+
+    git(&repo, &["checkout", "-q", "-b", "side", &merge_base]);
+    fixture.stage_bytes(BINARY_PATH, BINARY_BYTES);
+    fixture.commit_staged("side: add the listed binary");
+
+    git(&repo, &["checkout", "-q", "main"]);
+    fixture.commit(
+        BINARY_ALLOW,
+        &allow_entry(BINARY_PATH, CHANGED_SHA256),
+        "main: pin a different hash",
+    );
+    let _ = git_command(&repo)
+        .args(["merge", "-q", "--no-edit", "side"])
+        .output();
+    let merge = git_stdout(&repo, &["rev-parse", "HEAD"]);
+
+    fixture
+        .run(&["--range", &format!("{merge_base}..{merge}")])
+        .assert_status(2, "range: the merge's version must match the merge's allowlist");
 }
 
 // --- range mode: merge commits ----------------------------------------------

@@ -1,4 +1,5 @@
 import {afterEach, beforeEach, describe, expect, test} from 'bun:test'
+import {execFileSync} from 'node:child_process'
 import {appendFileSync, mkdtempSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -103,9 +104,25 @@ describe('tailFile', () => {
     const {clock, sleep} = fakeClock(step => {
       if (step === 50) expected = 3
     })
-    const {sink} = collect()
+    const {received, sink} = collect()
     await tailFile(path, sink, () => expected, {pollMs: POLL_MS, drainDeadlineMs: DEADLINE_MS, clock, sleep})
+    expect(new TextDecoder().decode(Uint8Array.from(received))).toBe('abc')
   })
+
+  test('tailFile refuses a FIFO promptly instead of blocking on open', async () => {
+    const fifo = join(dir, 'fifo')
+    execFileSync('mkfifo', [fifo])
+    const {clock, sleep} = fakeClock(() => {})
+    const {sink} = collect()
+    const failure = await tailFile(fifo, sink, () => 1, {pollMs: POLL_MS, drainDeadlineMs: DEADLINE_MS, clock, sleep}).then(
+      () => undefined,
+      (error: unknown) => error
+    )
+    expect(failure).toBeInstanceOf(VmError)
+    if (!(failure instanceof VmError)) return
+    expect(failure.exitCode).toBe(EXIT.unavailable)
+    expect(failure.message).toContain('is not a regular file')
+  }, 3000)
 
   test('tailFile refuses a symlink and a directory', async () => {
     const target = join(dir, 'real')

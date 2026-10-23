@@ -24,7 +24,9 @@ const sequenceFor = (lead: number): Sequence | undefined => {
   return undefined
 }
 
-const isDroppedAscii = (byte: number): boolean => byte === ESC || (byte < 0x20 && byte !== TAB && byte !== NEWLINE && byte !== CARRIAGE_RETURN)
+const DEL = 0x7f
+
+const isDroppedAscii = (byte: number): boolean => byte === ESC || byte === DEL || (byte < 0x20 && byte !== TAB && byte !== NEWLINE && byte !== CARRIAGE_RETURN)
 
 const isC1 = (sequence: number[]): boolean => sequence.length === 2 && sequence[0] === 0xc2 && sequence[1] !== undefined && sequence[1] >= 0x80 && sequence[1] <= 0x9f
 

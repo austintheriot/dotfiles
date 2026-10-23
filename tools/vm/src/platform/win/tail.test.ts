@@ -52,7 +52,7 @@ const isValidUtf8 = (bytes: Uint8Array): boolean => {
   }
 }
 
-const REMOVED = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u0080-\u009f]/g
+const REMOVED = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u0080-\u009f]/g
 
 describe('the binary tailer', () => {
   test('for any chunking, binary output equals the file', () => {
@@ -118,9 +118,9 @@ describe('the terminal tailer', () => {
     expect(new TextDecoder().decode(output).startsWith('a')).toBe(true)
   })
 
-  test('keeps tab, newline, and carriage return and drops other C0 bytes', () => {
+  test('keeps tab, newline, and carriage return and drops other C0 bytes and DEL', () => {
     const tailer = createTerminalTailer()
     const output = concat([tailer.feed(Uint8Array.of(0x09, 0x0a, 0x0d, 0x00, 0x07, 0x08, 0x1b, 0x7f)), tailer.end()])
-    expect(Array.from(output)).toEqual([0x09, 0x0a, 0x0d, 0x7f])
+    expect(Array.from(output)).toEqual([0x09, 0x0a, 0x0d])
   })
 })

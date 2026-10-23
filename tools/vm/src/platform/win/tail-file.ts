@@ -12,7 +12,7 @@ const errnoCode = (error: unknown): string | undefined => (error instanceof Erro
 const openRegular = (path: string): number | undefined => {
   let fd: number
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   } catch (error) {
     if (errnoCode(error) === 'ENOENT') return undefined
     throw new VmError(`could not open output file ${basename(path)}: ${errorText(error)}`, EXIT.unavailable, {cause: error})
@@ -28,7 +28,12 @@ const readUpTo = (fd: number, offset: number, limit: number, sink: (bytes: Uint8
   let total = 0
   while (total < limit) {
     const buffer = new Uint8Array(Math.min(READ_CHUNK_BYTES, limit - total))
-    const count = readSync(fd, buffer, 0, buffer.length, offset + total)
+    let count: number
+    try {
+      count = readSync(fd, buffer, 0, buffer.length, offset + total)
+    } catch (error) {
+      throw new VmError(`could not read output file: ${errorText(error)}`, EXIT.unavailable, {cause: error})
+    }
     if (count === 0) break
     sink(buffer.subarray(0, count))
     total += count

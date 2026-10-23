@@ -43,10 +43,12 @@ const describeProblem = (problem: CheckoutProblem): string => {
       return `${problem.path}: a symbolic link`
     case 'reserved-name':
       return `${problem.path}: a name Windows reserved for a device`
+    case 'invalid-name':
+      return `${problem.path}: a name with a character Windows forbids, or that ends in a dot or a space`
     case 'case-collision':
       return `${problem.path}: another path differs from it only in case`
     case 'too-long':
-      return `${problem.path}: longer than the 260-character Windows path limit inside the guest worktree`
+      return `${problem.path}: longer than the 259-character Windows path limit inside the guest worktree`
   }
 }
 

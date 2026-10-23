@@ -97,13 +97,24 @@ describe('checkoutProblems', () => {
     expect(checkoutProblems(['caf\u00e9.txt', 'CAFE\u0301.txt'], none).map(problem => problem.path)).toEqual(['caf\u00e9.txt', 'CAFE\u0301.txt'])
   })
 
-  test('names a 261-character path as too long, and passes a path that fills the limit exactly', () => {
+  test('names a 261-character path as too long, passes a 259-character total, and fails a 260-character total', () => {
     const long = 'a'.repeat(261)
-    const fits = 'b'.repeat(260 - prefixLength)
-    const over = 'c'.repeat(261 - prefixLength)
+    const fits = 'b'.repeat(259 - prefixLength)
+    const over = 'c'.repeat(260 - prefixLength)
     expect(checkoutProblems([long, fits, over], none)).toEqual([
       {path: long, reason: 'too-long'},
       {path: over, reason: 'too-long'}
+    ])
+  })
+
+  test('names a segment with a character Windows forbids, a backslash, a control character, or a trailing dot or space', () => {
+    const paths = ['src/a<b.ts', 'src/win\\path.ts', 'bell\u0007.txt', 'logs./out.txt', 'notes /x.txt', 'clean/file.txt']
+    expect(checkoutProblems(paths, none)).toEqual([
+      {path: 'src/a<b.ts', reason: 'invalid-name'},
+      {path: 'src/win\\path.ts', reason: 'invalid-name'},
+      {path: 'bell\u0007.txt', reason: 'invalid-name'},
+      {path: 'logs./out.txt', reason: 'invalid-name'},
+      {path: 'notes /x.txt', reason: 'invalid-name'}
     ])
   })
 

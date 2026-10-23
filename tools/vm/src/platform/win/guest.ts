@@ -1,6 +1,7 @@
 import {join} from 'node:path'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
+import {warn} from '../../proc'
 import {COPY_COMPLETE} from '../../vm-types'
 import type {IGuest} from '../types'
 import {copyableFiles, trackedFiles, writeCheckoutTar} from './checkout'
@@ -79,6 +80,12 @@ const located = (path: GuestPath) => ({relative: path.root === '', path: windows
 const transferId = (randomBytes: (count: number) => Uint8Array): string => `vm-${Array.from(randomBytes(16), byte => byte.toString(16).padStart(2, '0')).join('')}`
 
 export function createWinGuest(deps: WinGuestDeps): IGuest {
+  // A guest that swapped a share folder for a link would turn the delete into one outside the share, so vm keeps the file instead.
+  const cleanUp = (path: string): void => {
+    const outcome = deps.files.removeIfContained(path)
+    if (!outcome.removed) warn(`vm: left ${path} in the share: ${outcome.reason}`)
+  }
+
   const runScript = (vm: string, share: Share, script: string, args: unknown, timeoutMs: number): RunOutput =>
     runToExit(deps, deps.uuidOf(vm), {share, body: {kind: 'text', text: script}, token: 'standard', stdin: encoder.encode(JSON.stringify(args)), timeoutMs})
 
@@ -124,7 +131,7 @@ export function createWinGuest(deps: WinGuestDeps): IGuest {
         if (written !== byteCount) throw new VmError(`vm: copied ${written} of ${byteCount} bytes of ${guestPath}`, EXIT.unavailable)
         return COPY_COMPLETE
       } finally {
-        deps.files.remove(hostDir)
+        cleanUp(hostDir)
       }
     },
     copyCheckout(vm, checkout, paths) {
@@ -137,7 +144,7 @@ export function createWinGuest(deps: WinGuestDeps): IGuest {
         const extracted = runScript(vm, share, CHECKOUT_SCRIPT, {archive: `${share.guestUnc}\\${CHECKOUT_SHARE_DIR}\\${archive}`}, CHECKOUT_TIMEOUT_MS)
         if (extracted.code !== 0) throw new VmError(`vm: copying ${checkout} into ${vm} failed: ${guestText(extracted.stderr)}`, EXIT.unavailable)
       } finally {
-        deps.files.remove(hostArchive)
+        cleanUp(hostArchive)
       }
     },
     prepare: notImplemented('prepare'),

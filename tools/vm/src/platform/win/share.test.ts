@@ -162,4 +162,21 @@ describe('fileShareFiles', () => {
     }
     expect(readFileSync(target, 'utf8')).toBe('')
   })
+
+  test('removeIfContained removes a real folder, and keeps a link or a file under a linked folder', () => {
+    const files = fileShareFiles(root)
+    const pull = join(root, 'pr-qa-7-win', 'pull')
+    files.write(join(pull, 'one', 'file'), encode('x'))
+    writeFileSync(join(outside, 'kept'), 'k')
+    symlinkSync(outside, join(pull, 'two'))
+    mkdirSync(join(root, 'pr-qa-7-win', 'checkout'))
+    symlinkSync(outside, join(root, 'pr-qa-7-win', 'checkout', 'linked'))
+
+    expect(files.removeIfContained(join(pull, 'one'))).toEqual({removed: true})
+    expect(files.removeIfContained(join(pull, 'two')).removed).toBe(false)
+    expect(files.removeIfContained(join(root, 'pr-qa-7-win', 'checkout', 'linked', 'kept')).removed).toBe(false)
+    expect(files.removeIfContained(join(pull, 'none'))).toEqual({removed: true})
+    expect(readdirSync(pull)).toEqual(['two'])
+    expect(readdirSync(outside)).toEqual(['kept'])
+  })
 })

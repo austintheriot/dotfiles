@@ -2,7 +2,7 @@
 export type GuestPath = {ok: true; root: string; segments: string[]; name: string}
 export type GuestPathResult = GuestPath | {ok: false; reason: string}
 
-export type CheckoutProblemReason = 'symlink' | 'reserved-name' | 'case-collision' | 'too-long'
+export type CheckoutProblemReason = 'symlink' | 'reserved-name' | 'invalid-name' | 'case-collision' | 'too-long'
 export type CheckoutProblem = {path: string; reason: CheckoutProblemReason}
 
 const DEVICE_NAMES = ['CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$']
@@ -11,6 +11,7 @@ const RESERVED_NAMES = new Set([...DEVICE_NAMES, ...NUMBERED_DEVICES])
 const FORBIDDEN_CHARACTER = /[<>:"|?*]/
 const CONTROL_CHARACTER = /[\u0000-\u001f]/
 const SEPARATOR = /[\\/]/
+const INVALID_NAME_CHARACTER = /[<>:"|?*\\\u0000-\u001f]/
 const DRIVE = /^([A-Za-z]):(.*)$/s
 
 // Windows maps a device name to the device whatever extension follows it, and drops trailing spaces before the match.
@@ -60,10 +61,14 @@ export function parseGuestPath(text: string): GuestPathResult {
 
 export const windowsPath = (path: GuestPath): string => `${path.root}${path.segments.join('\\')}`
 
-const MAX_PATH = 260
+// MAX_PATH is 260 including the terminating NUL, so a path holds at most 259 characters.
+const MAX_PATH_CHARACTERS = 259
 // The host cannot know the guest user name, so the length check allows this many characters for it in C:\Users\<user>\wt\.
 export const GUEST_USER_NAME_ALLOWANCE = 20
 const WORKTREE_PREFIX_LENGTH = 'C:\\Users\\'.length + GUEST_USER_NAME_ALLOWANCE + '\\wt\\'.length
+
+// A git path never holds a separator other than '/', so a backslash in a segment is a name that Windows would split.
+const isInvalidName = (segment: string): boolean => INVALID_NAME_CHARACTER.test(segment) || segment.endsWith('.') || segment.endsWith(' ')
 
 const foldCase = (text: string): string => text.normalize('NFC').toLowerCase()
 
@@ -88,8 +93,9 @@ export function checkoutProblems(paths: readonly string[], symlinks: ReadonlySet
   const checks: readonly [CheckoutProblemReason, (path: string) => boolean][] = [
     ['symlink', path => symlinks.has(path)],
     ['reserved-name', path => path.split('/').some(isReservedName)],
+    ['invalid-name', path => path.split('/').some(isInvalidName)],
     ['case-collision', collides],
-    ['too-long', path => WORKTREE_PREFIX_LENGTH + path.length > MAX_PATH]
+    ['too-long', path => WORKTREE_PREFIX_LENGTH + path.length > MAX_PATH_CHARACTERS]
   ]
   return paths.flatMap(path => checks.filter(([, applies]) => applies(path)).map(([reason]) => ({path, reason})))
 }

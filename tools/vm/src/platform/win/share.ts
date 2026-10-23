@@ -19,6 +19,8 @@ export interface IShareFiles {
   regularFileSize(path: string): number | undefined
   // Appends the whole regular file at path to fd and returns the byte count. The caller owns fd.
   readInto(path: string, fd: number): number
+  // Removes path only while its folder resolves to itself under the real root and path is not a link.
+  removeIfContained(path: string): {removed: true} | {removed: false; reason: string}
   read(path: string): Uint8Array | undefined
   modifiedMs(path: string): number | undefined
   list(dir: string): string[]
@@ -139,10 +141,30 @@ export function fileShareFiles(root: string): IShareFiles {
 
   // The guest can replace a share folder with a link, so the folder must resolve to itself under the real root,
   // before and after the open that follows no link at the file name.
-  const refuseLinkedFolder = (full: string): void => {
+  const linkedFolderReason = (full: string): string | undefined => {
     const expected = join(realpathSync(base), relative(base, dirname(full)))
     const resolved = missingAsUndefined(() => realpathSync(dirname(full)), `resolve share folder ${dirname(full)}`)
-    if (resolved !== expected) throw new VmError(`vm: share folder ${dirname(full)} resolves to ${resolved ?? 'nothing'}, so vm will not read through it`, EXIT.unavailable)
+    return resolved === expected ? undefined : `share folder ${dirname(full)} resolves to ${resolved ?? 'nothing'}`
+  }
+
+  const refuseLinkedFolder = (full: string): void => {
+    const reason = linkedFolderReason(full)
+    if (reason !== undefined) throw new VmError(`vm: ${reason}, so vm will not read through it`, EXIT.unavailable)
+  }
+
+  const removeIfContained = (path: string): {removed: true} | {removed: false; reason: string} => {
+    const full = inside(path, false)
+    const stats = missingAsUndefined(() => lstatSync(full), `read share path ${full}`)
+    if (stats === undefined) return {removed: true}
+    const folderReason = linkedFolderReason(full)
+    if (folderReason !== undefined) return {removed: false, reason: folderReason}
+    if (stats.isSymbolicLink()) return {removed: false, reason: `${full} is a symbolic link`}
+    try {
+      rmSync(full, {recursive: true, force: true})
+    } catch (error) {
+      throw unavailable(`vm: could not remove share path ${full}: ${errorText(error)}`, error)
+    }
+    return {removed: true}
   }
 
   const readInto = (path: string, target: number): number => {
@@ -176,6 +198,7 @@ export function fileShareFiles(root: string): IShareFiles {
     writeFrom,
     regularFileSize,
     readInto,
+    removeIfContained,
     read,
     modifiedMs: path => {
       const full = inside(path, false)

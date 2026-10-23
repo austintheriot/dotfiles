@@ -1,5 +1,5 @@
-import {afterEach, beforeEach, describe, expect, test} from 'bun:test'
-import {copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync} from 'node:fs'
+import {afterEach, beforeEach, describe, expect, spyOn, test} from 'bun:test'
+import {copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, closeSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {z} from 'zod'
@@ -38,7 +38,7 @@ const countingBytes = () => {
   }
 }
 
-type GuestOverrides = {pull?: (args: z.infer<typeof pullArgs>, targetDir: string) => FakeCommand}
+type GuestOverrides = {pull?: (args: z.infer<typeof pullArgs>, targetDir: string) => FakeCommand; afterCheckout?: (archive: string) => void}
 
 // A model of the guest side of each script: the user profile is a host folder, and the share UNC maps to the share folder.
 function guestFiles(share: FakeShare, profile: string, overrides: GuestOverrides) {
@@ -77,6 +77,7 @@ function guestFiles(share: FakeShare, profile: string, overrides: GuestOverrides
     if (!existsSync(worktree)) return {code: EXIT.noInput, stderr: 'vm: the guest worktree is missing\n'}
     for (const entry of readdirSync(worktree)) rmSync(join(worktree, entry), {recursive: true, force: true})
     const extracted = Bun.spawnSync(['tar', '-xf', fromUnc(args.archive), '-C', worktree])
+    overrides.afterCheckout?.(fromUnc(args.archive))
     return {code: extracted.exitCode ?? 1, stderr: extracted.stderr.toString()}
   }
 
@@ -126,7 +127,10 @@ function makeWorld(overrides: GuestOverrides = {}) {
   const shareEntries = (): string[] => readdirSync(share.hostDir, {recursive: true}).map(String).filter(entry => !entry.startsWith('runs') && entry !== FAKE_EFFECTS_FILE)
   const guestRuns = (): number => (existsSync(join(share.hostDir, FAKE_EFFECTS_FILE)) ? readFileSync(join(share.hostDir, FAKE_EFFECTS_FILE), 'utf8').split('\n').filter(line => line !== '').length : 0)
 
-  return {guest, share, profile, pullRoot, inboxFile, push, pullTo, shareEntries, guestRuns}
+  // Other test files can write to console.error at the same time, so only lines that name this world's share count.
+  const warningsFrom = (spy: {mock: {calls: unknown[][]}}): string[] => spy.mock.calls.map(call => String(call[0])).filter(line => line.includes(share.hostDir))
+
+  return {guest, share, profile, pullRoot, inboxFile, push, pullTo, shareEntries, guestRuns, warningsFrom}
 }
 
 function gitCheckout(files: Record<string, string>): string {
@@ -322,6 +326,54 @@ describe('copyCheckout', () => {
 
     expect(error.exitCode).toBe(EXIT.unavailable)
     expect(error.message).toContain('worktree is missing')
+  })
+})
+
+describe('cleanup', () => {
+  test('cleanup leaves the share untouched when the guest swapped the parent for a link', () => {
+    const outside = join(root, 'outside')
+    const world = makeWorld({
+      pull: (_args, targetDir) => {
+        const id = targetDir.split('/').at(-1) ?? ''
+        mkdirSync(join(outside, id), {recursive: true})
+        writeFileSync(join(outside, id, 'file'), 'host file\n')
+        symlinkSync(outside, join(targetDir, '..'))
+        return {code: 0, stdout: '10'}
+      }
+    })
+    const warnings = spyOn(console, 'error').mockImplementation(() => undefined)
+
+    try {
+      const error = vmErrorFrom(() => world.pullTo('notes.txt', join(root, 'pulled.txt')))
+
+      expect(error.exitCode).toBe(EXIT.unavailable)
+      expect(lstatSync(join(world.share.hostDir, 'pull')).isSymbolicLink()).toBe(true)
+      expect(readdirSync(outside).map(id => readFileSync(join(outside, id, 'file'), 'utf8'))).toEqual(['host file\n'])
+      expect(world.warningsFrom(warnings)).toEqual([expect.stringContaining(join(world.share.hostDir, 'pull'))])
+    } finally {
+      warnings.mockRestore()
+    }
+  })
+
+  test('cleanup leaves the checkout archive when the guest swapped the checkout folder for a link', () => {
+    const moved = join(root, 'moved-checkout')
+    const world = makeWorld({
+      afterCheckout: archive => {
+        renameSync(join(archive, '..'), moved)
+        symlinkSync(moved, join(archive, '..'))
+      }
+    })
+    const checkout = gitCheckout({'a.txt': 'a\n'})
+    const warnings = spyOn(console, 'error').mockImplementation(() => undefined)
+
+    try {
+      world.guest.copyCheckout(VM, checkout, [])
+
+      expect(readdirSync(moved).filter(name => name.endsWith('.tar'))).toHaveLength(1)
+      expect(world.warningsFrom(warnings)).toEqual([expect.stringContaining('.tar')])
+    } finally {
+      warnings.mockRestore()
+    }
   })
 })
 

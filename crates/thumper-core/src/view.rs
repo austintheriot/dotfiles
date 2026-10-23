@@ -96,7 +96,8 @@ fn layout(state: &DaemonState, now: EpochMs, surface: Surface) -> Layout {
     let mut folded = Vec::new();
     for placed in placed_cards(state) {
         let hidden = !native && hidden_by_focus(state.focus.as_ref(), &placed);
-        if hidden || waits_for_hover_end(state.frozen_cards.as_ref(), &placed) {
+        let frozen_out = !native && waits_for_hover_end(state.frozen_cards.as_ref(), &placed);
+        if hidden || frozen_out {
             continue;
         }
         match placed.card.phase {

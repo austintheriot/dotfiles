@@ -91,6 +91,11 @@ impl NativeNotifier {
         ledger.record(&plan);
     }
 
+    /// Records that `ids` rang on the panel, so their first notification is silent.
+    pub fn mark_rung(&self, ids: Vec<CardId>) {
+        self.ledger.lock().unwrap_or_else(PoisonError::into_inner).mark_rung(ids);
+    }
+
     fn apply_with(&self, plan_for: impl FnOnce(&NativeLedger) -> NativePlan) {
         let mut ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
         let plan = plan_for(&ledger);

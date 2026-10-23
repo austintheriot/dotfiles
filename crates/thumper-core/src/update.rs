@@ -300,10 +300,20 @@ pub fn update(state: &mut DaemonState, input: DaemonInput, now: EpochMs) -> Vec<
         DaemonInput::Tick => tick(state, now, &mut effects),
         DaemonInput::PaneSnapshot(snapshot) => reap(state, &snapshot, &mut effects),
         DaemonInput::FocusOutcome { card, outcome } => focus_outcome(state, &card, outcome, now),
-        DaemonInput::NotificationAccess(access) => state.notification_access = access,
+        DaemonInput::NotificationAccess(access) => notification_access(state, access),
         DaemonInput::SystemFocusChecked(check) => system_focus::on_checked(state, check, now, &mut effects),
     }
     effects
+}
+
+/// A change of surface drops the hover freeze: the panel that was hovered
+/// is gone, so no hover end will arrive to lift it.
+fn notification_access(state: &mut DaemonState, access: NotificationAccess) {
+    if surface_for(access) != surface_for(state.notification_access) {
+        state.frozen_cards = None;
+        state.stack_hovered = false;
+    }
+    state.notification_access = access;
 }
 
 fn receive(state: &mut DaemonState, request: Request, focus: &FocusSnapshot, now: EpochMs, effects: &mut Vec<Effect>) {
@@ -1367,6 +1377,31 @@ mod tests {
         update(&mut state, DaemonInput::NotificationAccess(NotificationAccess::Denied), EpochMs(2));
         assert_eq!(crate::view::view(&state, EpochMs(2)).surface, Surface::Cards);
         assert_eq!(crate::view::showing_cards(&state, EpochMs(2)).len(), 1);
+    }
+
+    #[test]
+    fn a_surface_change_drops_the_hover_freeze() {
+        let mut state = DaemonState { notification_access: NotificationAccess::Denied, ..DaemonState::default() };
+        state.system_focus.reading = system_focus::FocusReading::Off;
+        state.system_focus.fresh = true;
+        send(&mut state, 1, "a", Some("p1"), needs_permission());
+        assert_eq!(crate::view::view(&state, EpochMs(1)).cards.len(), 1);
+        update(&mut state, DaemonInput::Ui(UiIntent::HoverChanged { hovered: true }), EpochMs(2));
+        assert!(state.frozen_cards.is_some());
+        let allowed = NotificationAccess::Allowed { style: crate::native::AlertStyle::Alert };
+        update(&mut state, DaemonInput::NotificationAccess(allowed), EpochMs(3));
+        send(&mut state, 4, "b", Some("p2"), needs_permission());
+        let model = crate::view::view(&state, EpochMs(4));
+        assert_eq!((model.surface, model.cards.len()), (Surface::Native, 2));
+        assert!(!state.stack_hovered, "the card timers must not stay paused");
+    }
+
+    #[test]
+    fn the_native_layout_ignores_a_hover_freeze() {
+        let mut state = DaemonState { notification_access: NotificationAccess::Unknown, ..DaemonState::default() };
+        send(&mut state, 1, "a", Some("p1"), needs_permission());
+        state.frozen_cards = Some(std::collections::BTreeSet::new());
+        assert_eq!(crate::view::view(&state, EpochMs(2)).cards.len(), 1);
     }
 
     #[test]

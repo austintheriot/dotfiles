@@ -113,12 +113,20 @@ impl NativeLedger {
     pub fn record(&mut self, plan: &NativePlan) {
         for post in &plan.post {
             self.posted.insert(post.notification.id.clone(), post.notification.clone());
-            if post.sound && !self.rung.contains(&post.notification.id) {
-                self.rung.push_back(post.notification.id.clone());
-            }
         }
         for id in &plan.remove {
             self.posted.remove(id);
+        }
+        self.mark_rung(plan.post.iter().filter(|post| post.sound).map(|post| post.notification.id.clone()));
+    }
+
+    /// Records that `ids` already rang, so a later first post of each is
+    /// silent. The ledger keeps at most [`RUNG_LIMIT`] ids, oldest dropped first.
+    pub fn mark_rung(&mut self, ids: impl IntoIterator<Item = CardId>) {
+        for id in ids {
+            if !self.rung.contains(&id) {
+                self.rung.push_back(id);
+            }
         }
         while self.rung.len() > RUNG_LIMIT {
             self.rung.pop_front();
@@ -259,6 +267,27 @@ mod tests {
         assert_eq!(sounds(&first), vec![(card_id(1), true)]);
         let last = native_plan(&ledger, &model(vec![card_view(count, Kind::Attention)]));
         assert_eq!(sounds(&last), vec![(card_id(count), false)]);
+    }
+
+    #[test]
+    fn a_card_marked_as_rung_posts_without_sound() {
+        let mut ledger = NativeLedger::default();
+        ledger.mark_rung([card_id(1)]);
+        let plan = native_plan(&ledger, &model(vec![card_view(1, Kind::Attention), card_view(2, Kind::Attention)]));
+        assert_eq!(sounds(&plan), vec![(card_id(1), false), (card_id(2), true)]);
+    }
+
+    #[test]
+    fn marking_an_id_twice_keeps_one_entry_within_the_limit() {
+        let mut ledger = NativeLedger::default();
+        ledger.mark_rung([card_id(1), card_id(1)]);
+        let last = i64::try_from(RUNG_LIMIT).expect("small");
+        ledger.mark_rung((2..=last).map(card_id));
+        let first = native_plan(&ledger, &model(vec![card_view(1, Kind::Attention)]));
+        assert_eq!(sounds(&first), vec![(card_id(1), false)]);
+        ledger.mark_rung([card_id(last + 1)]);
+        let dropped = native_plan(&ledger, &model(vec![card_view(1, Kind::Attention)]));
+        assert_eq!(sounds(&dropped), vec![(card_id(1), true)]);
     }
 
     #[test]

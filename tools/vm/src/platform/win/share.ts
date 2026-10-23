@@ -1,5 +1,5 @@
 import {randomBytes} from 'node:crypto'
-import {closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync} from 'node:fs'
+import {closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, unlinkSync, writeSync, type Stats} from 'node:fs'
 import {basename, dirname, isAbsolute, join, relative, resolve, sep} from 'node:path'
 import {EXIT} from '../../config'
 import {errorText, VmError} from '../../errors'
@@ -13,6 +13,12 @@ export type Share = {hostDir: string; guestUnc: string}
 
 export interface IShareFiles {
   write(path: string, bytes: Uint8Array): void
+  // fill writes the whole file through a descriptor to a fresh temp file, which then replaces path by rename.
+  writeFrom(path: string, fill: (fd: number) => void): void
+  // Undefined when nothing is at path. Throws a VmError with exit 69 for a link or anything but a regular file.
+  regularFileSize(path: string): number | undefined
+  // Appends the whole regular file at path to fd and returns the byte count. The caller owns fd.
+  readInto(path: string, fd: number): number
   read(path: string): Uint8Array | undefined
   modifiedMs(path: string): number | undefined
   list(dir: string): string[]
@@ -41,6 +47,35 @@ const missingAsUndefined = <Value>(action: () => Value, describe: string): Value
 
 const TEMP_OPEN_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW
 const READ_OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW
+const COPY_CHUNK_BYTES = 1024 * 1024
+
+function writeAll(fd: number, bytes: Uint8Array, count: number): void {
+  for (let written = 0; written < count; ) written += writeSync(fd, bytes, written, count - written)
+}
+
+export function copyFd(source: number, target: number): number {
+  const buffer = new Uint8Array(COPY_CHUNK_BYTES)
+  for (let total = 0; ; ) {
+    const count = readSync(source, buffer, 0, buffer.length, null)
+    if (count === 0) return total
+    writeAll(target, buffer, count)
+    total += count
+  }
+}
+
+function refuseIrregular(full: string, stats: Stats): void {
+  if (stats.isSymbolicLink()) throw new VmError(`vm: share file ${full} is a symbolic link, so vm will not read it`, EXIT.unavailable)
+  if (!stats.isFile()) throw new VmError(`vm: share file ${full} is not a regular file, so vm will not read it`, EXIT.unavailable)
+}
+
+function openNoFollow(full: string): number {
+  try {
+    return openSync(full, READ_OPEN_FLAGS | constants.O_NONBLOCK)
+  } catch (error) {
+    if (errnoCode(error) === 'ELOOP') throw new VmError(`vm: share file ${full} is a symbolic link, so vm will not read it`, EXIT.unavailable, {cause: error})
+    throw unavailable(`vm: could not open share file ${full}: ${errorText(error)}`, error)
+  }
+}
 
 export function fileShareFiles(root: string): IShareFiles {
   const base = resolve(root)
@@ -67,29 +102,59 @@ export function fileShareFiles(root: string): IShareFiles {
     }, base)
   }
 
-  const writeTemp = (temp: string, bytes: Uint8Array): void => {
+  const writeTemp = (temp: string, fill: (fd: number) => void): void => {
     const fd = openSync(temp, TEMP_OPEN_FLAGS, 0o644)
     try {
-      let written = 0
-      while (written < bytes.length) written += writeSync(fd, bytes, written, bytes.length - written)
+      fill(fd)
     } finally {
       closeSync(fd)
     }
   }
 
-  const write = (path: string, bytes: Uint8Array): void => {
+  const writeFrom = (path: string, fill: (fd: number) => void): void => {
     const full = inside(path, false)
     const dir = dirname(full)
     const temp = join(dir, `.${basename(full)}.${randomBytes(8).toString('hex')}.tmp`)
     try {
       mkdirSync(base, {recursive: true})
       makeRealFolders(dir)
-      writeTemp(temp, bytes)
+      writeTemp(temp, fill)
       renameSync(temp, full)
     } catch (error) {
       missingAsUndefined(() => unlinkSync(temp), `remove ${temp}`)
       if (error instanceof VmError) throw error
       throw unavailable(`vm: could not write share file ${full}: ${errorText(error)}`, error)
+    }
+  }
+
+  const write = (path: string, bytes: Uint8Array): void => writeFrom(path, fd => writeAll(fd, bytes, bytes.length))
+
+  const regularFileSize = (path: string): number | undefined => {
+    const full = inside(path, false)
+    const stats = missingAsUndefined(() => lstatSync(full), `read share file ${full}`)
+    if (stats === undefined) return undefined
+    refuseIrregular(full, stats)
+    return stats.size
+  }
+
+  // The guest can replace a share folder with a link, so the folder must resolve to itself under the real root,
+  // before and after the open that follows no link at the file name.
+  const refuseLinkedFolder = (full: string): void => {
+    const expected = join(realpathSync(base), relative(base, dirname(full)))
+    const resolved = missingAsUndefined(() => realpathSync(dirname(full)), `resolve share folder ${dirname(full)}`)
+    if (resolved !== expected) throw new VmError(`vm: share folder ${dirname(full)} resolves to ${resolved ?? 'nothing'}, so vm will not read through it`, EXIT.unavailable)
+  }
+
+  const readInto = (path: string, target: number): number => {
+    const full = inside(path, false)
+    refuseLinkedFolder(full)
+    const fd = openNoFollow(full)
+    try {
+      refuseIrregular(full, fstatSync(fd))
+      refuseLinkedFolder(full)
+      return copyFd(fd, target)
+    } finally {
+      closeSync(fd)
     }
   }
 
@@ -108,6 +173,9 @@ export function fileShareFiles(root: string): IShareFiles {
 
   return {
     write,
+    writeFrom,
+    regularFileSize,
+    readInto,
     read,
     modifiedMs: path => {
       const full = inside(path, false)

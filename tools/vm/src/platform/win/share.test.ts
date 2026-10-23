@@ -1,5 +1,5 @@
 import {afterEach, beforeEach, describe, expect, test} from 'bun:test'
-import {linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
+import {closeSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, writeSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT} from '../../config'
@@ -104,5 +104,62 @@ describe('fileShareFiles', () => {
     const error = vmErrorFrom(() => files.write(join(runDir, 'exit'), encode('{}')))
     expect(error).toBeInstanceOf(VmError)
     expect(readdirSync(runDir)).toEqual(['exit'])
+  })
+
+  test('writeFrom fills the temp file through its descriptor and renames it over a planted link', () => {
+    const files = fileShareFiles(root)
+    const inbox = join(root, 'pr-qa-7-win', 'inbox')
+    const target = join(outside, 'target')
+    writeFileSync(target, 'untouched')
+    mkdirSync(inbox, {recursive: true})
+    symlinkSync(target, join(inbox, 'tool.ps1'))
+
+    files.writeFrom(join(inbox, 'tool.ps1'), fd => void writeSync(fd, 'streamed'))
+
+    expect(readFileSync(join(inbox, 'tool.ps1'), 'utf8')).toBe('streamed')
+    expect(readFileSync(target, 'utf8')).toBe('untouched')
+    expect(readdirSync(inbox)).toEqual(['tool.ps1'])
+  })
+
+  test('regularFileSize reads a size, is undefined when missing, and refuses a link or a folder', () => {
+    const files = fileShareFiles(root)
+    const pull = join(root, 'pr-qa-7-win', 'pull', 'one')
+    files.write(join(pull, 'file'), encode('12345'))
+    mkdirSync(join(pull, 'folder'))
+    symlinkSync(join(outside), join(pull, 'link'))
+
+    expect(files.regularFileSize(join(pull, 'file'))).toBe(5)
+    expect(files.regularFileSize(join(pull, 'none'))).toBeUndefined()
+    expect(vmErrorFrom(() => files.regularFileSize(join(pull, 'link'))).message).toContain('symbolic link')
+    expect(vmErrorFrom(() => files.regularFileSize(join(pull, 'folder'))).message).toContain('not a regular file')
+  })
+
+  test('readInto copies a share file into a descriptor and returns the byte count', () => {
+    const files = fileShareFiles(root)
+    const source = join(root, 'pr-qa-7-win', 'pull', 'one', 'file')
+    files.write(source, encode('pulled bytes'))
+    const target = join(outside, 'pulled')
+    const fd = openSync(target, 'a')
+    try {
+      expect(files.readInto(source, fd)).toBe(12)
+    } finally {
+      closeSync(fd)
+    }
+    expect(readFileSync(target, 'utf8')).toBe('pulled bytes')
+  })
+
+  test('readInto refuses a file under a folder that links out of the share, and writes nothing', () => {
+    const files = fileShareFiles(root)
+    writeFileSync(join(outside, 'file'), 'host secret')
+    mkdirSync(join(root, 'pr-qa-7-win', 'pull'), {recursive: true})
+    symlinkSync(outside, join(root, 'pr-qa-7-win', 'pull', 'one'))
+    const target = join(dir, 'pulled')
+    const fd = openSync(target, 'a')
+    try {
+      expect(vmErrorFrom(() => files.readInto(join(root, 'pr-qa-7-win', 'pull', 'one', 'file'), fd)).exitCode).toBe(EXIT.unavailable)
+    } finally {
+      closeSync(fd)
+    }
+    expect(readFileSync(target, 'utf8')).toBe('')
   })
 })

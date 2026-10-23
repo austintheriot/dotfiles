@@ -1,0 +1,337 @@
+import {afterEach, beforeEach, describe, expect, test} from 'bun:test'
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {z} from 'zod'
+import {EXIT} from '../../config'
+import {createInbox, withInboxFile} from '../../host-files'
+import {vmErrorFrom} from '../../test-support/vm-error'
+import {LAUNCHER_PATH} from './exec'
+import {FAKE_EFFECTS_FILE, fakePrlctl, fakeTime, fakeVm, launcherModel, memoryGuest, type FakeCommand, type FakeCommandCall, type FakeShare} from './fake-prlctl'
+import {CHECKOUT_SCRIPT, PULL_SCRIPT, PUSH_SCRIPT, createWinGuest} from './guest'
+import {fileShareFiles} from './share'
+
+const VM = 'pr-qa-1-win'
+const GUEST_PROFILE = 'C:\\Users\\qa'
+
+let root = ''
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'vm-win-guest-'))
+})
+
+afterEach(() => {
+  rmSync(root, {recursive: true, force: true})
+})
+
+const pushArgs = z.object({source: z.string(), dir: z.string(), relative: z.boolean(), name: z.string(), size: z.number()})
+const pullArgs = z.object({path: z.string(), relative: z.boolean(), targetDir: z.string()})
+const checkoutArgs = z.object({archive: z.string()})
+
+const stdinJson = (call: FakeCommandCall): unknown => JSON.parse(new TextDecoder().decode(call.stdin ?? new Uint8Array()))
+
+const countingBytes = () => {
+  const state = {call: 0}
+  return (count: number): Uint8Array => {
+    state.call += 1
+    return Uint8Array.from({length: count}, (_, index) => (state.call * 31 + index) & 0xff)
+  }
+}
+
+type GuestOverrides = {pull?: (args: z.infer<typeof pullArgs>, targetDir: string) => FakeCommand}
+
+// A model of the guest side of each script: the user profile is a host folder, and the share UNC maps to the share folder.
+function guestFiles(share: FakeShare, profile: string, overrides: GuestOverrides) {
+  const fromUnc = (unc: string): string => {
+    if (!unc.startsWith(`${share.guestUnc}\\`)) throw new Error(`the fake guest only reaches the share, not ${unc}`)
+    return join(share.hostDir, ...unc.slice(share.guestUnc.length + 1).split('\\'))
+  }
+  const fromProfile = (relative: boolean, path: string): string => {
+    if (!relative) throw new Error(`the fake guest only models paths under the profile, not ${path}`)
+    return join(profile, ...path.split('\\'))
+  }
+
+  const push = (call: FakeCommandCall): FakeCommand => {
+    const args = pushArgs.parse(stdinJson(call))
+    const dir = fromProfile(args.relative, args.dir)
+    mkdirSync(dir, {recursive: true})
+    copyFileSync(fromUnc(args.source), join(dir, args.name))
+    if (statSync(join(dir, args.name)).size !== args.size) return {code: EXIT.ioErr, stderr: 'vm: size mismatch\n'}
+    return {code: 0, stdout: `${GUEST_PROFILE}\\${args.dir}\\${args.name}`}
+  }
+
+  const pull = (call: FakeCommandCall): FakeCommand => {
+    const args = pullArgs.parse(stdinJson(call))
+    const targetDir = fromUnc(args.targetDir)
+    if (overrides.pull !== undefined) return overrides.pull(args, targetDir)
+    const source = fromProfile(args.relative, args.path)
+    if (!existsSync(source)) return {code: EXIT.noInput, stderr: `vm: no file ${args.path} in the guest\n`}
+    mkdirSync(targetDir, {recursive: true})
+    copyFileSync(source, join(targetDir, 'file'))
+    return {code: 0, stdout: `${statSync(source).size}`}
+  }
+
+  const checkout = (call: FakeCommandCall): FakeCommand => {
+    const args = checkoutArgs.parse(stdinJson(call))
+    const worktree = join(profile, 'wt')
+    if (!existsSync(worktree)) return {code: EXIT.noInput, stderr: 'vm: the guest worktree is missing\n'}
+    for (const entry of readdirSync(worktree)) rmSync(join(worktree, entry), {recursive: true, force: true})
+    const extracted = Bun.spawnSync(['tar', '-xf', fromUnc(args.archive), '-C', worktree])
+    return {code: extracted.exitCode ?? 1, stderr: extracted.stderr.toString()}
+  }
+
+  return (call: FakeCommandCall): FakeCommand => {
+    if (call.body === PUSH_SCRIPT) return push(call)
+    if (call.body === PULL_SCRIPT) return pull(call)
+    if (call.body === CHECKOUT_SCRIPT) return checkout(call)
+    return {code: 1, stderr: 'the fake guest has no model for this script\n'}
+  }
+}
+
+function makeWorld(overrides: GuestOverrides = {}) {
+  const xferRoot = join(root, 'xfer')
+  const share = {hostDir: join(xferRoot, VM), guestUnc: `\\\\Mac\\vm-xfer\\${VM}`}
+  const profile = join(root, 'guest-profile')
+  const pullRoot = join(root, 'pull')
+  mkdirSync(share.hostDir, {recursive: true})
+  mkdirSync(join(profile, 'wt'), {recursive: true})
+  const time = fakeTime(Date.now())
+  const model = launcherModel({time, shares: [share], commands: guestFiles(share, profile, overrides)})
+  const vm = fakeVm({name: VM, state: 'running'})
+  const prlctl = fakePrlctl([vm], {guest: memoryGuest({programs: {[LAUNCHER_PATH]: model.program}})})
+  const guest = createWinGuest({
+    prlctl,
+    files: fileShareFiles(xferRoot),
+    clock: time.clock,
+    randomBytes: countingBytes(),
+    sleepSync: time.sleepSync,
+    uuidOf: () => vm.uuid,
+    shareFor: () => share
+  })
+
+  const inboxFile = (name: string, bytes: string) => {
+    const inbox = createInbox(VM, pullRoot)
+    writeFileSync(join(inbox, name), bytes)
+    return inbox
+  }
+  const push = (name: string, guestDir?: string) => withInboxFile(VM, name, pullRoot, file => guest.push(VM, file, guestDir))
+  const pullTo = (guestPath: string, hostPath: string) => {
+    const fd = openSync(hostPath, 'a')
+    try {
+      return guest.pull(VM, guestPath, fd)
+    } finally {
+      closeSync(fd)
+    }
+  }
+  const shareEntries = (): string[] => readdirSync(share.hostDir, {recursive: true}).map(String).filter(entry => !entry.startsWith('runs') && entry !== FAKE_EFFECTS_FILE)
+  const guestRuns = (): number => (existsSync(join(share.hostDir, FAKE_EFFECTS_FILE)) ? readFileSync(join(share.hostDir, FAKE_EFFECTS_FILE), 'utf8').split('\n').filter(line => line !== '').length : 0)
+
+  return {guest, share, profile, pullRoot, inboxFile, push, pullTo, shareEntries, guestRuns}
+}
+
+function gitCheckout(files: Record<string, string>): string {
+  const checkout = mkdtempSync(join(root, 'checkout-'))
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(join(checkout, path, '..'), {recursive: true})
+    writeFileSync(join(checkout, path), content)
+  }
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(['git', '-C', checkout, ...args], {env: {...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1'}})
+    if (result.exitCode !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr.toString()}`)
+  }
+  git('init', '-q')
+  git('add', '--', ...Object.keys(files))
+  return checkout
+}
+
+describe('push', () => {
+  test('push copies only from the inbox and prints the guest path', () => {
+    const world = makeWorld()
+    world.inboxFile('notes.txt', 'hello from the host\n')
+
+    const printed = world.push('notes.txt')
+
+    expect(printed).toBe(`${GUEST_PROFILE}\\xfer\\notes.txt`)
+    expect(readFileSync(join(world.profile, 'xfer', 'notes.txt'), 'utf8')).toBe('hello from the host\n')
+  })
+
+  test('push into a named guest folder keeps the inbox copy in the share for --script', () => {
+    const world = makeWorld()
+    world.inboxFile('setup.ps1', 'Write-Output ok\n')
+
+    world.push('setup.ps1', 'tools\\bin')
+
+    expect(readFileSync(join(world.profile, 'tools', 'bin', 'setup.ps1'), 'utf8')).toBe('Write-Output ok\n')
+    expect(readFileSync(join(world.share.hostDir, 'inbox', 'setup.ps1'), 'utf8')).toBe('Write-Output ok\n')
+  })
+
+  test('push of a symlink in the inbox is refused and nothing reaches the guest', () => {
+    const world = makeWorld()
+    const inbox = world.inboxFile('real.txt', 'x')
+    const secret = join(root, 'secret.txt')
+    writeFileSync(secret, 'host secret\n')
+    symlinkSync(secret, join(inbox, 'link.txt'))
+
+    const error = vmErrorFrom(() => world.push('link.txt'))
+
+    expect(error.exitCode).toBe(EXIT.usage)
+    expect(existsSync(join(world.profile, 'xfer'))).toBe(false)
+    expect(world.guestRuns()).toBe(0)
+  })
+
+  test('push to a guest folder with a .. segment exits 64 and runs nothing in the guest', () => {
+    const world = makeWorld()
+    world.inboxFile('notes.txt', 'x')
+
+    const error = vmErrorFrom(() => world.push('notes.txt', '..\\Public'))
+
+    expect(error.exitCode).toBe(EXIT.usage)
+    expect(error.message).toContain('..')
+    expect(world.guestRuns()).toBe(0)
+  })
+
+  test('push of an inbox name that Windows reserves exits 64', () => {
+    const world = makeWorld()
+    world.inboxFile('aux.txt', 'x')
+
+    const error = vmErrorFrom(() => world.push('aux.txt'))
+
+    expect(error.exitCode).toBe(EXIT.usage)
+    expect(error.message).toContain('aux.txt')
+  })
+})
+
+describe('pull', () => {
+  test('pull copies a guest file into the host file and leaves nothing in the share', () => {
+    const world = makeWorld()
+    mkdirSync(join(world.profile, 'logs'), {recursive: true})
+    writeFileSync(join(world.profile, 'logs', 'app.log'), 'line 1\nline 2\n')
+    const target = join(root, 'app.log')
+
+    world.pullTo('logs\\app.log', target)
+
+    expect(readFileSync(target, 'utf8')).toBe('line 1\nline 2\n')
+    expect(world.shareEntries()).toEqual(['pull'])
+  })
+
+  test('pull refuses a guest file that is a symlink on the host side of the share', () => {
+    const secret = join(root, 'host-secret.txt')
+    writeFileSync(secret, 'host secret\n')
+    const world = makeWorld({
+      pull: (_args, targetDir) => {
+        mkdirSync(targetDir, {recursive: true})
+        symlinkSync(secret, join(targetDir, 'file'))
+        return {code: 0, stdout: `${statSync(secret).size}`}
+      }
+    })
+    const target = join(root, 'pulled.txt')
+
+    const error = vmErrorFrom(() => world.pullTo('notes.txt', target))
+
+    expect(error.message).toContain('symbolic link')
+    expect(readFileSync(target, 'utf8')).toBe('')
+    expect(readFileSync(secret, 'utf8')).toBe('host secret\n')
+  })
+
+  test('pull of a guest file that is missing exits 66 and names the path', () => {
+    const world = makeWorld()
+    const target = join(root, 'missing.txt')
+
+    const error = vmErrorFrom(() => world.pullTo('logs\\none.log', target))
+
+    expect(error.exitCode).toBe(EXIT.noInput)
+    expect(error.message).toContain('logs\\none.log')
+    expect(readFileSync(target, 'utf8')).toBe('')
+  })
+
+  test('pull of a reserved guest name exits 64 and runs nothing in the guest', () => {
+    const world = makeWorld()
+
+    const error = vmErrorFrom(() => world.pullTo('logs\\con.txt', join(root, 'out.txt')))
+
+    expect(error.exitCode).toBe(EXIT.usage)
+    expect(world.guestRuns()).toBe(0)
+  })
+
+  test('pull that the guest reports with more bytes than the share holds is a partial copy', () => {
+    const world = makeWorld({
+      pull: (_args, targetDir) => {
+        mkdirSync(targetDir, {recursive: true})
+        writeFileSync(join(targetDir, 'file'), 'short')
+        return {code: 0, stdout: '999'}
+      }
+    })
+
+    const error = vmErrorFrom(() => world.pullTo('notes.txt', join(root, 'partial.txt')))
+
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toContain('999')
+  })
+})
+
+describe('copyCheckout', () => {
+  test('copyCheckout leaves the checkout files in the fake guest worktree', () => {
+    const world = makeWorld()
+    const checkout = gitCheckout({'package.json': '{}\n', 'src/index.ts': 'export {}\n'})
+    writeFileSync(join(checkout, 'untracked.env'), 'SECRET=1\n')
+    writeFileSync(join(world.profile, 'wt', 'stale.txt'), 'from an earlier copy\n')
+
+    world.guest.copyCheckout(VM, checkout, [])
+
+    const worktree = join(world.profile, 'wt')
+    expect(readFileSync(join(worktree, 'package.json'), 'utf8')).toBe('{}\n')
+    expect(readFileSync(join(worktree, 'src', 'index.ts'), 'utf8')).toBe('export {}\n')
+    expect(existsSync(join(worktree, 'untracked.env'))).toBe(false)
+    expect(existsSync(join(worktree, 'stale.txt'))).toBe(false)
+    expect(world.shareEntries()).toEqual(['checkout'])
+  })
+
+  test('copyCheckout copies only the profile paths it is given', () => {
+    const world = makeWorld()
+    const checkout = gitCheckout({'app/main.ts': 'main\n', 'docs/guide.md': 'guide\n'})
+
+    world.guest.copyCheckout(VM, checkout, ['app'])
+
+    expect(readFileSync(join(world.profile, 'wt', 'app', 'main.ts'), 'utf8')).toBe('main\n')
+    expect(existsSync(join(world.profile, 'wt', 'docs'))).toBe(false)
+  })
+
+  test('copyCheckout refuses every problem path before it copies anything', () => {
+    const world = makeWorld()
+    const checkout = gitCheckout({'docs/aux.txt': 'a\n', 'README.md': 'b\n', 'ok.txt': 'd\n'})
+    symlinkSync('ok.txt', join(checkout, 'link'))
+    Bun.spawnSync(['git', '-C', checkout, 'add', '--', 'link'])
+    const blob = Bun.spawnSync(['git', '-C', checkout, 'hash-object', '-w', 'README.md']).stdout.toString().trim()
+    // The host disk folds case, so the second spelling of the pair exists only in the index, as it would after a clone.
+    Bun.spawnSync(['git', '-C', checkout, 'update-index', '--add', '--cacheinfo', `100644,${blob},readme.md`])
+
+    const error = vmErrorFrom(() => world.guest.copyCheckout(VM, checkout, []))
+
+    expect(error.exitCode).toBe(EXIT.usage)
+    for (const path of ['docs/aux.txt', 'README.md', 'readme.md', 'link']) expect(error.message).toContain(path)
+    expect(world.guestRuns()).toBe(0)
+    expect(world.shareEntries()).toEqual([])
+  })
+
+  test('copyCheckout into a guest with no worktree folder exits unavailable and names the missing worktree', () => {
+    const world = makeWorld()
+    rmSync(join(world.profile, 'wt'), {recursive: true})
+    const checkout = gitCheckout({'a.txt': 'a\n'})
+
+    const error = vmErrorFrom(() => world.guest.copyCheckout(VM, checkout, []))
+
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toContain('worktree is missing')
+  })
+})
+
+describe('createWinGuest', () => {
+  test('a method that no task has filled yet exits 70 and names win', () => {
+    const world = makeWorld()
+
+    const error = vmErrorFrom(() => world.guest.sync(VM))
+
+    expect(error.exitCode).toBe(EXIT.software)
+    expect(error.message).toContain('not implemented for win')
+  })
+})

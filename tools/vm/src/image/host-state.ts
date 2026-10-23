@@ -17,8 +17,8 @@ export const readHostImageState = (file: string = IMAGE_STATE_FILE): HostImageSt
 
 export const readBaseImageState = (base: string, file: string = IMAGE_STATE_FILE): BaseImageState => readHostImageState(file).bases[base] ?? EMPTY_BASE_STATE
 
-// The installed v1 vm reads only a top-level {steps, google} and ignores bases. Until it is replaced, the file
-// mirrors the pr-qa-base-mac entry there, so neither binary erases the other's markers.
+// A v1 vm reads only a top-level {steps, google}. The file mirrors the pr-qa-base-mac entry there so v1 keeps
+// working, but a v1 write still drops bases and every step v1 does not know, such as audio.
 function withV1Mirror(state: HostImageState): HostImageState & Partial<BaseImageState> {
   const mac = state.bases[MAC_BASE]
   return mac === undefined ? state : {...state, ...mac}

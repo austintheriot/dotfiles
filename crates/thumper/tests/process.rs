@@ -357,6 +357,19 @@ fn focus_changed_does_not_read_the_current_pane() {
     assert!(!log.contains("tmux pane unreadable"), "{log}");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn dnd_on_and_off_on_macos_exit_2_without_sending() {
+    let sandbox = Sandbox::new();
+    for action in [&["dnd", "on"][..], &["dnd", "off"][..]] {
+        let output = sandbox.run(&mut sandbox.command(action), "");
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("on macOS thumper follows system Focus"), "{output:?}");
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn dnd_on_without_a_daemon_fails_and_names_doctor() {
     let sandbox = Sandbox::new();
@@ -366,6 +379,7 @@ fn dnd_on_without_a_daemon_fails_and_names_doctor() {
     assert!(sandbox.fallback_calls().is_empty());
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn dnd_on_with_a_daemon_confirms() {
     let sandbox = Sandbox::new();
@@ -476,19 +490,34 @@ fn status_prints_the_daemon_report() {
     assert!(line.contains("\"query\":\"status\""), "{line}");
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
-fn status_json_and_dnd_status_and_a_down_daemon() {
+fn dnd_status_prints_the_dnd_word() {
+    let sandbox = Sandbox::new();
+    let received = listen(&sandbox.socket, ReplyMode::Reply(report_reply(true)));
+    let output = sandbox.run(&mut sandbox.command(&["dnd", "status"]), "");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "on\n", "{output:?}");
+    received.join().expect("listener thread");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn dnd_status_on_macos_prints_the_focus_reading() {
+    let sandbox = Sandbox::new();
+    let received = listen(&sandbox.socket, ReplyMode::Reply(report_reply(true)));
+    let output = sandbox.run(&mut sandbox.command(&["dnd", "status"]), "");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "unknown\n", "{output:?}");
+    received.join().expect("listener thread");
+}
+
+#[test]
+fn status_json_and_a_down_daemon() {
     let sandbox = Sandbox::new();
     let received = listen(&sandbox.socket, ReplyMode::Reply(report_reply(true)));
     let output = sandbox.run(&mut sandbox.command(&["status", "--json"]), "");
     assert!(output.status.success(), "{output:?}");
     let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON on stdout");
     assert_eq!(parsed["daemon"]["stamp"], "stamp-9");
-    received.join().expect("listener thread");
-    std::fs::remove_file(&sandbox.socket).expect("remove the socket");
-    let received = listen(&sandbox.socket, ReplyMode::Reply(report_reply(true)));
-    let output = sandbox.run(&mut sandbox.command(&["dnd", "status"]), "");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "on\n", "{output:?}");
     received.join().expect("listener thread");
     std::fs::remove_file(&sandbox.socket).expect("remove the socket");
     let output = sandbox.run(&mut sandbox.command(&["status"]), "");

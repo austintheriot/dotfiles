@@ -29,6 +29,7 @@ export const CORE_FILES = [
   'src/platform/win/pe.ts',
   'src/platform/win/exec-core.ts',
   'src/platform/win/tail.ts',
+  'src/platform/win/pvs.ts',
   'video/cli-core.ts',
   'video/core.ts',
   'video/timeline.ts',

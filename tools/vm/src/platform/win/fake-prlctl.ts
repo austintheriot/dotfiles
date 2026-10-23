@@ -31,7 +31,13 @@ export type GuestServer = (input: ReadableStream<Uint8Array>) => {output: Readab
 
 // before-guest is the measured flake (the guest command never started). after-guest is the harder case: the guest ran.
 export type ExecFlake = 'before-guest' | 'after-guest'
-export type FakePrlctlOptions = {execFlake?: (call: number) => ExecFlake | undefined; guest?: IFakeGuest; bundles?: readonly FakeBundle[]}
+// The bundles on disk outside the fake, such as copies an IBundleStore made. register reads a bundle from here,
+// and unregisterAndDelete removes it here, as prlctl delete removes the bundle directory.
+export interface IFakeDisk {
+  read(home: string): FakeBundle | undefined
+  remove(home: string): void
+}
+export type FakePrlctlOptions = {execFlake?: (call: number) => ExecFlake | undefined; guest?: IFakeGuest; bundles?: readonly FakeBundle[]; disk?: IFakeDisk}
 
 const NOTHING = new Uint8Array()
 // The text Parallels printed for the exec flake in Tasks 1 and 2.
@@ -172,7 +178,7 @@ export function fakePrlctl(seed: readonly FakeVm[], options: FakePrlctlOptions =
   const register = (bundlePath: string): string => {
     const home = withoutTrailingSlash(bundlePath)
     if ([...vms.values()].some(vm => vm.home === home)) throw refuse(`the virtual machine at ${home} is already registered`)
-    const bundle = bundles.get(home)
+    const bundle = bundles.get(home) ?? options.disk?.read(home)
     if (bundle === undefined) throw refuse(`no virtual machine bundle at ${home}`)
     if ([...vms.values()].some(vm => vm.name === bundle.name)) throw refuse(`the name "${bundle.name}" is already in use`)
     const uuid = nextUuid()
@@ -236,6 +242,7 @@ export function fakePrlctl(seed: readonly FakeVm[], options: FakePrlctlOptions =
       const vm = vmFor(uuid)
       vms.delete(uuid)
       bundles.delete(vm.home)
+      options.disk?.remove(vm.home)
     },
     exec: async (uuid, user, argv, stdin) => runInGuest(uuid, user, argv, stdin),
     execSync: (uuid, user, argv, stdin) => runInGuest(uuid, user, argv, stdin),

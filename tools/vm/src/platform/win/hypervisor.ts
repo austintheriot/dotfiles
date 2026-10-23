@@ -1,0 +1,244 @@
+import {join} from 'node:path'
+import {EXIT} from '../../config'
+import {errorText, VmError} from '../../errors'
+import {parseVmName} from '../../naming'
+import type {HypervisorVm, StopOutcome} from '../../vm-types'
+import type {IHypervisor} from '../types'
+import {partialBundlePath, type IBundleStore} from './bundles'
+import type {IPrlctl, PrlState, PrlStopMode, PrlVm} from './prlctl'
+import {withCloneIdentity} from './pvs'
+
+export interface IGuestProbe {
+  agentReady(): boolean
+  clockOffsetMs(): number
+  stepClock(): void
+}
+
+export type WinHypervisorDeps = {
+  prlctl: IPrlctl
+  bundles: IBundleStore
+  cloneDir: string
+  shareDir: (vm: string) => string
+  probe: (uuid: string) => IGuestProbe
+  clock: () => number
+  sleep: (ms: number) => Promise<void>
+}
+
+// Task 2 measured new prlctl exec calls failing for about 7 s after resume, and Parallels correcting the guest clock
+// within 1.0 to 1.8 s by itself. Both limits leave a wide margin over those measurements.
+export const AGENT_WAIT_MS = 60_000
+export const CLOCK_SETTLE_MS = 60_000
+export const CLOCK_TOLERANCE_MS = 1_000
+const POLL_MS = 1_000
+// `prlctl stop --kill` on a suspended VM exits 0 and leaves it suspended (Task 2), so a VM that suspends between the
+// state read and the stop call needs a second call with --drop-state.
+const STOP_ATTEMPTS = 2
+
+const BASE_PATTERN = /^pr-qa-base-win-[1-9][0-9]*$/
+const CLONEABLE_STATES: readonly PrlState[] = ['stopped', 'suspended']
+
+const unavailable = (message: string) => new VmError(message, EXIT.unavailable)
+
+function requireClone(vm: string) {
+  const parsed = parseVmName(vm)
+  if (parsed?.kind !== 'current' || parsed.id.platform !== 'win') throw new VmError(`${vm} is not a Windows clone name (pr-qa-<pr>-win)`, EXIT.usage)
+}
+
+function requireBase(base: string) {
+  if (!BASE_PATTERN.test(base)) throw new VmError(`${base} is not a Windows base name (pr-qa-base-win-<slot>)`, EXIT.usage)
+}
+
+const stopMode = (state: PrlState): PrlStopMode => (state === 'suspended' ? 'drop-state' : 'kill')
+
+// Runs action, and on failure runs undo before the failure propagates. An undo failure joins the original message.
+function undoing<Result>(undo: () => void, action: () => Result, keep: (error: unknown) => boolean = () => false): Result {
+  try {
+    return action()
+  } catch (error) {
+    if (keep(error)) throw error
+    try {
+      undo()
+    } catch (undoError) {
+      const exitCode = error instanceof VmError ? error.exitCode : EXIT.software
+      throw new VmError(`${errorText(error)}, and the cleanup failed: ${errorText(undoError)}`, exitCode, {cause: error})
+    }
+    throw error
+  }
+}
+
+const isInUse = (error: unknown) => error instanceof VmError && error.exitCode === EXIT.inUse
+
+async function waitUntil(ready: () => boolean, limitMs: number, deps: Pick<WinHypervisorDeps, 'clock' | 'sleep'>, timeout: () => VmError): Promise<void> {
+  const startedMs = deps.clock()
+  for (;;) {
+    if (ready()) return
+    if (deps.clock() - startedMs >= limitMs) throw timeout()
+    await deps.sleep(POLL_MS)
+  }
+}
+
+export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
+  const {prlctl, bundles} = deps
+  const bundlePath = (vm: string) => join(deps.cloneDir, `${vm}.pvm`)
+
+  const findVm = (name: string): PrlVm | undefined => {
+    const matches = prlctl.list().filter(vm => vm.name === name)
+    if (matches.length > 1) throw unavailable(`Parallels lists ${matches.length} VMs named ${name}, so vm cannot tell which one to use`)
+    return matches[0]
+  }
+
+  const requireRegistered = (name: string): PrlVm => {
+    const vm = findVm(name)
+    if (vm === undefined) throw unavailable(`${name} is not registered with Parallels`)
+    return vm
+  }
+
+  const stateOf = (uuid: string): PrlState | 'missing' => prlctl.list().find(vm => vm.uuid === uuid)?.state ?? 'missing'
+
+  const stopUntilStopped = (vm: PrlVm, attemptsLeft: number, lastFailure: string): StopOutcome => {
+    const state = stateOf(vm.uuid)
+    if (state === 'stopped') return {ok: true}
+    if (state === 'missing') return {ok: false, detail: `${vm.name} is no longer registered with Parallels`}
+    if (attemptsLeft === 0) return {ok: false, detail: `${vm.name} is still ${state} after prlctl stop${lastFailure === '' ? '' : `: ${lastFailure}`}`}
+    const failure = (() => {
+      try {
+        prlctl.stop(vm.uuid, stopMode(state))
+        return ''
+      } catch (error) {
+        if (!(error instanceof VmError)) throw error
+        return error.message
+      }
+    })()
+    return stopUntilStopped(vm, attemptsLeft - 1, failure)
+  }
+
+  const cloneableBase = (base: string): PrlVm => {
+    const source = findVm(base)
+    if (source === undefined) throw unavailable(`the base ${base} is not registered with Parallels`)
+    if (!CLONEABLE_STATES.includes(source.state)) throw unavailable(`the base ${base} is ${source.state}, and vm clones only a stopped or suspended base`)
+    return source
+  }
+
+  const requireUnchanged = (source: PrlVm) => {
+    const state = stateOf(source.uuid)
+    if (state !== source.state) throw new VmError(`the base ${source.name} changed from ${source.state} to ${state} during the copy, so vm dropped the copy`, EXIT.tempFail)
+  }
+
+  const requireSameIdentity = (source: PrlVm, vm: string, uuid: string) => {
+    const base = prlctl.sharing(source.uuid)
+    const clone = prlctl.sharing(uuid)
+    if (base.smbiosUuid === clone.smbiosUuid && base.macAddress === clone.macAddress) return
+    throw unavailable(
+      `${vm} registered with SMBIOS UUID ${clone.smbiosUuid} and MAC ${clone.macAddress}, but the base ${source.name} has ${base.smbiosUuid} and ${base.macAddress}, so vm deleted the clone`
+    )
+  }
+
+  const copyBase = (source: PrlVm, vm: string): string => {
+    const partial = partialBundlePath(deps.cloneDir, vm, process.pid)
+    undoing(
+      () => bundles.remove(partial),
+      () => bundles.copyOnWrite(source.home, partial),
+      isInUse
+    )
+    undoing(
+      () => bundles.remove(partial),
+      () => {
+        requireUnchanged(source)
+        bundles.writeConfig(partial, withCloneIdentity(bundles.readConfig(partial), vm, source.name))
+        bundles.renameNew(partial, bundlePath(vm))
+      }
+    )
+    return bundlePath(vm)
+  }
+
+  const registerCopy = (source: PrlVm, vm: string, bundle: string) => {
+    const uuid = undoing(
+      () => bundles.remove(bundle),
+      () => prlctl.register(bundle)
+    )
+    undoing(
+      () => {
+        prlctl.unregisterAndDelete(uuid)
+        bundles.remove(bundle)
+      },
+      () => requireSameIdentity(source, vm, uuid)
+    )
+  }
+
+  const settleClock = async (vm: string, probe: IGuestProbe): Promise<void> => {
+    const startedMs = deps.clock()
+    for (;;) {
+      const offsetMs = Math.abs(probe.clockOffsetMs())
+      if (offsetMs <= CLOCK_TOLERANCE_MS) return
+      if (deps.clock() - startedMs >= CLOCK_SETTLE_MS) throw unavailable(`${vm}: guest clock is ${Math.round(offsetMs)} ms off the host after resume`)
+      probe.stepClock()
+      await deps.sleep(POLL_MS)
+    }
+  }
+
+  return {
+    listVms: (): HypervisorVm[] => prlctl.list().map(vm => ({name: vm.name, state: vm.state})),
+
+    clone(base, vm) {
+      requireBase(base)
+      requireClone(vm)
+      const source = cloneableBase(base)
+      if (findVm(vm) !== undefined) throw new VmError(`${vm} is already registered with Parallels`, EXIT.inUse)
+      registerCopy(source, vm, copyBase(source, vm))
+    },
+
+    launch(vm, options) {
+      const target = requireRegistered(vm)
+      switch (target.state) {
+        case 'running':
+          return
+        case 'suspended':
+        case 'paused':
+          prlctl.resume(target.uuid, options.window)
+          break
+        case 'stopped':
+          prlctl.start(target.uuid, options.window)
+          break
+        case 'transitioning':
+          throw new VmError(`${vm} is changing state, so vm cannot launch it now`, EXIT.tempFail)
+      }
+      const state = stateOf(target.uuid)
+      if (state !== 'running') throw unavailable(`${vm} is ${state} after the launch, not running`)
+    },
+
+    async waitForAgent(vm) {
+      const {uuid} = requireRegistered(vm)
+      const probe = deps.probe(uuid)
+      await waitUntil(
+        () => probe.agentReady(),
+        AGENT_WAIT_MS,
+        deps,
+        () => unavailable(`${vm}: the guest agent did not answer within ${AGENT_WAIT_MS / 1000} s after resume`)
+      )
+      prlctl.wakeDisplay(uuid)
+      await settleClock(vm, probe)
+    },
+
+    stop(vm) {
+      const target = findVm(vm)
+      if (target === undefined) return {ok: false, detail: `${vm} is not registered with Parallels`}
+      return stopUntilStopped(target, STOP_ATTEMPTS, '')
+    },
+
+    destroy(vm) {
+      requireClone(vm)
+      const target = findVm(vm)
+      if (target !== undefined) {
+        const stopped = stopUntilStopped(target, STOP_ATTEMPTS, '')
+        if (!stopped.ok) throw unavailable(`vm cannot delete ${vm}: ${stopped.detail}`)
+        prlctl.unregisterAndDelete(target.uuid)
+      }
+      bundles.remove(bundlePath(vm))
+      bundles.remove(deps.shareDir(vm))
+    },
+
+    rename(vm) {
+      throw new VmError(`Windows VMs have no base migration, so vm does not rename ${vm}`, EXIT.usage)
+    }
+  }
+}

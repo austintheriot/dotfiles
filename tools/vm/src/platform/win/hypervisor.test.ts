@@ -1,0 +1,281 @@
+import {describe, expect, test} from 'bun:test'
+import {readFileSync} from 'node:fs'
+import {join} from 'node:path'
+import {EXIT} from '../../config'
+import {VmError} from '../../errors'
+import {vmErrorFrom} from '../../test-support/vm-error'
+import {memoryBundleStore, type IBundleStore, type MemoryBundleStore} from './bundles'
+import {fakePrlctl, fakeVm, type FakeBundle, type IFakeDisk} from './fake-prlctl'
+import {winHypervisor, type IGuestProbe} from './hypervisor'
+import {pvsElement} from './pvs'
+
+const BASE = 'pr-qa-base-win-1'
+const CLONE = 'pr-qa-7-win'
+const CLONE_DIR = '/vms'
+const BASE_HOME = join(CLONE_DIR, `${BASE}.pvm`)
+const CLONE_HOME = join(CLONE_DIR, `${CLONE}.pvm`)
+const shareDir = (vm: string) => join('/xfer', vm)
+const FIXTURE = readFileSync(join(import.meta.dir, 'fixtures', 'config-suspended.pvs'), 'utf8')
+const BASE_MAC = pvsElement(FIXTURE, 'MAC')
+const BASE_SMBIOS = pvsElement(FIXTURE, 'SourceVmUuid').replace(/[{}]/g, '').toLowerCase()
+
+// Parallels reads the name, description, MAC, and SMBIOS UUID from config.pvs at register, and a .sav file marks a suspended bundle.
+function diskOver(store: MemoryBundleStore, regenerateMac: boolean): IFakeDisk {
+  const template = fakeVm({name: 'template'}).sharing
+  return {
+    read: (home): FakeBundle | undefined => {
+      const files = store.files(home)
+      const config = files?.['config.pvs']
+      if (files === undefined || config === undefined) return undefined
+      const suspended = Object.keys(files).some(name => name.endsWith('.sav'))
+      const mac = regenerateMac ? '001C42FFFFFF' : pvsElement(config, 'MAC')
+      const smbiosUuid = pvsElement(config, 'SourceVmUuid').replace(/[{}]/g, '').toLowerCase()
+      return {name: pvsElement(config, 'VmName'), description: pvsElement(config, 'VmDescription'), state: suspended ? 'suspended' : 'stopped', home, sharing: {...template, macAddress: mac, smbiosUuid}}
+    },
+    remove: home => store.remove(home)
+  }
+}
+
+type ProbeScript = {readyAfterMs: number; offsetMs: number; offsetAfterStepMs: number}
+const SETTLING_CLOCK: ProbeScript = {readyAfterMs: 7_000, offsetMs: 5_000, offsetAfterStepMs: 300}
+
+type WorldOptions = {probe?: ProbeScript; regenerateMac?: boolean; wrapStore?: (store: IBundleStore, world: {resumeBase(): void}) => IBundleStore}
+
+function setup(options: WorldOptions = {}) {
+  const store = memoryBundleStore()
+  store.seed(BASE_HOME, {'config.pvs': FIXTURE, [`${BASE}.sav`]: ''})
+  store.seed(shareDir(CLONE), {'in.txt': 'x'})
+  const template = fakeVm({name: BASE})
+  const base = fakeVm({name: BASE, state: 'suspended', home: BASE_HOME, sharing: {...template.sharing, macAddress: BASE_MAC, smbiosUuid: BASE_SMBIOS}})
+  const prlctl = fakePrlctl([base], {disk: diskOver(store, options.regenerateMac ?? false)})
+  const time = {nowMs: 0}
+  const script = options.probe ?? SETTLING_CLOCK
+  const guestClock = {offsetMs: script.offsetMs}
+  const probe: IGuestProbe = {
+    agentReady: () => time.nowMs >= script.readyAfterMs,
+    clockOffsetMs: () => guestClock.offsetMs,
+    stepClock: () => void (guestClock.offsetMs = script.offsetAfterStepMs)
+  }
+  const bundles = options.wrapStore?.(store, {resumeBase: () => prlctl.resume(base.uuid, false)}) ?? store
+  const hypervisor = winHypervisor({
+    prlctl,
+    bundles,
+    cloneDir: CLONE_DIR,
+    shareDir,
+    probe: () => probe,
+    clock: () => time.nowMs,
+    sleep: async ms => void (time.nowMs += ms)
+  })
+  const clones = () => prlctl.vms().filter(vm => vm.name === CLONE)
+  const cloneState = () => hypervisor.listVms().find(vm => vm.name === CLONE)?.state
+  return {store, prlctl, hypervisor, guestClock, clones, cloneState, time}
+}
+
+describe('clone', () => {
+  test('clone leaves one registered clone with the base MAC and source description and no partial', () => {
+    const world = setup()
+    world.hypervisor.clone(BASE, CLONE)
+    const [clone, ...others] = world.clones()
+    expect(others).toEqual([])
+    expect(clone?.home).toBe(CLONE_HOME)
+    expect(clone?.description).toBe(`vm-source=${BASE}`)
+    expect(clone?.sharing.macAddress).toBe(BASE_MAC)
+    expect(clone?.sharing.smbiosUuid).toBe(BASE_SMBIOS)
+    expect(world.store.partials(CLONE_DIR)).toEqual([])
+    expect(world.prlctl.vms().find(vm => vm.name === BASE)?.state).toBe('suspended')
+  })
+
+  test('the clone config carries the clone name and source, and the base config is unchanged', () => {
+    const world = setup()
+    world.hypervisor.clone(BASE, CLONE)
+    const config = world.store.readConfig(CLONE_HOME)
+    expect([pvsElement(config, 'VmName'), pvsElement(config, 'VmDescription')]).toEqual([CLONE, `vm-source=${BASE}`])
+    expect(world.store.readConfig(BASE_HOME)).toBe(FIXTURE)
+  })
+
+  test('a base that changes state during the copy leaves no clone and no partial', () => {
+    const world = setup({
+      wrapStore: (store, control) => ({
+        ...store,
+        copyOnWrite: (from, to) => {
+          store.copyOnWrite(from, to)
+          control.resumeBase()
+        }
+      })
+    })
+    const error = vmErrorFrom(() => world.hypervisor.clone(BASE, CLONE))
+    expect(error.exitCode).toBe(EXIT.tempFail)
+    expect(world.clones()).toEqual([])
+    expect(world.store.partials(CLONE_DIR)).toEqual([])
+    expect(world.store.directories()).not.toContain(CLONE_HOME)
+  })
+
+  test('a clone whose bundle exists already fails with EXIT.inUse and leaves the existing bundle', () => {
+    const world = setup()
+    world.store.seed(CLONE_HOME, {'config.pvs': '<existing/>'})
+    expect(vmErrorFrom(() => world.hypervisor.clone(BASE, CLONE)).exitCode).toBe(EXIT.inUse)
+    expect(world.store.readConfig(CLONE_HOME)).toBe('<existing/>')
+    expect(world.store.partials(CLONE_DIR)).toEqual([])
+    expect(world.clones()).toEqual([])
+  })
+
+  test('a clone whose MAC differs from the base leaves no clone, no bundle, and no partial', () => {
+    const world = setup({regenerateMac: true})
+    expect(vmErrorFrom(() => world.hypervisor.clone(BASE, CLONE)).exitCode).toBe(EXIT.unavailable)
+    expect(world.clones()).toEqual([])
+    expect(world.store.directories()).not.toContain(CLONE_HOME)
+    expect(world.store.partials(CLONE_DIR)).toEqual([])
+  })
+
+  test('a missing base fails with EXIT.unavailable and copies nothing', () => {
+    const world = setup()
+    expect(vmErrorFrom(() => world.hypervisor.clone('pr-qa-base-win-2', CLONE)).exitCode).toBe(EXIT.unavailable)
+    expect(world.store.directories().sort()).toEqual([BASE_HOME, shareDir(CLONE)].sort())
+  })
+
+  test('a running base fails with EXIT.unavailable and copies nothing', () => {
+    const world = setup()
+    const base = world.prlctl.list().find(vm => vm.name === BASE)
+    expect(base).toBeDefined()
+    world.prlctl.resume(base?.uuid ?? '', false)
+    expect(vmErrorFrom(() => world.hypervisor.clone(BASE, CLONE)).exitCode).toBe(EXIT.unavailable)
+    expect(world.store.partials(CLONE_DIR)).toEqual([])
+    expect(world.clones()).toEqual([])
+  })
+})
+
+describe('listVms', () => {
+  test('listVms reports a suspended clone', () => {
+    const world = setup()
+    world.hypervisor.clone(BASE, CLONE)
+    expect(world.hypervisor.listVms()).toContainEqual({name: CLONE, state: 'suspended'})
+  })
+})
+
+describe('launch and stop', () => {
+  test('launch resumes a suspended clone', () => {
+    const world = setup()
+    world.hypervisor.clone(BASE, CLONE)
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    expect(world.cloneState()).toBe('running')
+  })
+
+  test('launch starts a stopped clone in the window the option names', () => {
+    const world = setup()
+    world.hypervisor.clone(BASE, CLONE)
+    world.hypervisor.stop(CLONE)
+    world.hypervisor.launch(CLONE, {window: true, network: 'isolated'})
+    expect(world.clones().map(vm => [vm.state, vm.window])).toEqual([['running', true]])
+  })
+
+  test('stop leaves the clone registered and stopped', () => {
+    const world = setup()
+    world.hypervisor.clone(BASE, CLONE)
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    expect(world.hypervisor.stop(CLONE)).toEqual({ok: true})
+    expect(world.cloneState()).toBe('stopped')
+  })
+
+  test('stop of a suspended clone leaves it registered and stopped', () => {
+    const world = setup()
+    world.hypervisor.clone(BASE, CLONE)
+    expect(world.hypervisor.stop(CLONE)).toEqual({ok: true})
+    expect(world.cloneState()).toBe('stopped')
+  })
+
+  test('stop then launch gives a running clone', () => {
+    const world = setup()
+    world.hypervisor.clone(BASE, CLONE)
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    world.hypervisor.stop(CLONE)
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    expect(world.cloneState()).toBe('running')
+  })
+
+  test('stop of a missing VM reports the VM as missing', () => {
+    const world = setup()
+    expect(world.hypervisor.stop(CLONE)).toEqual({ok: false, detail: `${CLONE} is not registered with Parallels`})
+  })
+
+  test('launch of a missing VM fails with EXIT.unavailable', () => {
+    const world = setup()
+    expect(vmErrorFrom(() => world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})).exitCode).toBe(EXIT.unavailable)
+  })
+})
+
+describe('destroy', () => {
+  test('destroy of a running clone leaves no registered VM, no bundle, and no share folder', () => {
+    const world = setup()
+    world.hypervisor.clone(BASE, CLONE)
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    world.hypervisor.destroy(CLONE)
+    expect(world.clones()).toEqual([])
+    expect(world.store.directories()).toEqual([BASE_HOME])
+  })
+
+  test('destroy of a suspended clone leaves no registered VM and no bundle', () => {
+    const world = setup()
+    world.hypervisor.clone(BASE, CLONE)
+    world.hypervisor.destroy(CLONE)
+    expect(world.clones()).toEqual([])
+    expect(world.store.directories()).toEqual([BASE_HOME])
+  })
+
+  test('destroy of an unregistered clone removes its leftover bundle and share folder', () => {
+    const world = setup()
+    world.store.seed(CLONE_HOME, {'config.pvs': '<left over/>'})
+    world.hypervisor.destroy(CLONE)
+    expect(world.store.directories()).toEqual([BASE_HOME])
+  })
+
+  test('destroy refuses a base and leaves it registered with its bundle', () => {
+    const world = setup()
+    expect(vmErrorFrom(() => world.hypervisor.destroy(BASE)).exitCode).toBe(EXIT.usage)
+    expect(world.prlctl.vms().map(vm => [vm.name, vm.state])).toEqual([[BASE, 'suspended']])
+    expect(world.store.directories()).toContain(BASE_HOME)
+  })
+})
+
+describe('waitForAgent', () => {
+  test('waitForAgent returns once the clock offset is within 1000 ms', async () => {
+    const world = setup()
+    world.hypervisor.clone(BASE, CLONE)
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    await world.hypervisor.waitForAgent(CLONE)
+    expect(world.guestClock.offsetMs).toBeLessThanOrEqual(1_000)
+    expect(world.time.nowMs).toBeGreaterThanOrEqual(SETTLING_CLOCK.readyAfterMs)
+  })
+
+  test('waitForAgent fails with EXIT.unavailable when the offset stays over 1000 ms', async () => {
+    const world = setup({probe: {readyAfterMs: 0, offsetMs: -5_000, offsetAfterStepMs: -5_000}})
+    world.hypervisor.clone(BASE, CLONE)
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    const error = await world.hypervisor.waitForAgent(CLONE).then(
+      () => undefined,
+      (failure: unknown) => failure
+    )
+    expect(error).toBeInstanceOf(VmError)
+    expect(error instanceof VmError && [error.exitCode, error.message]).toEqual([EXIT.unavailable, `${CLONE}: guest clock is 5000 ms off the host after resume`])
+    expect(world.time.nowMs).toBeGreaterThanOrEqual(60_000)
+  })
+
+  test('waitForAgent fails with EXIT.unavailable when the agent never answers', async () => {
+    const world = setup({probe: {readyAfterMs: Number.POSITIVE_INFINITY, offsetMs: 0, offsetAfterStepMs: 0}})
+    world.hypervisor.clone(BASE, CLONE)
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    const error = await world.hypervisor.waitForAgent(CLONE).then(
+      () => undefined,
+      (failure: unknown) => failure
+    )
+    expect(error instanceof VmError && error.exitCode).toBe(EXIT.unavailable)
+  })
+})
+
+describe('rename', () => {
+  test('rename fails with EXIT.usage and leaves the clone', () => {
+    const world = setup()
+    world.hypervisor.clone(BASE, CLONE)
+    expect(vmErrorFrom(() => world.hypervisor.rename(CLONE, 'pr-qa-8-win')).exitCode).toBe(EXIT.usage)
+    expect(world.cloneState()).toBe('suspended')
+  })
+})

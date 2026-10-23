@@ -4,7 +4,9 @@ import {errorText, VmError} from '../../errors'
 import {
   LOST_RUN_EXIT,
   START_DEADLINE_MS,
+  SWEEP_CONFIRM_GAP_MS,
   commandScript,
+  confirmedStaleRuns,
   heartbeatStale,
   mapGuestExit,
   newRunId,
@@ -22,6 +24,7 @@ import {
   type RunFiles,
   type RunId,
   type RunState,
+  type StaleLook,
   type SweepCandidate
 } from './exec-core'
 import type {IPrlctl, PrlExecResult, PrlUser} from './prlctl'
@@ -133,27 +136,35 @@ function sweepCandidate(files: IShareFiles, run: RunFiles, now: number): SweepCa
   return folderMs === undefined ? undefined : {kind: 'not-started', folderAgeMs: now - folderMs}
 }
 
-// A stale heartbeat on a VM that is not running is a paused run, not a dead one, so the sweep keeps it.
-function sweepRuns(files: IShareFiles, share: Share, now: number, vmRunning: () => boolean): void {
+type SweepMarks = {at: number; runs: readonly StaleLook[]}
+
+// The first look deletes exited and unstarted runs that are old enough, and only marks running runs with a stale heartbeat.
+function sweepFirstLook(files: IShareFiles, share: Share, now: number): SweepMarks {
   const runIds = files.list(join(share.hostDir, 'runs')).flatMap(name => {
     const runId = parseRunId(name)
     return runId === undefined ? [] : [runId]
   })
-  for (const runId of runIds) {
+  const marked = runIds.flatMap((runId): StaleLook[] => {
     const run = runFiles(share.hostDir, runId)
     const candidate = sweepCandidate(files, run, now)
-    if (candidate === undefined || !sweepable(candidate)) continue
-    if (candidate.kind === 'running' && !vmRunning()) continue
+    if (candidate === undefined || !sweepable(candidate)) return []
+    if (candidate.kind === 'running') return [{runId, statusMs: files.modifiedMs(run.status)}]
     files.remove(run.dir)
-  }
+    return []
+  })
+  return {at: now, runs: marked}
 }
 
-const memoized = (read: () => boolean): (() => boolean) => {
-  const cache: {value: boolean | undefined} = {value: undefined}
-  return () => {
-    cache.value = cache.value ?? read()
-    return cache.value
-  }
+const lookAgain = (files: IShareFiles, share: Share, runIds: readonly RunId[]): StaleLook[] =>
+  runIds.map(runId => {
+    const run = runFiles(share.hostDir, runId)
+    return {runId, statusMs: files.modifiedMs(run.exit) === undefined ? files.modifiedMs(run.status) : undefined}
+  })
+
+function sweepSecondLook(deps: RunDeps, uuid: string, share: Share, marks: SweepMarks, now: number): void {
+  if (marks.runs.length === 0) return
+  const second = {at: now, runs: lookAgain(deps.files, share, marks.runs.map(look => look.runId)), vmRunning: readVmState(deps.prlctl, uuid).state === 'running'}
+  for (const runId of confirmedStaleRuns(marks, second)) deps.files.remove(runFiles(share.hostDir, runId).dir)
 }
 
 const exitNotes = (record: ExitRecord): string[] => {
@@ -196,7 +207,14 @@ const abortedOutcome = (signal: AbortSignal): number => {
 
 export async function winExec(deps: RunDeps & {sleep: (ms: number) => Promise<void>}, uuid: string, request: WinExecRequest): Promise<number> {
   if (request.signal.aborted) return abortedOutcome(request.signal)
-  sweepRuns(deps.files, request.share, deps.clock(), memoized(() => readVmState(deps.prlctl, uuid).state === 'running'))
+  const marks = sweepFirstLook(deps.files, request.share, deps.clock())
+  const sweep = {confirmed: false}
+  // The second look runs once, at the first moment it is due, so an exec shorter than the gap leaves its marks for a later exec.
+  const confirmSweepWhenDue = () => {
+    if (sweep.confirmed || deps.clock() - marks.at < SWEEP_CONFIRM_GAP_MS) return
+    sweep.confirmed = true
+    sweepSecondLook(deps, uuid, request.share, marks, deps.clock())
+  }
   const {runId, run} = startRun(deps, request.share, request.body, request.stdin)
   const launch: Launch = {attempts: 0, returnedAt: undefined, lastFailure: undefined}
   const heartbeat: {watch: HeartbeatWatch | undefined} = {watch: undefined}
@@ -234,6 +252,7 @@ export async function winExec(deps: RunDeps & {sleep: (ms: number) => Promise<vo
       const observation = observe(deps.files, run)
       heartbeat.watch = watchHeartbeat(heartbeat.watch, observation.statusMs, deps.clock())
       const step = decide(observation, heartbeat.watch, launch, deps.clock())
+      confirmSweepWhenDue()
       if (step.kind === 'done') {
         outcome.record = exitedRecord(observation.state, runId)
         return
@@ -276,6 +295,7 @@ export async function winExec(deps: RunDeps & {sleep: (ms: number) => Promise<vo
   if (failure instanceof ReaderClosedError) return EXEC_STDOUT_CLOSED
   if (failure !== undefined) throw failure
   if (record === undefined) throw new VmError(`vm: internal error: run ${runId} ended with no exit record`, EXIT.software)
+  confirmSweepWhenDue()
   for (const note of exitNotes(record)) request.stderr(encoder.encode(`${note}\n`))
   return mapGuestExit(record.guestCode).code
 }

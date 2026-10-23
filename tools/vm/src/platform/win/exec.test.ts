@@ -204,7 +204,7 @@ describe('winExec', () => {
   })
 
   test('the sweep from a second exec leaves a live run with a fresh heartbeat', async () => {
-    const env = world({commands: ({body}) => (body === 'long' ? {code: 4, stdout: 'long done\n', durationMs: 120_000} : {code: 0})})
+    const env = world({commands: ({body}) => (body === 'long' ? {code: 4, stdout: 'long done\n', durationMs: 120_000} : {code: 0, durationMs: 6000})})
     const hourAgo = env.start - 3_600_000
     const stale = [newRunId(() => new Uint8Array(16).fill(1)), newRunId(() => new Uint8Array(16).fill(2)), newRunId(() => new Uint8Array(16).fill(3))]
     const [exited, silent, unstarted] = stale
@@ -226,6 +226,28 @@ describe('winExec', () => {
 })
 
 describe('winExec when the VM or the host stops', () => {
+  test('a sweep right after a host wake keeps a live run whose heartbeat resumes', async () => {
+    const env = world({commands: ({body}) => (body === 'long' ? {code: 4, stdout: 'long done\n', durationMs: 60_000} : {code: 0, durationMs: 6000})})
+    const long = env.exec('long')
+    await env.time.sleep(5000)
+    env.time.jump(3 * 3_600_000)
+    const second = await env.exec('short')
+    const first = await long
+    expect(second.code).toBe(0)
+    expect(first).toEqual({code: 4, stdout: 'long done\n', stderr: ''})
+    expect(env.effects()).toEqual(['long', 'short'])
+  })
+
+  test('a sweep deletes a running-state run whose status time stays the same across two looks', async () => {
+    const env = world({commands: ({body}) => ({code: 0, durationMs: body === 'quick' ? 500 : 6000})})
+    const silent = newRunId(() => new Uint8Array(16).fill(5))
+    seedRun(env.share.hostDir, silent, {'cmd.ps1': '', status: 'started 9\n'}, env.start - 3_600_000)
+    await env.exec('quick')
+    expect(existsSync(runFiles(env.share.hostDir, silent).dir)).toBe(true)
+    await env.exec('slow')
+    expect(existsSync(runFiles(env.share.hostDir, silent).dir)).toBe(false)
+  })
+
   const errorOf = async (pending: Promise<unknown>) => pending.then(() => undefined, (caught: unknown) => caught)
 
   test('a suspend during a long command keeps the run folder and exits unavailable', async () => {

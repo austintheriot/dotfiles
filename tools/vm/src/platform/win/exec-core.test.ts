@@ -14,6 +14,7 @@ import {
   SWEEP_HEARTBEAT_AGE_MS,
   VISIBILITY_DELAY_MS,
   commandScript,
+  confirmedStaleRuns,
   heartbeatStale,
   launcherExitCode,
   mapGuestExit,
@@ -447,5 +448,30 @@ describe('the launcher record and stop', () => {
 
   test('stop does nothing when the launcher record is missing', () => {
     expect(stopDecision(undefined, {creationTime: record.creationTime}).kind).toBe('nothing')
+  })
+})
+
+describe('confirmedStaleRuns', () => {
+  const [first, second] = [newRunId(seededBytes(21)), newRunId(seededBytes(22))]
+  const looks = (statusA: number | undefined, statusB: number | undefined) => [
+    {runId: first, statusMs: statusA},
+    {runId: second, statusMs: statusB}
+  ]
+
+  test('a run whose status time stays the same across two looks far enough apart is confirmed', () => {
+    expect(confirmedStaleRuns({at: 0, runs: looks(5, 5)}, {at: 2 * HEARTBEAT_MS, runs: looks(5, 9), vmRunning: true})).toEqual([first])
+  })
+
+  test('looks closer than two heartbeats confirm nothing', () => {
+    expect(confirmedStaleRuns({at: 0, runs: looks(5, 5)}, {at: 2 * HEARTBEAT_MS - 1, runs: looks(5, 5), vmRunning: true})).toEqual([])
+  })
+
+  test('a VM that is not running at the second look confirms nothing', () => {
+    expect(confirmedStaleRuns({at: 0, runs: looks(5, 5)}, {at: 10 * HEARTBEAT_MS, runs: looks(5, 5), vmRunning: false})).toEqual([])
+  })
+
+  test('a run that wrote an exit file or lost its status since the first look is not confirmed', () => {
+    expect(confirmedStaleRuns({at: 0, runs: looks(5, 5)}, {at: 10 * HEARTBEAT_MS, runs: looks(undefined, 5), vmRunning: true})).toEqual([second])
+    expect(confirmedStaleRuns({at: 0, runs: looks(5, 5)}, {at: 10 * HEARTBEAT_MS, runs: [], vmRunning: true})).toEqual([])
   })
 })

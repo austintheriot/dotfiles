@@ -269,3 +269,14 @@ export const stopDecision = (record: LauncherRecord | undefined, running: {creat
   if (running.creationTime !== record.creationTime) return {kind: 'nothing', reason: `process ${record.pid} is a different process than the launcher`}
   return {kind: 'terminate', pid: record.pid}
 }
+
+export type StaleLook = {runId: RunId; statusMs: number | undefined}
+
+// Right after a Mac wake a live heartbeat looks hours old for up to one heartbeat, so one look is not enough to delete a run.
+export const SWEEP_CONFIRM_GAP_MS = 2 * HEARTBEAT_MS
+
+export const confirmedStaleRuns = (first: {at: number; runs: readonly StaleLook[]}, second: {at: number; runs: readonly StaleLook[]; vmRunning: boolean}): RunId[] => {
+  if (!second.vmRunning || second.at - first.at < SWEEP_CONFIRM_GAP_MS) return []
+  const later = new Map(second.runs.map(look => [look.runId, look.statusMs]))
+  return first.runs.filter(look => look.statusMs !== undefined && later.get(look.runId) === look.statusMs).map(look => look.runId)
+}

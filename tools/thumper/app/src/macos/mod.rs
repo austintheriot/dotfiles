@@ -12,7 +12,7 @@ use thumper_daemon::actor::{Daemon, DaemonConfig};
 use thumper_daemon::dnd_store::DndStore;
 use thumper_daemon::environment::DaemonEnvironment;
 use thumper_daemon::presence::IoregPresence;
-use thumper_daemon::services::{Services, system_clock};
+use thumper_daemon::services::{NoSystemFocus, Services, system_clock};
 use thumper_daemon::socket::{BindOutcome, bind};
 use thumper_daemon::tmux::Tmux;
 use thumper_daemon::tools::ToolPaths;
@@ -92,6 +92,7 @@ pub fn run() -> ExitCode {
                 dnd_store: DndStore::new(state.join("dnd.json")),
                 clock,
                 facts,
+                system_focus: Arc::new(NoSystemFocus),
             });
             let daemon = {
                 let _entered = runtime_handle.enter();

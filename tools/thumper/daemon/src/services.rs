@@ -24,6 +24,9 @@ use crate::tmux::Tmux;
 pub trait ToastPresenter: Send + Sync {
     /// Shows `view`, or hides the panel when it has no cards and no finished row.
     fn present(&self, view: &PanelViewModel);
+    /// Shows every card of `view` again, with no sound, because system Focus
+    /// ended while it held them back. The same rule as `present` applies: return at once.
+    fn repost(&self, view: &PanelViewModel);
 }
 
 /// Brings the terminal forward.
@@ -104,6 +107,8 @@ pub struct Services {
     pub clock: Clock,
     /// Facts for `status`.
     pub facts: DaemonFacts,
+    /// The system Focus checker. Each check runs on its own thread.
+    pub system_focus: Arc<dyn SystemFocusChecker>,
 }
 
 /// The system clock. A backwards step is an accepted risk, documented on the
@@ -186,4 +191,6 @@ pub struct NoPresenter;
 
 impl ToastPresenter for NoPresenter {
     fn present(&self, _view: &PanelViewModel) {}
+
+    fn repost(&self, _view: &PanelViewModel) {}
 }

@@ -3,18 +3,22 @@
 
 #![allow(dead_code)] // Each integration target uses a different subset.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use thumper_core::EpochMs;
 use thumper_core::status::DaemonFacts;
+use thumper_core::system_focus::SystemFocusCheck;
 use thumper_core::view::PanelViewModel;
+use thumper_core::{DisplayText, EpochMs};
 use thumper_core::{PaneId, PaneKey, ServerId, SocketPath};
 use thumper_daemon::actor::{Daemon, DaemonConfig};
 use thumper_daemon::dnd_store::DndStore;
-use thumper_daemon::services::{AttachRequest, Clock, Presence, PresenceReader, Services, Silent, ToastPresenter, UnknownFrontmost, UnknownPresence, WindowRaiser};
+use thumper_daemon::services::{
+    AttachRequest, Clock, NoSystemFocus, Presence, PresenceReader, Services, Silent, SystemFocusChecker, ToastPresenter, UnknownFrontmost, UnknownPresence, WindowRaiser,
+};
 use thumper_daemon::socket::{BindOutcome, ServeOptions, bind};
 use thumper_daemon::tmux::Tmux;
 pub use dotfiles_test_support::tmux_server::Server;
@@ -138,16 +142,27 @@ impl PresenceReader for SlowPresence {
     }
 }
 
-/// A presenter that keeps every view it is given.
+/// A presenter that keeps every view and counts every repost.
 #[derive(Debug, Default)]
 pub struct RecordingPresenter {
-    views: Mutex<Vec<PanelViewModel>>,
+    recorded: Mutex<Recorded>,
     changed: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct Recorded {
+    views: Vec<PanelViewModel>,
+    reposts: usize,
 }
 
 impl ToastPresenter for RecordingPresenter {
     fn present(&self, view: &PanelViewModel) {
-        self.views.lock().expect("unpoisoned").push(view.clone());
+        self.recorded.lock().expect("unpoisoned").views.push(view.clone());
+        self.changed.notify_all();
+    }
+
+    fn repost(&self, _view: &PanelViewModel) {
+        self.recorded.lock().expect("unpoisoned").reposts += 1;
         self.changed.notify_all();
     }
 }
@@ -155,21 +170,130 @@ impl ToastPresenter for RecordingPresenter {
 impl RecordingPresenter {
     /// Waits up to 3 s for a presented view that satisfies `test`.
     pub fn wait_for(&self, test: impl Fn(&PanelViewModel) -> bool) -> PanelViewModel {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let mut views = self.views.lock().expect("unpoisoned");
-        loop {
-            if let Some(found) = views.iter().rev().find(|view| test(view)) {
-                return found.clone();
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "no matching view in 3 s; saw {views:#?}");
-            views = self.changed.wait_timeout(views, left).expect("unpoisoned").0;
-        }
+        let recorded = self.wait_until("matching view", |recorded| recorded.views.iter().any(&test));
+        recorded.views.iter().rev().find(|view| test(view)).cloned().expect("wait_until found one")
+    }
+
+    /// Waits up to 3 s until at least `count` reposts arrived.
+    pub fn wait_for_reposts(&self, count: usize) {
+        drop(self.wait_until(&format!("{count} reposts"), |recorded| recorded.reposts >= count));
     }
 
     /// How many views were pushed.
     pub fn pushes(&self) -> usize {
-        self.views.lock().expect("unpoisoned").len()
+        self.recorded.lock().expect("unpoisoned").views.len()
+    }
+
+    /// How many reposts arrived.
+    pub fn reposts(&self) -> usize {
+        self.recorded.lock().expect("unpoisoned").reposts
+    }
+
+    fn wait_until(&self, wanted: &str, test: impl Fn(&Recorded) -> bool) -> MutexGuard<'_, Recorded> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut recorded = self.recorded.lock().expect("unpoisoned");
+        while !test(&recorded) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "no {wanted} in 3 s; saw {recorded:#?}");
+            recorded = self.changed.wait_timeout(recorded, left).expect("unpoisoned").0;
+        }
+        recorded
+    }
+}
+
+/// A Focus checker that answers from a script, then repeats `Empty`, and
+/// counts its checks.
+#[derive(Debug)]
+pub struct ScriptedFocus {
+    script: Mutex<(VecDeque<SystemFocusCheck>, u32)>,
+    checked: Condvar,
+}
+
+impl ScriptedFocus {
+    /// A checker whose first answers are `answers`.
+    pub fn new(answers: impl IntoIterator<Item = SystemFocusCheck>) -> Self {
+        ScriptedFocus { script: Mutex::new((answers.into_iter().collect(), 0)), checked: Condvar::new() }
+    }
+
+    /// How many checks ran.
+    pub fn checks(&self) -> u32 {
+        self.script.lock().expect("unpoisoned").1
+    }
+
+    /// Waits up to 3 s until at least `count` checks ran.
+    pub fn wait_for_checks(&self, count: u32) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut script = self.script.lock().expect("unpoisoned");
+        while script.1 < count {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "{} checks in 3 s, wanted {count}", script.1);
+            script = self.checked.wait_timeout(script, left).expect("unpoisoned").0;
+        }
+    }
+}
+
+impl SystemFocusChecker for ScriptedFocus {
+    fn check(&self) -> SystemFocusCheck {
+        let mut script = self.script.lock().expect("unpoisoned");
+        script.1 += 1;
+        self.checked.notify_all();
+        script.0.pop_front().unwrap_or(SystemFocusCheck::Empty)
+    }
+
+    fn stop(&self) {}
+}
+
+/// A Focus checker whose check waits until `stop`, like a check that waits
+/// on a permission prompt.
+#[derive(Debug, Default)]
+pub struct WaitingFocus {
+    calls: Mutex<WaitingCalls>,
+    changed: Condvar,
+}
+
+/// What a [`WaitingFocus`] saw.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct WaitingCalls {
+    pub entered: u32,
+    pub returned: u32,
+    pub stops: u32,
+}
+
+impl WaitingFocus {
+    /// The calls so far.
+    pub fn calls(&self) -> WaitingCalls {
+        *self.calls.lock().expect("unpoisoned")
+    }
+
+    /// Waits up to `limit` until `test` holds for the calls.
+    pub fn wait_until(&self, limit: Duration, test: impl Fn(&WaitingCalls) -> bool) -> WaitingCalls {
+        let deadline = Instant::now() + limit;
+        let mut calls = self.calls.lock().expect("unpoisoned");
+        while !test(&calls) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the calls did not match in {limit:?}; saw {calls:?}");
+            calls = self.changed.wait_timeout(calls, left).expect("unpoisoned").0;
+        }
+        *calls
+    }
+}
+
+impl SystemFocusChecker for WaitingFocus {
+    fn check(&self) -> SystemFocusCheck {
+        let mut calls = self.calls.lock().expect("unpoisoned");
+        calls.entered += 1;
+        self.changed.notify_all();
+        while calls.stops == 0 {
+            calls = self.changed.wait(calls).expect("unpoisoned");
+        }
+        calls.returned += 1;
+        self.changed.notify_all();
+        SystemFocusCheck::Failed(DisplayText::new("the daemon is stopping"))
+    }
+
+    fn stop(&self) {
+        self.calls.lock().expect("unpoisoned").stops += 1;
+        self.changed.notify_all();
     }
 }
 
@@ -196,6 +320,33 @@ pub struct DaemonSetup {
     /// The tmux binary the adapter runs. `None` means the `tmux` on `PATH`.
     pub tmux_binary: Option<PathBuf>,
     pub clock: Clock,
+    pub system_focus: Arc<dyn SystemFocusChecker>,
+}
+
+/// The time every test clock starts at.
+pub const TEST_START_MS: i64 = 1_760_500_000_000;
+
+/// A test clock that stands still until the test steps it.
+#[derive(Debug, Clone)]
+pub struct SteppedClock(Arc<AtomicI64>);
+
+impl Default for SteppedClock {
+    fn default() -> Self {
+        SteppedClock(Arc::new(AtomicI64::new(TEST_START_MS)))
+    }
+}
+
+impl SteppedClock {
+    /// Moves the clock forward by `millis`.
+    pub fn step(&self, millis: i64) {
+        self.0.fetch_add(millis, Ordering::SeqCst);
+    }
+
+    /// The clock for [`DaemonSetup::clock`].
+    pub fn clock(&self) -> Clock {
+        let millis = Arc::clone(&self.0);
+        Arc::new(move || EpochMs(millis.load(Ordering::SeqCst)))
+    }
 }
 
 impl Default for DaemonSetup {
@@ -205,7 +356,8 @@ impl Default for DaemonSetup {
             raiser: Arc::new(RecordingRaiser::default()),
             config: DaemonConfig { serve: ServeOptions { line_timeout: Duration::from_millis(500), ..ServeOptions::default() }, ..DaemonConfig::default() },
             tmux_binary: None,
-            clock: Arc::new(|| EpochMs(1_760_500_000_000)),
+            clock: SteppedClock::default().clock(),
+            system_focus: Arc::new(NoSystemFocus),
         }
     }
 }
@@ -290,6 +442,7 @@ pub fn spawn_daemon_with(label: &str, scratch: tempfile::TempDir, setup: DaemonS
         dnd_store: DndStore::new(dnd_path.clone()),
         clock: setup.clock,
         facts: DaemonFacts { stamp: "stamp-test".to_string(), started_ms: EpochMs(1_760_499_000_000), tools: Vec::new() },
+        system_focus: setup.system_focus,
     });
     let BindOutcome::Bound(listener) = bind(&socket).expect("binds") else { panic!("nothing else runs here") };
     let daemon = Daemon::start(services, listener, setup.config);
@@ -304,6 +457,8 @@ impl ToastPresenter for PanickingPresenter {
     fn present(&self, _view: &PanelViewModel) {
         panic!("the test presenter panics on purpose");
     }
+
+    fn repost(&self, _view: &PanelViewModel) {}
 }
 
 /// Starts a daemon without tmux that shows views through `presenter`. Keep
@@ -321,6 +476,7 @@ pub fn spawn_headless_daemon(presenter: Arc<dyn ToastPresenter>) -> (Daemon, tem
         dnd_store: DndStore::new(scratch.path().join("state/dnd.json")),
         clock: setup.clock,
         facts: DaemonFacts { stamp: "stamp-test".to_string(), started_ms: EpochMs(1_760_499_000_000), tools: Vec::new() },
+        system_focus: setup.system_focus,
     });
     let BindOutcome::Bound(listener) = bind(&scratch.path().join("run/thumper.sock")).expect("binds") else { panic!("nothing else runs here") };
     (Daemon::start(services, listener, setup.config), scratch)
@@ -343,7 +499,7 @@ pub fn agent_line(server: &Server, pane: &PaneId, number: u32, session: &str, pr
     serde_json::json!({
         "type": "agent", "v": 1,
         "event_id": format!("{number:026}"),
-        "sent_at_ms": 1_760_500_000_000_i64 + i64::from(number),
+        "sent_at_ms": TEST_START_MS + i64::from(number),
         "origin": {
             "agent": "claude_code", "session": session, "prompt": prompt,
             "pane": { "server": { "socket_path": id.socket_path.as_path(), "pid": id.pid, "start_time": id.start_time }, "pane": pane.as_str() },
@@ -358,7 +514,7 @@ pub fn agent_line(server: &Server, pane: &PaneId, number: u32, session: &str, pr
 
 /// A control line.
 pub fn control_line(number: u32, control: serde_json::Value) -> String {
-    serde_json::json!({ "type": "control", "v": 1, "event_id": format!("{number:026}"), "sent_at_ms": 1_760_500_000_000_i64 + i64::from(number), "control": control })
+    serde_json::json!({ "type": "control", "v": 1, "event_id": format!("{number:026}"), "sent_at_ms": TEST_START_MS + i64::from(number), "control": control })
         .to_string()
 }
 

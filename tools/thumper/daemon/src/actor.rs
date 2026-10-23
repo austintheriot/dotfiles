@@ -14,23 +14,27 @@
 //! - The tick task drives expiry and the pane snapshots.
 //! - The effects worker thread runs focus plans, tmux writes, DND saves and
 //!   pane snapshots in order, and sends results back as `DaemonInput`.
+//! - Each system Focus check runs on its own thread, which sends its result
+//!   back as `DaemonInput`. The core starts at most one at a time.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
+use thumper_core::native::{NotificationAccess, Surface};
 use thumper_core::state::{DaemonState, Dnd};
 use thumper_core::status::{Decision, MAX_DECISIONS, control_kind, decision, event_kind, status_report};
+use thumper_core::system_focus::SystemFocusCheck;
 use thumper_core::update::{DaemonInput, Effect, FocusSnapshot, FocusTarget, PaneSnapshot, PaneState, UiIntent, may_offer_card, update};
 use thumper_core::view::{CardView, FinishedEntry, PanelViewModel, view};
 use thumper_core::wire::{Query, Request};
-use thumper_core::{CardId, PaneId, PaneKey, ServerId, SessionId, SocketPath};
+use thumper_core::{CardId, DisplayText, PaneId, PaneKey, ServerId, SessionId, SocketPath};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::focus_run::run_focus;
-use crate::services::Services;
+use crate::services::{Services, SystemFocusChecker};
 use crate::socket::{Intake, Listener, PendingQuery, ServeOptions, serve};
 use crate::tmux::TmuxError;
 
@@ -132,6 +136,7 @@ pub struct Daemon {
     acting: JoinHandle<()>,
     life: Arc<watch::Sender<DaemonLife>>,
     worker: Option<Worker>,
+    system_focus: Arc<dyn SystemFocusChecker>,
 }
 
 impl Daemon {
@@ -154,6 +159,8 @@ impl Daemon {
         let life = Arc::new(watch::Sender::new(DaemonLife::Running));
         let alarm = EndAlarm { life: Arc::clone(&life), part: DaemonPart::Actor };
         let server_alarm = EndAlarm { life: Arc::clone(&life), part: DaemonPart::SocketServer };
+        let system_focus = Arc::clone(&services.system_focus);
+        let focus_results = actor_sender.clone();
         Daemon {
             serving: tokio::spawn(async move {
                 let _alarm = server_alarm;
@@ -166,11 +173,12 @@ impl Daemon {
             pipeline: tokio::spawn(run_requests(Arc::clone(&services), request_receiver, actor_sender.clone())),
             acting: tokio::spawn(async move {
                 let _alarm = alarm;
-                run_actor(services, actor_receiver, job_sender, config, dnd).await;
+                run_actor(services, actor_receiver, Outlets { jobs: job_sender, focus_results }, config, dnd).await;
             }),
             actor: actor_sender,
             life,
             worker,
+            system_focus,
         }
     }
 
@@ -207,6 +215,8 @@ impl Daemon {
 
     /// Stops the daemon without losing acknowledged work, within 7 s in all.
     ///
+    /// 0. The Focus checker stops, which kills a check that waits on a
+    ///    permission prompt. Its thread then ends by itself and is not joined.
     /// 1. The socket stops, which removes the socket file and closes both
     ///    intake queues. The timer stops.
     /// 2. The query task and the request pipeline finish what is queued,
@@ -219,6 +229,7 @@ impl Daemon {
     /// [`WORKER_STOP_LIMIT`]. A step still busy at its limit is logged and
     /// left behind: a task is aborted, the worker thread ends on its own.
     pub async fn stop(self) {
+        self.system_focus.stop();
         self.life.send_replace(DaemonLife::Stopping);
         let deadline = Instant::now() + STOP_LIMIT;
         abort_and_wait(self.serving).await;
@@ -272,6 +283,13 @@ impl DaemonHandle {
     pub fn send_ui(&self, intent: UiIntent) {
         if self.actor.send(ActorMessage::Input(DaemonInput::Ui(intent))).is_err() {
             tracing::warn!("a UI intent arrived after the actor stopped");
+        }
+    }
+
+    /// Passes how macOS answered the notification permission to the core.
+    pub fn report_notification_access(&self, access: NotificationAccess) {
+        if self.actor.send(ActorMessage::Input(DaemonInput::NotificationAccess(access))).is_err() {
+            tracing::warn!(?access, "notification access arrived after the actor stopped");
         }
     }
 
@@ -389,16 +407,23 @@ struct Shown {
     cards: Vec<CardView>,
     finished_row: Vec<FinishedEntry>,
     dnd: bool,
+    surface: Surface,
 }
 
 impl Shown {
     fn of(model: &PanelViewModel) -> Shown {
-        Shown { cards: model.cards.clone(), finished_row: model.finished_row.clone(), dnd: model.dnd }
+        Shown { cards: model.cards.clone(), finished_row: model.finished_row.clone(), dnd: model.dnd, surface: model.surface }
     }
 
     fn differs(&self, model: &PanelViewModel) -> bool {
-        self.cards != model.cards || self.finished_row != model.finished_row || self.dnd != model.dnd
+        self.cards != model.cards || self.finished_row != model.finished_row || self.dnd != model.dnd || self.surface != model.surface
     }
+}
+
+/// Where the actor sends work it does not do itself.
+struct Outlets {
+    jobs: std::sync::mpsc::Sender<Job>,
+    focus_results: mpsc::UnboundedSender<ActorMessage>,
 }
 
 fn log_input(input: &DaemonInput) {
@@ -413,7 +438,7 @@ fn log_input(input: &DaemonInput) {
 }
 
 // The snapshot pace uses the monotonic clock: a wall clock that steps back would stop snapshots until it caught up.
-async fn run_actor(services: Arc<Services>, mut inbox: mpsc::UnboundedReceiver<ActorMessage>, jobs: std::sync::mpsc::Sender<Job>, config: DaemonConfig, dnd: Dnd) {
+async fn run_actor(services: Arc<Services>, mut inbox: mpsc::UnboundedReceiver<ActorMessage>, outlets: Outlets, config: DaemonConfig, dnd: Dnd) {
     let mut state = DaemonState { dnd, ..DaemonState::default() };
     let mut decisions: VecDeque<Decision> = VecDeque::with_capacity(MAX_DECISIONS);
     let mut shown: Option<Shown> = None;
@@ -435,11 +460,11 @@ async fn run_actor(services: Arc<Services>, mut inbox: mpsc::UnboundedReceiver<A
                     }
                     decisions.push_back(entry);
                 }
-                apply(&services, &jobs, effects, received.as_ref().and_then(RequestContext::of).as_ref());
+                let reposted = apply(&services, &outlets, effects, received.as_ref().and_then(RequestContext::of).as_ref());
                 if is_tick && services.tmux.is_some() && last_snapshot.elapsed() >= config.snapshot_every {
                     last_snapshot = Instant::now();
                     for (socket, known) in servers_by_socket(&state) {
-                        send_job(&jobs, Job::Snapshot { socket, known });
+                        send_job(&outlets.jobs, Job::Snapshot { socket, known });
                     }
                 }
                 let model = view(&state, now);
@@ -449,10 +474,15 @@ async fn run_actor(services: Arc<Services>, mut inbox: mpsc::UnboundedReceiver<A
                         cards = ?model.cards.iter().map(|card| &card.card_id).collect::<Vec<_>>(),
                         finished = model.finished_row.len(),
                         dnd = model.dnd,
+                        surface = ?model.surface,
                         "panel push"
                     );
                     services.presenter.present(&model);
                     shown = Some(Shown::of(&model));
+                }
+                if reposted {
+                    tracing::debug!(cards = model.cards.len(), "notification repost");
+                    services.presenter.repost(&model);
                 }
             }
             ActorMessage::Query(PendingQuery { query, answer }) => {
@@ -495,15 +525,17 @@ fn servers_by_socket(state: &DaemonState) -> BTreeMap<SocketPath, Vec<ServerId>>
     sockets
 }
 
-fn apply(services: &Services, jobs: &std::sync::mpsc::Sender<Job>, effects: Vec<Effect>, context: Option<&RequestContext>) {
+/// Performs `effects`. True when one of them asks to repost the notifications.
+fn apply(services: &Services, outlets: &Outlets, effects: Vec<Effect>, context: Option<&RequestContext>) -> bool {
+    let reposted = effects.contains(&Effect::RepostNotifications);
     for effect in effects {
         match effect {
-            Effect::RunFocusPlan { card, target } => send_job(jobs, Job::Focus { card, target }),
+            Effect::RunFocusPlan { card, target } => send_job(&outlets.jobs, Job::Focus { card, target }),
             Effect::PlaySound => services.sound.play(),
-            Effect::SetPaneState { pane, state } => send_job(jobs, Job::PaneState { pane, state }),
-            Effect::PersistDnd(dnd) => send_job(jobs, Job::SaveDnd(dnd)),
-            Effect::CheckSystemFocus => tracing::debug!("system focus check requested"),
-            Effect::RepostNotifications => tracing::debug!("notification repost requested"),
+            Effect::SetPaneState { pane, state } => send_job(&outlets.jobs, Job::PaneState { pane, state }),
+            Effect::PersistDnd(dnd) => send_job(&outlets.jobs, Job::SaveDnd(dnd)),
+            Effect::CheckSystemFocus => start_focus_check(&services.system_focus, &outlets.focus_results),
+            Effect::RepostNotifications => {}
             Effect::Suppressed { event_id, reason } => tracing::info!(
                 %event_id,
                 session_id = context.and_then(|context| context.session.as_ref()).map_or("-", SessionId::as_str),
@@ -513,6 +545,27 @@ fn apply(services: &Services, jobs: &std::sync::mpsc::Sender<Job>, effects: Vec<
                 "suppressed"
             ),
         }
+    }
+    reposted
+}
+
+/// Runs one Focus check on a new thread. A check can wait on a permission
+/// prompt with no limit, so it never runs on the actor or the effects worker.
+/// When the thread does not start, the core gets a failed result at once, so
+/// it does not wait for a check that never runs.
+fn start_focus_check(checker: &Arc<dyn SystemFocusChecker>, results: &mpsc::UnboundedSender<ActorMessage>) {
+    let checker = Arc::clone(checker);
+    let sender = results.clone();
+    let spawned = std::thread::Builder::new().name("thumper-focus-check".to_string()).spawn(move || report_focus_check(&sender, checker.check()));
+    if let Err(error) = spawned {
+        tracing::error!(%error, "the focus check thread did not start");
+        report_focus_check(results, SystemFocusCheck::Failed(DisplayText::new("the check thread did not start")));
+    }
+}
+
+fn report_focus_check(results: &mpsc::UnboundedSender<ActorMessage>, check: SystemFocusCheck) {
+    if results.send(ActorMessage::Input(DaemonInput::SystemFocusChecked(check))).is_err() {
+        tracing::debug!("a focus check ended after the actor stopped");
     }
 }
 

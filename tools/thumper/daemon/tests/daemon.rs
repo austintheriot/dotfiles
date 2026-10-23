@@ -6,8 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use thumper_core::EpochMs;
+use thumper_core::native::{NotificationAccess, Surface};
 use thumper_core::state::Dnd;
+use thumper_core::system_focus::{FOCUS_POLL_MS, SystemFocusCheck};
+use thumper_core::{DisplayText, EpochMs};
 use thumper_core::status::PANE_STATE_OPTION;
 use thumper_core::update::UiIntent;
 use thumper_core::wire::Kind;
@@ -16,8 +18,9 @@ use thumper_daemon::dnd_store::DndStore;
 use thumper_daemon::services::NoPresenter;
 use serde_json::json;
 use support::{
-    DaemonSetup, PanickingPresenter, RecordingRaiser, SlowPresence, agent_line, control_line, eventually, first_pane, new_window, one_daemon_at_a_time, pane_option, query_line,
-    send_line, spawn_daemon, spawn_daemon_in, spawn_daemon_setup, spawn_headless_daemon, status_sessions, status_until, tag, tmux_stub,
+    DaemonSetup, PanickingPresenter, RecordingPresenter, RecordingRaiser, ScriptedFocus, SlowPresence, SteppedClock, WaitingFocus, agent_line, control_line, eventually,
+    first_pane, new_window, one_daemon_at_a_time, pane_option, query_line, send_line, spawn_daemon, spawn_daemon_in, spawn_daemon_setup, spawn_headless_daemon, status_sessions,
+    status_until, tag, tmux_stub,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -314,4 +317,65 @@ async fn stop_returns_while_a_worker_job_still_runs() {
     assert!(waited < Duration::from_millis(5_500), "stop waited {waited:?} for a hung job");
     assert!(waited >= Duration::from_millis(3_500), "stop gave the job its own 4 s: {waited:?}");
     assert!(!world.socket.exists(), "the socket is gone even though the worker is still busy");
+}
+
+fn permission_prompt() -> serde_json::Value {
+    json!({ "type": "needs_input", "reason": "permission", "message": "Allow?" })
+}
+
+fn focus_reading(reply: &serde_json::Value) -> &str {
+    reply["data"]["system_focus"]["reading"]["type"].as_str().unwrap_or("")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_surface_alone_pushes_a_view() {
+    let _serial = one_daemon_at_a_time().await;
+    let presenter = Arc::new(RecordingPresenter::default());
+    let (daemon, _scratch) = spawn_headless_daemon(presenter.clone());
+    let first = tokio::task::block_in_place(|| presenter.wait_for(|view| view.surface == Surface::Cards));
+    daemon.handle().report_notification_access(NotificationAccess::Unknown);
+    let native = tokio::task::block_in_place(|| presenter.wait_for(|view| view.surface == Surface::Native));
+    assert!(native.revision > first.revision);
+    daemon.handle().report_notification_access(NotificationAccess::Denied);
+    tokio::task::block_in_place(|| presenter.wait_for(|view| view.surface == Surface::Cards && view.revision > native.revision));
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn focus_ending_reposts_the_held_card_once() {
+    let _serial = one_daemon_at_a_time().await;
+    let clock = SteppedClock::default();
+    let focus = Arc::new(ScriptedFocus::new([SystemFocusCheck::Named(DisplayText::new("Work"))]));
+    let world = spawn_daemon_setup("an-repost", DaemonSetup { clock: clock.clock(), system_focus: focus.clone(), ..DaemonSetup::default() });
+    world.daemon.handle().report_notification_access(NotificationAccess::Unknown);
+    let pane = first_pane(&world.server, "main");
+    send_line(&world.socket, agent_line(&world.server, &pane, 1, "session-a", "prompt-1", permission_prompt())).await;
+    tokio::task::block_in_place(|| focus.wait_for_checks(1));
+    status_until(&world.socket, |reply| focus_reading(reply) == "on").await;
+    assert_eq!(world.presenter.reposts(), 0, "Focus is still on");
+    clock.step(FOCUS_POLL_MS + 1);
+    tokio::task::block_in_place(|| world.presenter.wait_for_reposts(1));
+    clock.step(FOCUS_POLL_MS + 1);
+    tokio::task::block_in_place(|| focus.wait_for_checks(3));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(world.presenter.reposts(), 1, "only the end of Focus reposts");
+    assert!(focus.checks() >= 3);
+    world.daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_stops_a_check_that_waits() {
+    let _serial = one_daemon_at_a_time().await;
+    let focus = Arc::new(WaitingFocus::default());
+    let world = spawn_daemon_setup("an-waitcheck", DaemonSetup { system_focus: focus.clone(), ..DaemonSetup::default() });
+    world.daemon.handle().report_notification_access(NotificationAccess::Unknown);
+    let pane = first_pane(&world.server, "main");
+    send_line(&world.socket, agent_line(&world.server, &pane, 1, "session-a", "prompt-1", permission_prompt())).await;
+    tokio::task::block_in_place(|| focus.wait_until(Duration::from_secs(3), |calls| calls.entered == 1));
+    let stopping = Instant::now();
+    world.daemon.stop().await;
+    let waited = stopping.elapsed();
+    assert!(waited < Duration::from_secs(8), "stop waited {waited:?}");
+    let calls = tokio::task::block_in_place(|| focus.wait_until(Duration::from_secs(3), |calls| calls.returned == 1));
+    assert_eq!(calls.stops, 1, "stop stops the checker once: {calls:?}");
 }

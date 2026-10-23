@@ -114,6 +114,9 @@ impl ToastPresenter for PanelPresenter {
             tracing::warn!(%error, "panel update not scheduled");
         }
     }
+
+    // A held panel card shows again through `present`: the core holds it out of the view, not the panel.
+    fn repost(&self, _view: &PanelViewModel) {}
 }
 
 /// Records the page's content height and resizes the panel. The caller must

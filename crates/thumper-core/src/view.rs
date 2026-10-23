@@ -65,7 +65,8 @@ pub const MAX_VISIBLE_INFO_CARDS: usize = 3;
 pub fn view(state: &DaemonState, now: EpochMs) -> PanelViewModel {
     let surface = surface_for(state.notification_access);
     let dnd = state.dnd_active(now);
-    let Layout { cards, finished_row } = if held_by_focus(state) { Layout::empty() } else { layout(state, now, surface) };
+    let Layout { cards, finished_row } = layout(state, now, surface);
+    let cards = if held_by_focus(state) { Vec::new() } else { cards };
     PanelViewModel { revision: state.revision, cards, finished_row, dnd, surface }
 }
 

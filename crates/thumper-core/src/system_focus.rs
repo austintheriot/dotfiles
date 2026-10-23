@@ -124,12 +124,16 @@ pub(crate) fn live(state: &DaemonState, now: EpochMs) -> bool {
 /// Runs at the end of every tick: tracks held notifications and starts a check when one is due.
 pub(crate) fn on_tick(state: &mut DaemonState, now: EpochMs, effects: &mut Vec<Effect>) {
     let live = live(state, now);
+    let native = surface_for(state.notification_access) == Surface::Native;
     let focus = &mut state.system_focus;
     if !live {
         focus.missed = false;
         focus.fresh = false;
         focus.ring_pending = false;
-    } else if (focus.fresh && matches!(focus.reading, FocusReading::On { .. } | FocusReading::Unclear)) || awaiting_permission(focus, now) {
+        if !waits_out_a_retry(focus) {
+            focus.next_check_at = now;
+        }
+    } else if native && ((focus.fresh && matches!(focus.reading, FocusReading::On { .. } | FocusReading::Unclear)) || awaiting_permission(focus, now)) {
         focus.missed = true;
     }
     let unsupported = focus.reading == FocusReading::Unavailable { reason: FocusUnavailable::Unsupported };
@@ -139,25 +143,34 @@ pub(crate) fn on_tick(state: &mut DaemonState, now: EpochMs, effects: &mut Vec<E
     }
 }
 
-/// Reads one check result.
+/// The prompt backoff and the failed retry hold even when no card is live.
+fn waits_out_a_retry(focus: &SystemFocusState) -> bool {
+    focus.slow_in_a_row >= 2 || matches!(focus.reading, FocusReading::Unavailable { reason: FocusUnavailable::Failed(_) })
+}
+
+/// Reads one check result. A result with no check in flight has no start
+/// time to measure, so it is ignored.
 pub(crate) fn on_checked(state: &mut DaemonState, check: SystemFocusCheck, now: EpochMs, effects: &mut Vec<Effect>) {
+    let Some(start) = state.system_focus.checking_since else { return };
     let live = live(state, now);
     let surface = surface_for(state.notification_access);
     let focus = &mut state.system_focus;
-    let slow = focus.checking_since.is_some_and(|start| now.since(start) > TRUSTED_CHECK_MS);
+    let slow = now.since(start) > TRUSTED_CHECK_MS;
     focus.checking_since = None;
     focus.fresh = live;
     focus.slow_in_a_row = if slow && check == SystemFocusCheck::Empty { focus.slow_in_a_row.saturating_add(1) } else { 0 };
     let poll = if focus.slow_in_a_row >= 2 { PROMPT_BACKOFF_MS } else { FOCUS_POLL_MS };
     let (reading, wait_ms) = match check {
-        SystemFocusCheck::Named(mode) => (FocusReading::On { mode }, poll),
-        SystemFocusCheck::Empty if slow => (FocusReading::Unclear, poll),
-        SystemFocusCheck::Empty => (FocusReading::Off, poll),
-        SystemFocusCheck::Failed(reason) => (FocusReading::Unavailable { reason: FocusUnavailable::Failed(reason) }, FAILED_RETRY_MS),
-        SystemFocusCheck::Unsupported => (FocusReading::Unavailable { reason: FocusUnavailable::Unsupported }, poll),
+        SystemFocusCheck::Named(mode) => (FocusReading::On { mode }, Some(poll)),
+        SystemFocusCheck::Empty if slow => (FocusReading::Unclear, Some(poll)),
+        SystemFocusCheck::Empty => (FocusReading::Off, Some(poll)),
+        SystemFocusCheck::Failed(reason) => (FocusReading::Unavailable { reason: FocusUnavailable::Failed(reason) }, Some(FAILED_RETRY_MS)),
+        SystemFocusCheck::Unsupported => (FocusReading::Unavailable { reason: FocusUnavailable::Unsupported }, None),
     };
     focus.reading = reading;
-    focus.next_check_at = now.plus_ms(wait_ms);
+    if let Some(wait_ms) = wait_ms {
+        focus.next_check_at = now.plus_ms(wait_ms);
+    }
     if surface == Surface::Native && focus.reading == FocusReading::Off && focus.missed && live {
         focus.missed = false;
         effects.push(Effect::RepostNotifications);
@@ -175,9 +188,10 @@ pub(crate) fn on_checked(state: &mut DaemonState, check: SystemFocusCheck, now: 
 mod tests {
     use super::*;
     use crate::test_support::{card, send};
-    use crate::update::{DaemonInput, Effect, FocusOutcome, SOUND_GAP_MS, update};
+    use crate::state::InfoLifetime;
+    use crate::update::{DaemonInput, Effect, FocusOutcome, HOVER_GRACE_MS, SOUND_GAP_MS, update};
     use crate::view::view;
-    use crate::wire::{AgentEvent, InputReason};
+    use crate::wire::{AgentEvent, InputReason, Kind};
 
     const FAST: i64 = 300;
     const SLOW: i64 = TRUSTED_CHECK_MS + 1;
@@ -356,9 +370,74 @@ mod tests {
         let later = 500 + SOUND_GAP_MS;
         assert!(!attention(&mut state, later, "b").contains(&Effect::PlaySound));
         assert!(view(&state, EpochMs(later)).cards.is_empty());
-        let off = check_when_due(&mut state, FAST, SystemFocusCheck::Empty);
+        let off = check_at(&mut state, later + 1, FAST, SystemFocusCheck::Empty);
         assert_eq!(count(&off, &Effect::PlaySound), 1);
-        assert_eq!(view(&state, EpochMs(later + FOCUS_POLL_MS)).cards.len(), 1);
+        assert_eq!(view(&state, EpochMs(later + 1 + FAST)).cards.len(), 1);
+    }
+
+    #[test]
+    fn the_prompt_backoff_and_the_failed_retry_outlast_an_idle_gap() {
+        let mut backoff = live_native();
+        check_at(&mut backoff, 10, SLOW, SystemFocusCheck::Empty);
+        check_when_due(&mut backoff, SLOW, SystemFocusCheck::Empty);
+        let backoff_until = next_check(&backoff);
+        handle(&mut backoff, "a", backoff_until - 1_000);
+        tick(&mut backoff, backoff_until - 900);
+        assert_eq!(next_check(&backoff), backoff_until);
+        attention(&mut backoff, backoff_until - 800, "b");
+        assert!(!tick(&mut backoff, backoff_until - 700).contains(&Effect::CheckSystemFocus));
+
+        let mut failed = live_native();
+        check_at(&mut failed, 10, FAST, SystemFocusCheck::Failed(DisplayText::new("no shortcut")));
+        let retry_at = next_check(&failed);
+        handle(&mut failed, "a", 1_000);
+        tick(&mut failed, 1_100);
+        assert_eq!(next_check(&failed), retry_at);
+        attention(&mut failed, 1_200, "b");
+        assert!(!tick(&mut failed, 1_300).contains(&Effect::CheckSystemFocus));
+    }
+
+    #[test]
+    fn an_idle_gap_makes_the_next_native_card_check_at_once() {
+        let mut state = live_native();
+        check_at(&mut state, 10, FAST, SystemFocusCheck::Empty);
+        handle(&mut state, "a", 400);
+        tick(&mut state, 500);
+        attention(&mut state, 600, "b");
+        assert!(tick(&mut state, 700).contains(&Effect::CheckSystemFocus));
+    }
+
+    #[test]
+    fn the_panel_never_sets_missed() {
+        let mut state = with_access(NotificationAccess::Denied);
+        attention(&mut state, 1, "a");
+        check_at(&mut state, 10, FAST, named("Work"));
+        tick(&mut state, 400);
+        assert!(!state.system_focus.missed);
+        let start = next_check(&state);
+        assert!(tick(&mut state, start).contains(&Effect::CheckSystemFocus));
+        assert!(!state.system_focus.missed);
+        update(&mut state, DaemonInput::NotificationAccess(NotificationAccess::Allowed { style: crate::native::AlertStyle::Banner }), EpochMs(start + 1));
+        let off = checked(&mut state, SystemFocusCheck::Empty, start + FAST);
+        assert_eq!(count(&off, &Effect::RepostNotifications), 0, "the new Native surface posts the cards itself");
+    }
+
+    #[test]
+    fn a_result_with_no_check_in_flight_changes_nothing() {
+        let mut state = live_native();
+        let before = state.system_focus.clone();
+        assert!(checked(&mut state, SystemFocusCheck::Empty, 5).is_empty());
+        assert!(checked(&mut state, named("Work"), 6).is_empty());
+        assert_eq!(state.system_focus, before);
+    }
+
+    #[test]
+    fn an_unsupported_result_leaves_the_next_check_time() {
+        let mut state = live_native();
+        check_at(&mut state, 10, FAST, named("Work"));
+        let before = next_check(&state);
+        check_when_due(&mut state, FAST, SystemFocusCheck::Unsupported);
+        assert_eq!(next_check(&state), before);
     }
 
     #[test]
@@ -391,16 +470,28 @@ mod tests {
     }
 
     #[test]
-    fn denied_held_cards_hide_the_finished_row_too() {
+    fn the_hold_never_empties_the_finished_row() {
         let mut state = with_access(NotificationAccess::Denied);
         attention(&mut state, 1, "a");
         if let Some(record) = state.sessions.get_mut(&crate::test_support::session("a")) && let Some(shown) = &mut record.card {
             shown.phase = crate::state::CardPhase::Folded;
         }
-        assert!(view(&state, EpochMs(2)).finished_row.is_empty());
-        state.system_focus.reading = FocusReading::Off;
-        state.system_focus.fresh = true;
+        assert!(held_by_focus(&state));
         assert_eq!(view(&state, EpochMs(2)).finished_row.len(), 1);
+    }
+
+    #[test]
+    fn a_denied_card_that_folds_with_focus_off_stays_in_the_finished_row() {
+        let mut state = DaemonState { info_lifetime: InfoLifetime::FoldAfter { show_ms: 1_000 }, ..with_access(NotificationAccess::Denied) };
+        send(&mut state, 1, "a", None, AgentEvent::Explicit { kind: Kind::Info, body: DisplayText::new("done") });
+        check_at(&mut state, 10, FAST, SystemFocusCheck::Empty);
+        assert_eq!(view(&state, EpochMs(10 + FAST)).cards.len(), 1);
+        let folded = 1 + 1_000 + HOVER_GRACE_MS;
+        tick(&mut state, folded);
+        tick(&mut state, folded + 1);
+        let model = view(&state, EpochMs(folded + 1));
+        assert!(model.cards.is_empty());
+        assert_eq!(model.finished_row.len(), 1);
     }
 
     #[test]

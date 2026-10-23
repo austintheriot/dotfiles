@@ -21,6 +21,7 @@ const copyOf = (source: ReturnType<typeof fakeVm>, home: string, name: string): 
   state: source.state,
   description: source.description,
   home,
+  os: source.os,
   sharing: source.sharing
 })
 

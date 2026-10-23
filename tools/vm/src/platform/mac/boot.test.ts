@@ -3,7 +3,7 @@ import {EXIT} from '../../config'
 import {LAUNCH_TIMEOUT_MS} from '../time-bounds'
 import {judgeLaunch, runnerExitError} from './boot'
 
-const LIMIT_LOG = 'Error: the number of VMs exceeds the system limit\n'
+const LIMIT_LOG = 'The number of VMs exceeds the system limit (other running VMs: pr-qa-64956-mac)\n'
 
 describe('judgeLaunch', () => {
   test('is done once tart list shows the VM running', () => {
@@ -26,6 +26,14 @@ describe('judgeLaunch', () => {
 describe('runnerExitError', () => {
   test('maps the limit text to 75', () => {
     expect(runnerExitError('pr-qa-1-mac', LIMIT_LOG).exitCode).toBe(EXIT.tempFail)
+  })
+
+  test('names the refusal line, not the last log line, when tart logs more after it', () => {
+    const error = runnerExitError('pr-qa-1-mac', `starting\n${LIMIT_LOG}shutting down\n`)
+    expect({exitCode: error.exitCode, message: error.message}).toEqual({
+      exitCode: EXIT.tempFail,
+      message: 'pr-qa-1-mac did not start: the host refused a third macOS guest: The number of VMs exceeds the system limit (other running VMs: pr-qa-64956-mac)'
+    })
   })
 
   test('maps any other exit to 69 and keeps the last log line', () => {

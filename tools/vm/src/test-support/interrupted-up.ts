@@ -94,7 +94,8 @@ const shell: UpShell = {
   freeBytes: () => 100 * 2 ** 30,
   selfPid: process.pid,
   pullDir: join(dir, 'pull'),
-  signals: PROCESS_SIGNALS
+  signals: PROCESS_SIGNALS,
+  parallelsGuests: () => []
 }
 
 await up(platform, {pr: 12, platform: 'mac'}, worktree, {window: false, audio: {mic: 'none', access: 'prompt'}}, {}, profileFor(DEFAULT_PROFILE, 'mac'), shell)

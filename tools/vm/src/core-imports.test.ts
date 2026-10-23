@@ -19,6 +19,7 @@ export const CORE_FILES = [
   'src/base-migration.ts',
   'src/lease.ts',
   'src/admission.ts',
+  'src/host-guests-core.ts',
   'src/teardown.ts',
   'src/host-paths.ts',
   'src/profile-core.ts',

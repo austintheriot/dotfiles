@@ -64,7 +64,7 @@ const upShell = (leases: StoredLease[], pullDir: string = NO_PULL_DIR) => {
     ...world,
     signals,
     admissionQueue: admission.queue,
-    shell: {...world.shell, admission: admission.admission, slots: createMemorySlots([]).store, freeBytes: () => 100 * 2 ** 30, selfPid: 4242, pullDir, signals: signals.host}
+    shell: {...world.shell, admission: admission.admission, slots: createMemorySlots([]).store, freeBytes: () => 100 * 2 ** 30, selfPid: 4242, pullDir, signals: signals.host, parallelsGuests: () => []}
   }
 }
 
@@ -351,6 +351,21 @@ async function withWorktree(body: (worktree: string) => Promise<void>): Promise<
 }
 
 describe('up', () => {
+  test('a kernel refusal at launch exits 75 and leaves no clone', async () => {
+    await withWorktree(async worktree => {
+      const tart = createFakeTart({}, {launch: 'exits-at-limit'})
+      const world = upShell([])
+      const refusal = await rejectionOf(() => up(quietPlatform(createMacHypervisor(tart.runner, tart)), MAC_12, worktree, HEADLESS, AS_SELF, MAC_DEFAULT, world.shell))
+      expect({exitCode: refusal.exitCode, message: refusal.message}).toEqual({
+        exitCode: EXIT.tempFail,
+        message: 'pr-qa-12-mac did not start: the host refused a third macOS guest: The number of VMs exceeds the system limit (other running VMs: pr-qa-64956-mac)'
+      })
+      expect([...tart.table]).toEqual([])
+      expect([...world.files.keys()]).toEqual([])
+      expect([...world.held]).toEqual([])
+    })
+  })
+
   test('deletes the VM and releases the lease it took when the launch fails', async () => {
     await withWorktree(async worktree => {
       const vms: FakeVms = new Map()

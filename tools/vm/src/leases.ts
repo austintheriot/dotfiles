@@ -1,7 +1,10 @@
 import {randomUUID} from 'node:crypto'
 import {closeSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
-import {admit, holdsGuest, planSlotRelease, runningClones, type Admit, type Slot, type WinCapacity} from './admission'
+import {admit, hostRunningClones, planSlotRelease, type Admit, type Slot, type WinCapacity} from './admission'
+import {holdsGuest, type HostGuest} from './host-guests-core'
+import {createHostGuests, installedParallelsGuests} from './host-guests'
+import type {PrlVm} from './platform/win/prlctl'
 import {RECLAIM_LIMIT, VM_LOCK_POLL_MS, VM_LOCK_TIMEOUT_MS} from './admission-budget'
 import {withAdmissionLock, type AdmissionLock} from './admission-lock'
 import {EXIT, fontsDir, PULL_DIR} from './config'
@@ -349,7 +352,15 @@ export function createLedger(): Ledger {
 
 export type UpRequest = {platform: PlatformName; pr: number; audio: Audio; window: boolean}
 export type Placement = {capacity: Capacity; winCapacity?: WinCapacity; base: (slot: number | undefined) => string}
-export type AdmissionShell = Pick<LeaseShell, 'store' | 'lock' | 'readTable'> & {admission: AdmissionLock; slots: ISlotStore; freeBytes: () => number; selfPid: number; pullDir: string}
+// parallelsGuests lists every Parallels VM on the host, Windows or not, enabled or not, because the macOS guest limit and the disk are the host's.
+export type AdmissionShell = Pick<LeaseShell, 'store' | 'lock' | 'readTable'> & {
+  admission: AdmissionLock
+  slots: ISlotStore
+  freeBytes: () => number
+  selfPid: number
+  pullDir: string
+  parallelsGuests: () => PrlVm[]
+}
 export type UpShell = LeaseShell & AdmissionShell & {signals: ISignalHost}
 
 // The VM bundles live under the home directory, so its volume is the one a clone fills.
@@ -362,7 +373,16 @@ export function hostFreeBytes(): number {
   }
 }
 
-export const FILE_UP_SHELL: UpShell = {...FILE_SHELL, admission: withAdmissionLock, slots: FILE_SLOTS, freeBytes: hostFreeBytes, selfPid: process.pid, pullDir: PULL_DIR, signals: PROCESS_SIGNALS}
+export const FILE_UP_SHELL: UpShell = {
+  ...FILE_SHELL,
+  admission: withAdmissionLock,
+  slots: FILE_SLOTS,
+  freeBytes: hostFreeBytes,
+  selfPid: process.pid,
+  pullDir: PULL_DIR,
+  signals: PROCESS_SIGNALS,
+  parallelsGuests: installedParallelsGuests()
+}
 
 type ReclaimShell = Pick<AdmissionShell, 'store' | 'lock' | 'readTable' | 'slots' | 'pullDir'>
 
@@ -453,12 +473,6 @@ const enabledVms = (hypervisors: Hypervisors): PlatformVms[] =>
     return hypervisor === undefined ? [] : [{platform, hypervisor, vms: hypervisor.listVms()}]
   })
 
-const clonesRunning = (lists: PlatformVms[]): Record<PlatformName, number> =>
-  lists.reduce((total, list) => {
-    const running = runningClones(list.platform, list.vms)
-    return {mac: total.mac + running.mac, win: total.win + running.win}
-  }, {mac: 0, win: 0})
-
 function refuseUnclaimed(id: VmId, vms: HypervisorVm[], leases: StoredLease[], caller: Caller): void {
   const claim = claimVm(id, vms, leases, caller.table, caller.owner)
   if (!claim.ok) throw new VmError(`refusing ${vmName(id)}: ${claim.reason}`, EXIT.inUse)
@@ -490,24 +504,33 @@ function abandon(vm: string, recoverable: boolean, hypervisor: IHypervisor, ledg
   )
 }
 
-export type AdmissionFacts = Pick<AdmissionShell, 'store' | 'readTable' | 'slots' | 'freeBytes'>
+export type AdmissionFacts = Pick<AdmissionShell, 'store' | 'readTable' | 'slots' | 'freeBytes' | 'parallelsGuests'>
 type Limits = Pick<Placement, 'capacity' | 'winCapacity'>
 
 // A VM that reclaim could not remove counts as holding a guest, because nothing proves it has given its guest up.
-const asOccupied = (vms: HypervisorVm[], unreclaimed: ReadonlySet<string>): HypervisorVm[] =>
+const asOccupied = <Vm extends HypervisorVm>(vms: readonly Vm[], unreclaimed: ReadonlySet<string>): Vm[] =>
   vms.map(entry => (unreclaimed.has(entry.name) && entry.state !== 'missing' ? {...entry, state: 'running'} : entry))
 
-function decide(id: VmId, owner: Owner | undefined, limits: Limits, vms: HypervisorVm[], hypervisors: Hypervisors, shell: AdmissionFacts): Admit {
+const hostGuestsOf = (hypervisors: Hypervisors, shell: AdmissionFacts): HostGuest[] => {
+  const {mac} = hypervisors
+  return createHostGuests({tart: mac === undefined ? undefined : () => mac.listVms(), parallels: shell.parallelsGuests}).list()
+}
+
+type TargetVms = {vms: HypervisorVm[]; unreclaimed: ReadonlySet<string>}
+
+function decide(id: VmId, owner: Owner | undefined, limits: Limits, target: TargetVms, hypervisors: Hypervisors, shell: AdmissionFacts): Admit {
+  const hostGuests = asOccupied(hostGuestsOf(hypervisors, shell), target.unreclaimed)
   return admit({
     id,
     capacity: limits.capacity,
     ...(limits.winCapacity === undefined ? {} : {winCapacity: limits.winCapacity}),
-    vms,
+    vms: asOccupied(target.vms, target.unreclaimed),
+    hostGuests,
     leases: shell.store.read(),
     processes: shell.readTable(),
     owner,
     slots: id.platform === 'win' ? shell.slots.read() : [],
-    disk: {freeBytes: shell.freeBytes(), runningClones: clonesRunning(enabledVms(hypervisors)), reclaimableBytes: 0}
+    disk: {freeBytes: shell.freeBytes(), runningClones: hostRunningClones(hostGuests), reclaimableBytes: 0}
   })
 }
 
@@ -519,7 +542,7 @@ export function admitRelaunch(id: VmId, vm: string, owner: Owner | undefined, li
   if (target === undefined) throw new VmError(`vm restart has no hypervisor for ${id.platform}`, EXIT.unavailable)
   const vms = target.listVms()
   if (holdsGuest(vms.find(entry => entry.name === vm)?.state ?? 'missing')) return
-  const decision = decide(id, owner, limits, vms, hypervisors, shell)
+  const decision = decide(id, owner, limits, {vms, unreclaimed: new Set()}, hypervisors, shell)
   if (decision.kind === 'refuse') throw refusal(vm, decision)
 }
 
@@ -532,7 +555,7 @@ function cloneAdmitted(admission: Admission, shell: AdmissionShell, report: Repo
   const id: VmId = {pr: request.pr, platform: request.platform}
   const vm = vmName(id)
   const vms = target.listVms()
-  const decision = decide(id, owner, placement, asOccupied(vms, admission.unreclaimed), admission.hypervisors, shell)
+  const decision = decide(id, owner, placement, {vms, unreclaimed: admission.unreclaimed}, admission.hypervisors, shell)
   if (decision.kind === 'refuse') throw refusal(vm, decision)
   const handedOver = withOwner(leaseRequestFor(request, decision.slot), owner)
   if (vms.some(entry => entry.name === vm)) replaceOldClone(target, vm)

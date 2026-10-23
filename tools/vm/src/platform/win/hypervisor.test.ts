@@ -30,7 +30,7 @@ function diskOver(store: MemoryBundleStore, regenerateMac: boolean): IFakeDisk {
       const suspended = Object.keys(files).some(name => name.endsWith('.sav'))
       const mac = regenerateMac ? '001C42FFFFFF' : pvsElement(config, 'MAC')
       const smbiosUuid = pvsElement(config, 'SourceVmUuid').replace(/[{}]/g, '').toLowerCase()
-      return {name: pvsElement(config, 'VmName'), description: pvsElement(config, 'VmDescription'), state: suspended ? 'suspended' : 'stopped', home, sharing: {...template, macAddress: mac, smbiosUuid}}
+      return {name: pvsElement(config, 'VmName'), description: pvsElement(config, 'VmDescription'), state: suspended ? 'suspended' : 'stopped', home, os: 'windows', sharing: {...template, macAddress: mac, smbiosUuid}}
     },
     remove: home => store.remove(home)
   }

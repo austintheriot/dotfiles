@@ -2,6 +2,7 @@ import {appendFileSync, existsSync, readFileSync, renameSync, utimesSync, writeF
 import {join} from 'node:path'
 import {EXIT} from '../../config'
 import {errorCode, VmError} from '../../errors'
+import type {GuestOs} from '../../host-guests-core'
 import {
   HEARTBEAT_MS,
   SCRIPT_POSTLUDE,
@@ -36,7 +37,7 @@ import {
   type PrlVm
 } from './prlctl'
 
-export type FakeVm = {uuid: string; name: string; state: PrlState; description: string; home: string; sharing: PrlSharing; window: boolean}
+export type FakeVm = {uuid: string; name: string; state: PrlState; description: string; home: string; os: GuestOs; sharing: PrlSharing; window: boolean}
 // A bundle on disk that is not registered yet, such as a `cp -c -R` copy of a base. It keeps the source's SMBIOS UUID and MAC.
 export type FakeBundle = Omit<FakeVm, 'uuid' | 'window'>
 
@@ -93,7 +94,7 @@ export function fakeVm(overrides: Partial<FakeVm> & {name: string}): FakeVm {
     smbiosUuid: uuid,
     smbiosSerial: ''
   }
-  return {uuid, state: 'stopped', description: '', home: `/vms/${overrides.name}.pvm`, sharing, window: false, ...overrides}
+  return {uuid, state: 'stopped', description: '', home: `/vms/${overrides.name}.pvm`, os: 'windows', sharing, window: false, ...overrides}
 }
 
 function bytePipe(): {sink: IByteSink; stream: ReadableStream<Uint8Array>} {
@@ -175,7 +176,7 @@ function stoppedState(state: PrlState, mode: PrlStopMode): PrlState {
   return 'stopped'
 }
 
-const toPrlVm = (vm: FakeVm): PrlVm => ({uuid: vm.uuid, name: vm.name, state: vm.state, description: vm.description, home: vm.home})
+const toPrlVm = (vm: FakeVm): PrlVm => ({uuid: vm.uuid, name: vm.name, state: vm.state, description: vm.description, home: vm.home, os: vm.os})
 
 export function fakePrlctl(seed: readonly FakeVm[], options: FakePrlctlOptions = {}): IPrlctl & {vms(): readonly FakeVm[]} {
   const vms = new Map<string, FakeVm>()

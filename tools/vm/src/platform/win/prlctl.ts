@@ -4,11 +4,12 @@ import {z} from 'zod'
 import {EXIT} from '../../config'
 import {VmError, errorText} from '../../errors'
 import {run, type RunOptions, type RunResult, type Runner} from '../../proc'
+import {parseGuestOs, type GuestOs} from '../../host-guests-core'
 import {PRLCTL_TIMEOUT_MS} from '../time-bounds'
 import {PRLCTL_EXEC_TIMEOUT_MS} from './exec-core'
 
 export type PrlState = 'stopped' | 'running' | 'suspended' | 'paused' | 'transitioning'
-export type PrlVm = {uuid: string; name: string; state: PrlState; description: string; home: string}
+export type PrlVm = {uuid: string; name: string; state: PrlState; description: string; home: string; os: GuestOs}
 export type PrlSharing = {
   hostShares: readonly {name: string; path: string; writable: boolean}[]
   switches: Readonly<Record<string, boolean>>
@@ -60,6 +61,7 @@ const PrlEntry = z
     Description: z.string(),
     State: z.string(),
     Home: z.string(),
+    OS: z.string().optional(),
     Hardware: Section.optional(),
     'Host Shared Folders': Section.optional(),
     'SMBIOS settings': z.object({'System serial number': z.string().optional()}).passthrough().optional()
@@ -113,7 +115,8 @@ const toVm = (entry: PrlEntry): PrlVm => ({
   name: entry.Name,
   state: PRL_STATES.get(entry.State) ?? 'transitioning',
   description: entry.Description,
-  home: withoutTrailingSlash(entry.Home)
+  home: withoutTrailingSlash(entry.Home),
+  os: parseGuestOs(entry.OS)
 })
 
 // Expects the output of `prlctl list -a --info --json`.

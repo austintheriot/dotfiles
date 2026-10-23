@@ -22,8 +22,25 @@ const withEntry = (json: string, change: (entry: Record<string, unknown>) => voi
 describe('parsePrlList', () => {
   test('parses a suspended VM', () => {
     expect(parsePrlList(fixture('prlctl-list-info-suspended.json'))).toEqual([
-      {uuid: '00000000-0000-4000-8000-000000000001', name: 'pr-qa-spike-win', state: 'suspended', description: '', home: '/Users/qauser/Parallels/pr-qa-spike-win.pvm'}
+      {uuid: '00000000-0000-4000-8000-000000000001', name: 'pr-qa-spike-win', state: 'suspended', description: '', home: '/Users/qauser/Parallels/pr-qa-spike-win.pvm', os: 'windows'}
     ])
+  })
+
+  test('parses the OS of a macOS guest, from a fixture whose shape comes from the Windows fixture', () => {
+    expect(parsePrlList(fixture('prlctl-list-info-macos-running.json')).map(vm => ({name: vm.name, os: vm.os, state: vm.state}))).toEqual([
+      {name: 'pr-qa-spike-macpd-base', os: 'macos', state: 'running'}
+    ])
+  })
+
+  test('an unknown Parallels OS value parses as other', () => {
+    const unknown = withEntry(fixture('prlctl-list-info-stopped.json'), entry => (entry['OS'] = 'freebsd'))
+    const absent = withEntry(fixture('prlctl-list-info-stopped.json'), entry => delete entry['OS'])
+    expect([...parsePrlList(unknown), ...parsePrlList(absent)].map(vm => vm.os)).toEqual(['other', 'other'])
+  })
+
+  test('parses a Linux distribution as linux', () => {
+    const json = withEntry(fixture('prlctl-list-info-stopped.json'), entry => (entry['OS'] = 'ubuntu'))
+    expect(parsePrlList(json).map(vm => vm.os)).toEqual(['linux'])
   })
 
   test('parses the running and stopped states', () => {

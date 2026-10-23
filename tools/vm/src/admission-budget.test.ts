@@ -2,7 +2,7 @@ import {describe, expect, test} from 'bun:test'
 import {readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {ADMISSION_LISTS, ADMISSION_WAIT_MS, HOLDER_BUDGET_MS, HOLDER_WORST_CASE_MS, RECLAIM_LIMIT, VM_LOCK_POLL_MS, VM_LOCK_TIMEOUT_MS} from './admission-budget'
-import {AGENT_PROBE_TIMEOUT_MS, LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from './platform/time-bounds'
+import {AGENT_PROBE_TIMEOUT_MS, LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS, PRLCTL_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from './platform/time-bounds'
 
 const README = readFileSync(join(import.meta.dir, '..', 'README.md'), 'utf8')
 
@@ -12,15 +12,16 @@ describe('the admission budget', () => {
   test('counts each step a vm up can take under the admission lock, at its bound', () => {
     expect(HOLDER_BUDGET_MS).toEqual({
       vmLockWaits: 2 * (VM_LOCK_TIMEOUT_MS + VM_LOCK_POLL_MS),
-      lists: 7 * TART_LIST_TIMEOUT_MS,
+      lists: 6 * TART_LIST_TIMEOUT_MS,
+      censusParallelsList: PRLCTL_TIMEOUT_MS,
       reclaims: RECLAIM_LIMIT * (TART_LIST_TIMEOUT_MS + TART_STOP_TIMEOUT_MS + TART_DELETE_TIMEOUT_MS + TART_LIST_TIMEOUT_MS),
       replaceOldClone: TART_DELETE_TIMEOUT_MS + TART_LIST_TIMEOUT_MS,
       clone: TART_CLONE_TIMEOUT_MS,
       launch: LAUNCH_TIMEOUT_MS + LAUNCH_POLL_MS + TART_LIST_TIMEOUT_MS,
       abandon: TART_STOP_TIMEOUT_MS + TART_DELETE_TIMEOUT_MS + TART_LIST_TIMEOUT_MS
     })
-    expect(ADMISSION_LISTS).toBe(7)
-    expect(HOLDER_WORST_CASE_MS).toBe(1_141_000)
+    expect(ADMISSION_LISTS).toBe(6)
+    expect(HOLDER_WORST_CASE_MS).toBe(1_171_000)
     expect(ADMISSION_WAIT_MS).toBe(HOLDER_WORST_CASE_MS + 60_000)
   })
 })

@@ -23,7 +23,8 @@ import {
 import {baseName, vmName, type VmId} from './naming'
 import {ADMISSION_WAIT_MS, HOLDER_WORST_CASE_MS, RECLAIM_LIMIT, VM_LOCK_POLL_MS, VM_LOCK_TIMEOUT_MS} from './admission-budget'
 import {createMacHypervisor} from './platform/mac/hypervisor'
-import {LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from './platform/time-bounds'
+import {fakePrlctl, fakeVm, type FakeVm} from './platform/win/fake-prlctl'
+import {LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS, PRLCTL_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from './platform/time-bounds'
 import type {Hypervisors, IHypervisor} from './platform/types'
 import {createFakeTart, type TartFailures} from './test-support/fake-tart'
 import {createMemoryHypervisor} from './test-support/memory-hypervisor'
@@ -78,13 +79,14 @@ type SetupOptions = {
   tart?: Partial<TartFailures>
   others?: Hypervisors
   pullDir?: string
+  parallels?: FakeVm[]
 }
 
 const NO_PULL_DIR = join(tmpdir(), 'vm-leases-test-no-pull-dir')
 
 // afterFirstRead runs right after prepareLease takes its first snapshot, so a test can act as another session in that gap.
 function setup(vms: Record<string, VmState>, leases: StoredLease[], options: SetupOptions = {owner: SELF}) {
-  const {owner, freshTable = TABLE, afterFirstRead, freeBytes = 100 * GB, slots = [], placement = MAC_PLACEMENT, tart: failures = {}, others = {}, pullDir = NO_PULL_DIR} = options
+  const {owner, freshTable = TABLE, afterFirstRead, freeBytes = 100 * GB, slots = [], placement = MAC_PLACEMENT, tart: failures = {}, others = {}, pullDir = NO_PULL_DIR, parallels = []} = options
   const tart = createFakeTart(vms, failures)
   const hypervisor = createMacHypervisor(tart.runner, tart)
   const reads = {count: 0}
@@ -96,7 +98,8 @@ function setup(vms: Record<string, VmState>, leases: StoredLease[], options: Set
   const admission = createMemoryAdmission()
   const slotStore = createMemorySlots(slots)
   const sinks = collectingReport()
-  const shell = {store: store.store, lock: lock.lock, readTable: () => freshTable, admission: admission.admission, slots: slotStore.store, freeBytes: () => freeBytes, selfPid: ADMITTER.pid, pullDir}
+  const prlctl = fakePrlctl(parallels)
+  const shell = {store: store.store, lock: lock.lock, readTable: () => freshTable, admission: admission.admission, slots: slotStore.store, freeBytes: () => freeBytes, selfPid: ADMITTER.pid, pullDir, parallelsGuests: () => prlctl.list()}
   const prepareAs = (request: UpRequest, onHypervisor: IHypervisor = hypervisor) => prepareLease(request, () => owner, {...others, ...on(request.platform, onHypervisor)}, placement, shell, sinks.report)
   const prepare = (pr: number) => prepareAs(macRequest(pr))
   return {tart, hypervisor, store, lock, admission, slots: slotStore, sinks, shell, prepare, prepareAs}
@@ -270,7 +273,7 @@ describe('prepareLease admits under one host lock', () => {
     const world = setup({'pr-qa-1-mac': 'running', 'pr-qa-2-mac': 'running'}, [stored(macLease(1, OTHER)), stored(macLease(2, OTHER))])
     const refusal = await rejectionOf(() => world.prepare(3))
     expect(refusal.exitCode).toBe(EXIT.tempFail)
-    expect(refusal.message).toContain('pr-qa-1-mac (owner pid 200 (claude))')
+    expect(refusal.message).toContain('pr-qa-1-mac (tart, owner pid 200 (claude))')
     expect([...world.tart.table.keys()]).toEqual(['pr-qa-1-mac', 'pr-qa-2-mac'])
     expect(heldLeases(world)).toEqual([stored(macLease(1, OTHER)), stored(macLease(2, OTHER))])
   })
@@ -347,7 +350,7 @@ describe('prepareLease admits under one host lock', () => {
     expect(outcomes.map(outcome => outcome.status)).toEqual(['fulfilled', 'rejected'])
     const refusal = outcomes[1]?.status === 'rejected' ? outcomes[1].reason : undefined
     expect(refusal instanceof VmError ? refusal.exitCode : refusal).toBe(EXIT.tempFail)
-    expect(refusal instanceof VmError ? refusal.message : '').toContain('pr-qa-1-mac (owner pid 100 (claude))')
+    expect(refusal instanceof VmError ? refusal.message : '').toContain('pr-qa-1-mac (tart, owner pid 100 (claude))')
     expect(world.tart.launched.map(entry => entry.vm)).toEqual(['pr-qa-1-mac'])
     expect([...world.tart.table]).toEqual([
       ['pr-qa-5-mac', 'running'],
@@ -466,11 +469,34 @@ describe('prepareLease on every enabled platform', () => {
 
   test('counts the headroom of running win clones in the disk check of a mac up', async () => {
     const win = createMemoryHypervisor({'pr-qa-7-win': 'running', 'pr-qa-8-win': 'running'})
-    const world = setup({}, [], {owner: SELF, freeBytes: 15 * GB, others: {win: win.hypervisor}})
+    const parallels = [fakeVm({name: 'pr-qa-7-win', state: 'running'}), fakeVm({name: 'pr-qa-8-win', state: 'running'})]
+    const world = setup({}, [], {owner: SELF, freeBytes: 15 * GB, others: {win: win.hypervisor}, parallels})
     const refusal = await rejectionOf(() => world.prepare(1))
     expect(refusal.exitCode).toBe(EXIT.ioErr)
     expect(refusal.message).toContain('less 10.0 GB of headroom')
     expect([...world.tart.table]).toEqual([])
+  })
+
+  test('a mac up counts the headroom of two running win clones', async () => {
+    const parallels = [fakeVm({name: 'pr-qa-7-win', state: 'running'}), fakeVm({name: 'pr-qa-8-win', state: 'running'})]
+    const world = setup({}, [], {owner: SELF, freeBytes: 15 * GB, parallels})
+    const refusal = await rejectionOf(() => world.prepare(1))
+    expect(refusal.exitCode).toBe(EXIT.ioErr)
+    expect(refusal.message).toContain('less 10.0 GB of headroom')
+    expect([...world.tart.table]).toEqual([])
+    expect(heldLeases(world)).toEqual([])
+  })
+
+  test('a running Parallels macOS guest takes a guest of the limit in a mac up, so a third guest is refused with 75 before any clone', async () => {
+    const parallels = [fakeVm({name: 'pr-qa-spike-macpd-base', os: 'macos', state: 'running'}), fakeVm({name: 'pr-qa-5-win', state: 'running'})]
+    const world = setup({'pr-qa-5-mac': 'running'}, [stored(macLease(5, OTHER))], {owner: SELF, parallels})
+    const refusal = await rejectionOf(() => world.prepare(1))
+    expect(refusal.exitCode).toBe(EXIT.tempFail)
+    expect(refusal.message).toBe(
+      'refusing pr-qa-1-mac: the host already runs 2 macOS guests, its limit: pr-qa-5-mac (tart, owner pid 200 (claude)), pr-qa-spike-macpd-base (parallels, owner unknown). Retry when one stops'
+    )
+    expect([...world.tart.table]).toEqual([['pr-qa-5-mac', 'running']])
+    expect(heldLeases(world)).toEqual([stored(macLease(5, OTHER))])
   })
 
   test('refuses with 69 when no hypervisor serves the requested platform', async () => {
@@ -681,13 +707,26 @@ describe('the reclaims of one admission', () => {
         return world.shell.lock.hold(id, body)
       }
     }
-    const refusal = await rejectionOf(() => prepareLease(macRequest(7), () => SELF, {mac: launching, win}, MAC_PLACEMENT, {...world.shell, lock: countingLock}, world.sinks.report))
+    const census = {parallelsLists: 0}
+    const countingCensus = () => {
+      census.parallelsLists += 1
+      return world.shell.parallelsGuests()
+    }
+    const refusal = await rejectionOf(() => prepareLease(macRequest(7), () => SELF, {mac: launching, win}, MAC_PLACEMENT, {...world.shell, lock: countingLock, parallelsGuests: countingCensus}, world.sinks.report))
     expect(refusal.exitCode).toBe(EXIT.unavailable)
     const outsideLaunch = [...world.tart.bounds.slice(0, launchWindow.from), ...world.tart.bounds.slice(launchWindow.to), ...winTart.bounds]
     const boundOf = (verb: string) => outsideLaunch.filter(bound => bound.verb === verb).length
-    expect({list: boundOf('list'), stop: boundOf('stop'), delete: boundOf('delete'), clone: boundOf('clone'), holds: holds.count}).toEqual({list: 13, stop: 3, delete: 4, clone: 1, holds: 2})
+    expect({list: boundOf('list'), stop: boundOf('stop'), delete: boundOf('delete'), clone: boundOf('clone'), holds: holds.count, parallelsLists: census.parallelsLists}).toEqual({
+      list: 12,
+      stop: 3,
+      delete: 4,
+      clone: 1,
+      holds: 2,
+      parallelsLists: 1
+    })
     const spentMs =
       outsideLaunch.reduce((total, bound) => total + (bound.timeoutMs ?? Number.NaN), 0) +
+      census.parallelsLists * PRLCTL_TIMEOUT_MS +
       (LAUNCH_TIMEOUT_MS + LAUNCH_POLL_MS + TART_LIST_TIMEOUT_MS) +
       holds.count * (VM_LOCK_TIMEOUT_MS + VM_LOCK_POLL_MS)
     expect(spentMs).toBe(HOLDER_WORST_CASE_MS)

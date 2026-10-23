@@ -29,7 +29,7 @@ const MAC_GUEST_LIMIT = 2
 
 const LOGS: Record<TartFailures['launch'], string> = {
   works: '',
-  'exits-at-limit': 'Error: the number of VMs exceeds the system limit\n',
+  'exits-at-limit': 'The number of VMs exceeds the system limit (other running VMs: pr-qa-64956-mac)\n',
   exits: 'Error: the disk image of the VM is locked\n',
   hangs: ''
 }

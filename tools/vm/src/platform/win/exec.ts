@@ -287,8 +287,9 @@ export async function winExec(deps: RunDeps & {sleep: (ms: number) => Promise<vo
     throw failure
   }
   const stopNote = finished ? undefined : await stopRun(deps, uuid, request.share, runId)
-  await Promise.allSettled(launcherCalls)
+  // The folder goes before the wait: a launcher call that the guest receives late then finds no folder and runs nothing.
   deps.files.remove(run.dir)
+  await Promise.allSettled(launcherCalls)
   if (stopNote !== undefined) request.stderr(encoder.encode(`${stopNote}\n`))
 
   if (request.signal.aborted) return abortedOutcome(request.signal)

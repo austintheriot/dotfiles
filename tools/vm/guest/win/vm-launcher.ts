@@ -2,9 +2,12 @@ import {dlopen, FFIType, ptr} from 'bun:ffi'
 import {closeSync, existsSync, fstatSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {EXIT} from '../../src/config'
-import {errorText} from '../../src/errors'
+import {errorCode, errorText} from '../../src/errors'
 import {
   HEARTBEAT_MS,
+  elevatedMayRegister,
+  exitRecordFrom,
+  heartbeatAfterFailure,
   launcherExitCode,
   parseLauncherArgv,
   parseLauncherRecord,
@@ -13,6 +16,7 @@ import {
   renderLauncherRecord,
   runFiles,
   stopDecision,
+  taskFinished,
   type ExitRecord,
   type LauncherRecord,
   type RunFiles,
@@ -108,15 +112,15 @@ function writeLauncherRecord(kernel: Kernel, files: RunFiles): void {
 }
 
 // The heartbeat is a write, not a utimes call, because the host stamps its own clock on a guest write.
-// A failed write means the host removed the run folder, so the launcher exits, and the job ends the command.
-function startHeartbeat(status: string): Timer {
+// When the host removed the run folder, the launcher exits, and the job ends the command.
+function startHeartbeat(files: RunFiles): Timer {
   const beat = {count: 0}
   return setInterval(() => {
     beat.count += 1
     try {
-      writeFileSync(status, `started ${beat.count}\n`)
-    } catch {
-      process.exit(EXIT.unavailable)
+      writeFileSync(files.status, `started ${beat.count}\n`)
+    } catch (error) {
+      if (heartbeatAfterFailure({errorCode: errorCode(error), runFolderExists: existsSync(files.dir)}) === 'exit') process.exit(EXIT.unavailable)
     }
   }, HEARTBEAT_MS)
 }
@@ -131,7 +135,7 @@ async function runPwsh(kernel: Kernel, files: RunFiles): Promise<ExitRecord> {
     const spawnCode = await child.exited
     const codeFile = existsSync(files.code) ? readFileSync(files.code, 'utf8') : undefined
     const exit = launcherExitCode({processCode: processCode(), codeFile, spawnCode})
-    return {guestCode: exit.guestCode, stdoutBytes: fstatSync(stdout).size, stderrBytes: fstatSync(stderr).size, ...(exit.truncated ? {truncated: true} : {})}
+    return exitRecordFrom(exit, {stdoutBytes: fstatSync(stdout).size, stderrBytes: fstatSync(stderr).size})
   } finally {
     for (const fd of [stdin, stdout, stderr]) if (typeof fd === 'number') closeSync(fd)
   }
@@ -144,7 +148,7 @@ async function runStandard(shareRoot: string, runId: RunId): Promise<number> {
   const kernel = loadKernel32()
   if (!createStatus(kernel, files.status)) return 0
   writeFileSync(files.status, 'started 0\n')
-  const heartbeat = startHeartbeat(files.status)
+  const heartbeat = startHeartbeat(files)
   try {
     writeLauncherRecord(kernel, files)
     joinKillOnCloseJob(kernel)
@@ -202,17 +206,16 @@ const taskXml = (user: string, shareRoot: string, runId: RunId) => `<?xml versio
 </Task>
 `
 
-// A task stays registered after its run ends, so each elevated start deletes the tasks whose run has an exit file or is gone.
 function deleteFinishedTasks(shareRoot: string): void {
   for (const runId of parseTaskRunIds(schtasks(['/Query', '/FO', 'CSV', '/NH']))) {
     const files = runFiles(shareRoot, runId)
-    if (existsSync(files.exit) || !existsSync(files.dir)) schtasks(['/Delete', '/TN', runId, '/F'])
+    if (taskFinished({exitExists: existsSync(files.exit), dirExists: existsSync(files.dir)})) schtasks(['/Delete', '/TN', runId, '/F'])
   }
 }
 
 function runElevated(shareRoot: string, runId: RunId): number {
   const files = runFiles(shareRoot, runId)
-  if (existsSync(files.status)) return 0
+  if (!elevatedMayRegister({dirExists: existsSync(files.dir), statusExists: existsSync(files.status)})) return 0
   deleteFinishedTasks(shareRoot)
   const xmlPath = join(process.env.SystemRoot ?? 'C:\\Windows', 'Temp', `${runId}.xml`)
   writeFileSync(xmlPath, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(taskXml(desktopUser(), shareRoot, runId), 'utf16le')]))

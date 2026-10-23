@@ -97,6 +97,13 @@ export const SWEEP_HEARTBEAT_AGE_MS = 5 * HEARTBEAT_MS + VISIBILITY_DELAY_MS
 
 export type ExitRecord = {guestCode: number; stdoutBytes: number; stderrBytes: number; truncated?: true}
 
+export const exitRecordFrom = (exit: {guestCode: number; truncated: boolean}, sizes: {stdoutBytes: number; stderrBytes: number}): ExitRecord => ({
+  guestCode: exit.guestCode,
+  stdoutBytes: sizes.stdoutBytes,
+  stderrBytes: sizes.stderrBytes,
+  ...(exit.truncated ? {truncated: true} : {})
+})
+
 export const renderExitRecord = (record: ExitRecord): string =>
   `${JSON.stringify({code: record.guestCode, stdoutBytes: record.stdoutBytes, stderrBytes: record.stderrBytes, ...(record.truncated === true ? {truncated: true} : {})})}\n`
 
@@ -236,6 +243,17 @@ export const parseTaskRunIds = (csv: string): RunId[] =>
     return runId === undefined ? [] : [runId]
   })
 
+// A task stays registered after its run ends, so each elevated start deletes the tasks whose run has an exit file or is gone.
+export const taskFinished = (run: {exitExists: boolean; dirExists: boolean}): boolean => run.exitExists || !run.dirExists
+
+// The launcher never creates the run folder, so a call that arrives after the host removed it registers nothing.
+export const elevatedMayRegister = (run: {dirExists: boolean; statusExists: boolean}): boolean => run.dirExists && !run.statusExists
+
+export type HeartbeatWriteFailure = {errorCode: string | undefined; runFolderExists: boolean}
+
+// Only a removed run folder means the host gave up on the run. A share hiccup must not end a live command.
+export const heartbeatAfterFailure = (failure: HeartbeatWriteFailure): 'exit' | 'retry' => (failure.errorCode === 'ENOENT' && !failure.runFolderExists ? 'exit' : 'retry')
+
 export type HeartbeatWatch = {statusMs: number; seenSince: number; lastPollAt: number}
 
 // A poll gap longer than one heartbeat means vm itself was not watching (a Mac sleep, a blocked process), so it proves nothing.
@@ -272,8 +290,9 @@ export const stopDecision = (record: LauncherRecord | undefined, running: {creat
 
 export type StaleLook = {runId: RunId; statusMs: number | undefined}
 
-// Right after a Mac wake a live heartbeat looks hours old for up to one heartbeat, so one look is not enough to delete a run.
-export const SWEEP_CONFIRM_GAP_MS = 2 * HEARTBEAT_MS
+// Right after a Mac wake a live heartbeat looks hours old, and Task 8 measured guest exec calls failing for 7 s after a resume,
+// so the second look waits 10 s: that stall plus one heartbeat, with a margin.
+export const SWEEP_CONFIRM_GAP_MS = Math.max(2 * HEARTBEAT_MS, 10_000)
 
 export const confirmedStaleRuns = (first: {at: number; runs: readonly StaleLook[]}, second: {at: number; runs: readonly StaleLook[]; vmRunning: boolean}): RunId[] => {
   if (!second.vmRunning || second.at - first.at < SWEEP_CONFIRM_GAP_MS) return []

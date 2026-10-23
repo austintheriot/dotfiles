@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {EXIT, GUEST_CODE_OUT_OF_RANGE} from '../../config'
 import {VmError} from '../../errors'
 import {vmErrorFrom} from '../../test-support/vm-error'
-import {newRunId, runFiles, type CommandBody} from './exec-core'
+import {HEARTBEAT_MS, newRunId, runFiles, type CommandBody} from './exec-core'
 import {EXEC_STDOUT_CLOSED, LAUNCHER_PATH, ReaderClosedError, runToExit, winExec} from './exec'
 import {FAKE_EFFECTS_FILE, fakePrlctl, fakeTime, fakeVm, launcherModel, memoryGuest, type ExecFlake, type FakeCommand, type FakeCommandCall} from './fake-prlctl'
 import {fileShareFiles} from './share'
@@ -37,6 +37,8 @@ type WorldOptions = {
   execFlake?: (call: number) => ExecFlake | undefined
   startDelayMs?: number
   randomBytes?: (count: number) => Uint8Array
+  // The guest receives this prlctl exec call deliverAfterMs late, and the host sees it return returnAfterMs after that.
+  lateCall?: {call: number; deliverAfterMs: number; returnAfterMs: number}
 }
 
 function world(options: WorldOptions = {}) {
@@ -50,7 +52,19 @@ function world(options: WorldOptions = {}) {
   const model = launcherModel({time, shares: [share], commands, ...(options.startDelayMs === undefined ? {} : {startDelayMs: options.startDelayMs})})
   const vm = fakeVm({name: 'pr-qa-1-win', state: 'running'})
   const prlctl = fakePrlctl([vm], {guest: memoryGuest({programs: {[LAUNCHER_PATH]: model.program}}), ...(options.execFlake === undefined ? {} : {execFlake: options.execFlake})})
-  const deps = {prlctl, files: fileShareFiles(xferRoot), clock: time.clock, randomBytes: options.randomBytes ?? countingBytes(), sleep: time.sleep, sleepSync: time.sleepSync}
+  const execCalls = {count: 0}
+  const late = options.lateCall
+  const lateExec: typeof prlctl.exec = (uuid, user, argv, stdin) => {
+    execCalls.count += 1
+    if (late === undefined || execCalls.count !== late.call) return prlctl.exec(uuid, user, argv, stdin)
+    return new Promise(resolve =>
+      time.at(time.clock() + late.deliverAfterMs, () => {
+        const result = prlctl.exec(uuid, user, argv, stdin)
+        time.at(time.clock() + late.returnAfterMs, () => resolve(result))
+      })
+    )
+  }
+  const deps = {prlctl: {...prlctl, exec: lateExec}, files: fileShareFiles(xferRoot), clock: time.clock, randomBytes: options.randomBytes ?? countingBytes(), sleep: time.sleep, sleepSync: time.sleepSync}
 
   const exec = async (body: string, extra: {stdin?: Uint8Array; token?: 'standard' | 'elevated'; signal?: AbortSignal; onStdout?: (bytes: Uint8Array) => void} = {}) => {
     const stdout: number[] = []
@@ -184,6 +198,26 @@ describe('winExec', () => {
     expect(env.model.liveRuns()).toEqual([])
   })
 
+  test('a launcher delivered after abort runs nothing', async () => {
+    const env = world({commands: () => ({code: 0, stdout: 'ran\n'}), lateCall: {call: 1, deliverAfterMs: 20_000, returnAfterMs: 1000}})
+    const controller = new AbortController()
+    const reason = new Error('SIGINT')
+    env.time.at(env.start + 1000, () => controller.abort(reason))
+    const done = {settled: false}
+    const pending = env.exec('New-Item marker', {signal: controller.signal}).then(
+      () => undefined,
+      (caught: unknown) => caught
+    ).finally(() => {
+      done.settled = true
+    })
+    while (!done.settled) await env.time.sleep(500)
+    expect(await pending).toBe(reason)
+    await env.time.sleep(5 * HEARTBEAT_MS)
+    expect(env.effects()).toEqual([])
+    expect(env.model.liveRuns()).toEqual([])
+    expect(env.runDirs()).toEqual([])
+  })
+
   test('an elevated exec runs through the scheduled task, and stop deletes the task', async () => {
     const seen: boolean[] = []
     const env = world({commands: ({elevated}) => (seen.push(elevated), {code: 0, durationMs: 600_000, stdout: 'admin\n'})})
@@ -239,7 +273,7 @@ describe('winExec when the VM or the host stops', () => {
   })
 
   test('a sweep deletes a running-state run whose status time stays the same across two looks', async () => {
-    const env = world({commands: ({body}) => ({code: 0, durationMs: body === 'quick' ? 500 : 6000})})
+    const env = world({commands: ({body}) => ({code: 0, durationMs: body === 'quick' ? 500 : 12_000})})
     const silent = newRunId(() => new Uint8Array(16).fill(5))
     seedRun(env.share.hostDir, silent, {'cmd.ps1': '', status: 'started 9\n'}, env.start - 3_600_000)
     await env.exec('quick')
@@ -294,6 +328,22 @@ describe('winExec when the VM or the host stops', () => {
     expect(error instanceof VmError ? error.exitCode : undefined).toBe(EXIT.unavailable)
     expect(error instanceof VmError ? error.message : '').toContain('was lost')
     expect(env.runDirs()).toEqual([])
+  })
+})
+
+describe('the launcher model', () => {
+  test('a launcher whose run folder is removed exits at its next heartbeat', () => {
+    const env = world({commands: () => ({code: 0, durationMs: 600_000})})
+    const runId = newRunId(() => new Uint8Array(16).fill(6))
+    const run = runFiles(env.share.hostDir, runId)
+    seedRun(env.share.hostDir, runId, {'cmd.ps1': ''}, env.start)
+    env.prlctl.execSync(env.vm.uuid, 'desktop', [LAUNCHER_PATH, env.share.guestUnc, runId, 'standard'])
+    env.time.sleepSync(HEARTBEAT_MS)
+    expect(env.model.liveRuns()).toEqual([runId])
+    rmSync(run.dir, {recursive: true})
+    env.time.sleepSync(HEARTBEAT_MS)
+    expect(env.model.liveRuns()).toEqual([])
+    expect(existsSync(run.dir)).toBe(false)
   })
 })
 

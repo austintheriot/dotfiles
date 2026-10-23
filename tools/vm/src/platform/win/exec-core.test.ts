@@ -10,11 +10,15 @@ import {
   SCRIPT_PRELUDE,
   SHARE_INBOX_DIR,
   START_DEADLINE_MS,
+  SWEEP_CONFIRM_GAP_MS,
   SWEEP_EXITED_AGE_MS,
   SWEEP_HEARTBEAT_AGE_MS,
   VISIBILITY_DELAY_MS,
   commandScript,
   confirmedStaleRuns,
+  elevatedMayRegister,
+  exitRecordFrom,
+  heartbeatAfterFailure,
   heartbeatStale,
   launcherExitCode,
   mapGuestExit,
@@ -30,6 +34,7 @@ import {
   runState,
   stopDecision,
   sweepable,
+  taskFinished,
   watchHeartbeat,
   type RunId,
   type RunState
@@ -386,6 +391,35 @@ describe('the launcher protocol', () => {
     expect(runState({status: 'started', exit: renderExitRecord(record)})).toEqual({kind: 'exited', record})
   })
 
+  test('a heartbeat write that fails because the run folder is gone ends the launcher', () => {
+    expect(heartbeatAfterFailure({errorCode: 'ENOENT', runFolderExists: false})).toBe('exit')
+  })
+
+  test('any other heartbeat write failure is retried at the next heartbeat', () => {
+    expect(heartbeatAfterFailure({errorCode: 'EBUSY', runFolderExists: true})).toBe('retry')
+    expect(heartbeatAfterFailure({errorCode: 'EIO', runFolderExists: false})).toBe('retry')
+    expect(heartbeatAfterFailure({errorCode: 'ENOENT', runFolderExists: true})).toBe('retry')
+    expect(heartbeatAfterFailure({errorCode: undefined, runFolderExists: false})).toBe('retry')
+  })
+
+  test('a scheduled task is finished when its run has an exit file or no run folder', () => {
+    expect(taskFinished({exitExists: true, dirExists: true})).toBe(true)
+    expect(taskFinished({exitExists: false, dirExists: false})).toBe(true)
+    expect(taskFinished({exitExists: false, dirExists: true})).toBe(false)
+  })
+
+  test('the elevated launcher registers a task only for a run folder with no status', () => {
+    expect(elevatedMayRegister({dirExists: true, statusExists: false})).toBe(true)
+    expect(elevatedMayRegister({dirExists: true, statusExists: true})).toBe(false)
+    expect(elevatedMayRegister({dirExists: false, statusExists: false})).toBe(false)
+  })
+
+  test('the exit record carries the truncated mark only for a truncated code', () => {
+    const sizes = {stdoutBytes: 3, stderrBytes: 4}
+    expect(exitRecordFrom({guestCode: 1603, truncated: false}, sizes)).toEqual({guestCode: 1603, stdoutBytes: 3, stderrBytes: 4})
+    expect(exitRecordFrom({guestCode: 67, truncated: true}, sizes)).toEqual({guestCode: 67, stdoutBytes: 3, stderrBytes: 4, truncated: true})
+  })
+
   test('parseTaskRunIds keeps only scheduled tasks named by a run id', () => {
     const other = newRunId(seededBytes(10))
     const csv = [`"\\${runId}","N/A","Ready"`, '"\\Microsoft\\Windows\\Defrag","N/A","Ready"', `"\\${other}","N/A","Running"`, '', `"\\vm-nothex","N/A","Ready"`].join('\r\n')
@@ -459,11 +493,16 @@ describe('confirmedStaleRuns', () => {
   ]
 
   test('a run whose status time stays the same across two looks far enough apart is confirmed', () => {
-    expect(confirmedStaleRuns({at: 0, runs: looks(5, 5)}, {at: 2 * HEARTBEAT_MS, runs: looks(5, 9), vmRunning: true})).toEqual([first])
+    expect(confirmedStaleRuns({at: 0, runs: looks(5, 5)}, {at: SWEEP_CONFIRM_GAP_MS, runs: looks(5, 9), vmRunning: true})).toEqual([first])
   })
 
-  test('looks closer than two heartbeats confirm nothing', () => {
-    expect(confirmedStaleRuns({at: 0, runs: looks(5, 5)}, {at: 2 * HEARTBEAT_MS - 1, runs: looks(5, 5), vmRunning: true})).toEqual([])
+  test('looks closer than the confirm gap confirm nothing', () => {
+    expect(confirmedStaleRuns({at: 0, runs: looks(5, 5)}, {at: SWEEP_CONFIRM_GAP_MS - 1, runs: looks(5, 5), vmRunning: true})).toEqual([])
+  })
+
+  test('the confirm gap outlasts the 7 s guest stall measured after a resume, plus one heartbeat', () => {
+    expect(SWEEP_CONFIRM_GAP_MS).toBe(Math.max(2 * HEARTBEAT_MS, 10_000))
+    expect(confirmedStaleRuns({at: 0, runs: looks(5, 5)}, {at: 8000, runs: looks(5, 5), vmRunning: true})).toEqual([])
   })
 
   test('a VM that is not running at the second look confirms nothing', () => {

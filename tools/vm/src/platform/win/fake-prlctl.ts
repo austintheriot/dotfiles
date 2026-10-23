@@ -1,11 +1,14 @@
 import {appendFileSync, existsSync, readFileSync, renameSync, utimesSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {EXIT} from '../../config'
-import {VmError} from '../../errors'
+import {errorCode, VmError} from '../../errors'
 import {
   HEARTBEAT_MS,
   SCRIPT_POSTLUDE,
   SCRIPT_PRELUDE,
+  elevatedMayRegister,
+  exitRecordFrom,
+  heartbeatAfterFailure,
   launcherExitCode,
   parseLauncherArgv,
   parseLauncherRecord,
@@ -13,6 +16,7 @@ import {
   renderLauncherRecord,
   runFiles,
   stopDecision,
+  taskFinished,
   type RunFiles,
   type RunId
 } from './exec-core'
@@ -394,16 +398,22 @@ export function launcherModel(setup: {time: FakeTime; shares: readonly FakeShare
   const finish = (files: RunFiles, command: FakeCommand, late: Uint8Array) => {
     if (command.ending !== 'explicit-exit') replace(files.code, `${command.code}`)
     const exit = launcherExitCode({processCode: command.code, codeFile: existsSync(files.code) ? readFileSync(files.code, 'utf8') : undefined, spawnCode: command.code & 0xff})
-    const record = renderExitRecord({guestCode: exit.guestCode, stdoutBytes: sizeOf(files.stdout) + late.length, stderrBytes: sizeOf(files.stderr), ...(exit.truncated ? {truncated: true} : {})})
-    replace(`${files.exit}.tmp`, record)
+    replace(`${files.exit}.tmp`, renderExitRecord(exitRecordFrom(exit, {stdoutBytes: sizeOf(files.stdout) + late.length, stderrBytes: sizeOf(files.stderr)})))
     renameSync(`${files.exit}.tmp`, files.exit)
     stamp(files.exit)
   }
 
-  const heartbeat = (files: RunFiles, run: {cancelled: boolean}, count: number) => {
-    if (run.cancelled || !existsSync(files.dir) || existsSync(files.exit)) return
-    replace(files.status, `started ${count}\n`)
-    setup.time.at(setup.time.clock() + HEARTBEAT_MS, () => heartbeat(files, run, count + 1))
+  const heartbeat = (files: RunFiles, runId: string, run: {cancelled: boolean}, count: number) => {
+    if (run.cancelled || existsSync(files.exit)) return
+    try {
+      replace(files.status, `started ${count}\n`)
+    } catch (error) {
+      if (heartbeatAfterFailure({errorCode: errorCode(error), runFolderExists: existsSync(files.dir)}) === 'exit') {
+        end(runId)
+        return
+      }
+    }
+    setup.time.at(setup.time.clock() + HEARTBEAT_MS, () => heartbeat(files, runId, run, count + 1))
   }
 
   const start = (share: FakeShare, files: RunFiles, runId: string, elevated: boolean) => {
@@ -422,11 +432,15 @@ export function launcherModel(setup: {time: FakeTime; shares: readonly FakeShare
     const command = setup.commands({body, stdin, elevated})
     append(files.stdout, bytesOf(command.stdout))
     append(files.stderr, bytesOf(command.stderr))
-    setup.time.at(setup.time.clock() + HEARTBEAT_MS, () => heartbeat(files, run, 1))
+    setup.time.at(setup.time.clock() + HEARTBEAT_MS, () => heartbeat(files, runId, run, 1))
     const late = bytesOf(command.lateStdout)
     const endAt = setup.time.clock() + (command.durationMs ?? DEFAULT_DURATION_MS)
     setup.time.at(endAt, () => {
-      if (run.cancelled || !existsSync(files.dir)) return
+      if (run.cancelled) return
+      if (!existsSync(files.dir)) {
+        end(runId)
+        return
+      }
       finish(files, command, late)
       end(runId)
       if (late.length > 0) setup.time.at(endAt + LATE_OUTPUT_DELAY_MS, () => existsSync(files.dir) && append(files.stdout, late))
@@ -452,10 +466,10 @@ export function launcherModel(setup: {time: FakeTime; shares: readonly FakeShare
         return {code: 0}
       }
       case 'elevated':
-        if (existsSync(files.status)) return {code: 0}
+        if (!elevatedMayRegister({dirExists: existsSync(files.dir), statusExists: existsSync(files.status)})) return {code: 0}
         for (const task of tasks) {
           const taskFiles = runFiles(share.hostDir, task)
-          if (existsSync(taskFiles.exit) || !existsSync(taskFiles.dir)) tasks.delete(task)
+          if (taskFinished({exitExists: existsSync(taskFiles.exit), dirExists: existsSync(taskFiles.dir)})) tasks.delete(task)
         }
         tasks.add(parsed.runId)
         counters.starts += 1

@@ -8,6 +8,7 @@ pub mod focus;
 pub mod hook;
 pub mod label;
 pub mod ids;
+pub mod native;
 pub mod paths;
 pub mod state;
 pub mod status;

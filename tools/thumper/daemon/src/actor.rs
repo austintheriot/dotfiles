@@ -406,6 +406,7 @@ fn log_input(input: &DaemonInput) {
         DaemonInput::Ui(intent) => tracing::debug!(?intent, "ui intent"),
         DaemonInput::Received { focus, .. } => tracing::debug!(?focus, "focus snapshot"),
         DaemonInput::FocusOutcome { card, outcome } => tracing::debug!(%card, ?outcome, "focus outcome"),
+        DaemonInput::NotificationAccess(access) => tracing::debug!(?access, "notification access"),
         DaemonInput::Tick | DaemonInput::PaneSnapshot(_) => {}
     }
 }

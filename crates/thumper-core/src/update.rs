@@ -3,6 +3,7 @@
 //! Cards are not effects. The shell calls [`view`](crate::view::view) after
 //! every update and pushes the result.
 
+use crate::native::{NotificationAccess, Surface, surface_for};
 use crate::label::{location_line, turn_ended_body, turn_failed_body};
 use crate::state::{Card, CardCause, CardNote, CardPhase, DaemonState, Dnd, FocusedPane, InfoLifetime, OneoffCard, QuietMode, SessionRecord, Turn};
 use crate::wire::{AgentEvent, Control, DndCommand, InputReason, Kind, Origin, QuietUntil, Request};
@@ -50,6 +51,8 @@ pub enum DaemonInput {
         /// What happened.
         outcome: FocusOutcome,
     },
+    /// The app read the notification permission.
+    NotificationAccess(NotificationAccess),
 }
 
 /// What the user did on the panel. Intents carry only ids.
@@ -290,6 +293,7 @@ pub fn update(state: &mut DaemonState, input: DaemonInput, now: EpochMs) -> Vec<
         DaemonInput::Tick => tick(state, now, &mut effects),
         DaemonInput::PaneSnapshot(snapshot) => reap(state, &snapshot, &mut effects),
         DaemonInput::FocusOutcome { card, outcome } => focus_outcome(state, &card, outcome, now),
+        DaemonInput::NotificationAccess(access) => state.notification_access = access,
     }
     effects
 }
@@ -332,7 +336,7 @@ fn agent_event(state: &mut DaemonState, arrival: Arrival, focus: &FocusSnapshot,
         effects.push(Effect::Suppressed { event_id, reason: SuppressReason::NoCardForEvent });
         return;
     }
-    let context = OfferContext { now, dnd: state.dnd_active(now), info_lifetime: state.info_lifetime };
+    let context = OfferContext { now, dnd: state.dnd_active(now), info_lifetime: state.info_lifetime, surface: surface_for(state.notification_access) };
     let record = state.sessions.entry(session).or_insert_with(|| SessionRecord::new(&origin));
     let stepped = step(record, origin.prompt.as_ref(), event, sent_at, now);
     if !stepped.is_stale() {
@@ -376,7 +380,7 @@ fn oneoff_event(state: &mut DaemonState, event_id: EventId, origin: &Origin, eve
         effects.push(Effect::Suppressed { event_id, reason: SuppressReason::Focused });
         return;
     }
-    let context = OfferContext { now, dnd: state.dnd_active(now), info_lifetime: state.info_lifetime };
+    let context = OfferContext { now, dnd: state.dnd_active(now), info_lifetime: state.info_lifetime, surface: surface_for(state.notification_access) };
     let mut slot = None;
     offer_card(&mut slot, CardOffer { kind, cause: CardCause::Explicit, body }, event_id, context, &mut state.last_sound_at, effects);
     if let Some(card) = slot {
@@ -589,10 +593,11 @@ struct OfferContext {
     now: EpochMs,
     dnd: bool,
     info_lifetime: InfoLifetime,
+    surface: Surface,
 }
 
 fn offer_card(slot: &mut Option<Card>, offer: CardOffer, event_id: EventId, context: OfferContext, last_sound_at: &mut Option<EpochMs>, effects: &mut Vec<Effect>) {
-    let OfferContext { now, dnd, info_lifetime } = context;
+    let OfferContext { now, dnd, info_lifetime, surface } = context;
     let incoming = Card {
         id: CardId::for_event(&event_id),
         kind: offer.kind,
@@ -616,7 +621,7 @@ fn offer_card(slot: &mut Option<Card>, offer: CardOffer, event_id: EventId, cont
                 return;
             }
             let sound_allowed = last_sound_at.is_none_or(|at| now.since(at) >= SOUND_GAP_MS);
-            if attention && !replaced_attention && sound_allowed {
+            if attention && !replaced_attention && sound_allowed && surface == Surface::Cards {
                 *last_sound_at = Some(now);
                 effects.push(Effect::PlaySound);
             }
@@ -1242,6 +1247,7 @@ mod tests {
         assert_eq!(state.revision, 2);
     }
 
+    use crate::native::{NotificationAccess, Surface};
     use crate::state::Dnd;
     use crate::update::Frontmost;
     use crate::wire::{Control, DndCommand, Request, WIRE_VERSION};
@@ -1313,6 +1319,24 @@ mod tests {
         assert!(!info.contains(&Effect::PlaySound));
         let attention = send(&mut state, 2, "b", Some("p1"), needs_permission());
         assert!(attention.contains(&Effect::PlaySound));
+    }
+
+    #[test]
+    fn no_attention_sound_on_the_native_surface() {
+        let mut state = DaemonState { notification_access: NotificationAccess::Unknown, ..DaemonState::default() };
+        let effects = send(&mut state, 1, "a", Some("p1"), needs_permission());
+        assert!(!effects.contains(&Effect::PlaySound));
+        let mut cards = DaemonState::default();
+        assert!(send(&mut cards, 1, "a", Some("p1"), needs_permission()).contains(&Effect::PlaySound));
+    }
+
+    #[test]
+    fn denied_access_moves_live_cards_to_the_panel() {
+        let mut state = DaemonState { notification_access: NotificationAccess::Unknown, ..DaemonState::default() };
+        send(&mut state, 1, "a", Some("p1"), needs_permission());
+        update(&mut state, DaemonInput::NotificationAccess(NotificationAccess::Denied), EpochMs(2));
+        assert_eq!(crate::view::view(&state, EpochMs(2)).surface, Surface::Cards);
+        assert_eq!(crate::view::showing_cards(&state, EpochMs(2)).len(), 1);
     }
 
     #[test]

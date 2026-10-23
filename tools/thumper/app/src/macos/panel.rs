@@ -144,6 +144,7 @@ fn place(app: &AppHandle, content_height_px: u32) {
 
 #[cfg(test)]
 mod tests {
+    use thumper_core::native::Surface;
     use thumper_core::view::{CardView, FinishedEntry};
     use thumper_core::wire::Kind;
     use thumper_core::{CardId, EpochMs};
@@ -155,7 +156,7 @@ mod tests {
     }
 
     fn view(cards: Vec<CardView>, finished_row: Vec<FinishedEntry>) -> PanelViewModel {
-        PanelViewModel { revision: 1, cards, finished_row, dnd: false }
+        PanelViewModel { revision: 1, cards, finished_row, dnd: false, surface: Surface::Cards }
     }
 
     fn card() -> CardView {

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { LABEL, planBuild, planInstall, planReload, renderInfoPlist, STAMP_PATHS, stampFrom, xmlEscape, type InstallInputs } from "../scripts/install-plan";
+import { ICONSET_FILES, LABEL, planBuild, planInstall, planReload, renderInfoPlist, shouldOpenShortcut, STAMP_PATHS, stampFrom, xmlEscape, type InstallInputs } from "../scripts/install-plan";
 
 const inputs: InstallInputs = {
   home: "/Users/dev",
@@ -120,4 +120,36 @@ test("the state and log directories match the directories the daemon reads", () 
   const plan = planInstall(inputs);
   expect(plan.stateDir).toBe(`${inputs.home}/${stateSuffix}`);
   expect(plan.logDir).toBe(`${inputs.home}/${logSuffix}`);
+});
+
+test("the plan puts the shortcut and the icon in the bundle's Resources", () => {
+  const plan = planInstall(inputs);
+  expect(plan.resourcesDir).toBe("/Users/dev/Applications/thumperd.app/Contents/Resources");
+  expect(plan.shortcutPath).toBe(`${plan.resourcesDir}/thumper-focus.shortcut`);
+  expect(plan.iconPath).toBe(`${plan.resourcesDir}/thumperd.icns`);
+});
+
+test("the Info.plist names the icon", () => {
+  expect(renderInfoPlist()).toContain("<key>CFBundleIconFile</key>\n  <string>thumperd</string>");
+});
+
+test("the iconset holds only sizes a 128 pixel source can fill", () => {
+  expect(ICONSET_FILES).toEqual([
+    { name: "icon_16x16.png", pixels: 16 },
+    { name: "icon_16x16@2x.png", pixels: 32 },
+    { name: "icon_32x32.png", pixels: 32 },
+    { name: "icon_32x32@2x.png", pixels: 64 },
+    { name: "icon_128x128.png", pixels: 128 },
+  ]);
+});
+
+test.each([
+  { managed: true, listing: "other\n", opens: true },
+  { managed: true, listing: "", opens: true },
+  { managed: true, listing: "other\nthumper-focus\n", opens: false },
+  { managed: true, listing: "thumper-focus-old\n", opens: true },
+  { managed: false, listing: "other\n", opens: false },
+  { managed: true, listing: null, opens: false },
+])("open the shortcut: managed=$managed listing=$listing", ({ managed, listing, opens }) => {
+  expect(shouldOpenShortcut({ launchdManaged: managed, listing })).toBe(opens);
 });

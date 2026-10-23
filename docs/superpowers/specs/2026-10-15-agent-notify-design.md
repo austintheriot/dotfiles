@@ -1,5 +1,7 @@
 # agent-notify: contextual, clickable notifications for coding agents
 
+Amended by docs/superpowers/specs/2026-10-23-thumper-native-notifications-design.md for macOS notifications, Focus and dnd.
+
 Date: 2026-10-15
 Status: revision 2, after an 11-lens expert review. Approved 2026-10-15.
 Location: `~/crates/agent-notify-core`, `~/crates/agent-notify` (CLI), `~/tools/agent-notify/` (app). All tracked in `config`.

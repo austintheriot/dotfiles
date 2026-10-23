@@ -1,7 +1,8 @@
-import { mkdir, readFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { replaceVerified, writeAtomic } from "./install-files";
-import { LABEL, planBuild, planInstall, planReload, STAMP_PATHS, stampFrom, type InstallPlan, type ReloadStep } from "./install-plan";
+import { ICONSET_FILES, LABEL, planBuild, planInstall, planReload, shouldOpenShortcut, STAMP_PATHS, stampFrom, type InstallPlan, type ReloadStep } from "./install-plan";
 
 const toolRoot = join(import.meta.dir, "..");
 const home = process.env.HOME ?? "";
@@ -50,6 +51,29 @@ async function readIfPresent(path: string): Promise<string | null> {
   }
 }
 
+async function buildIcon(plan: InstallPlan): Promise<void> {
+  const work = await mkdtemp(join(tmpdir(), "thumper-icon-"));
+  try {
+    const iconset = join(work, "thumperd.iconset");
+    await mkdir(iconset);
+    for (const file of ICONSET_FILES) {
+      run(["sips", "-z", String(file.pixels), String(file.pixels), join(toolRoot, "app/icons/icon.png"), "--out", join(iconset, file.name)]);
+    }
+    run(["iconutil", "-c", "icns", "-o", plan.iconPath, iconset]);
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+}
+
+function importShortcutOnce(plan: InstallPlan): void {
+  const listed = attempt(["shortcuts", "list"], { quiet: true });
+  if (!listed.success) console.warn(`thumper install: warning: shortcuts list failed with exit ${listed.exitCode}, the shortcut import is skipped`);
+  const listing = listed.success ? listed.stdout : null;
+  if (!shouldOpenShortcut({ launchdManaged: !skipLaunchd, listing })) return;
+  run(["open", plan.shortcutPath]);
+  console.log('thumper install: click "Add Shortcut" in the Shortcuts window');
+}
+
 async function install(plan: InstallPlan, stamp: string): Promise<void> {
   run(["bun", "install", "--frozen-lockfile"], { cwd: join(toolRoot, "ui") });
   run(["bun", "run", "build"], { cwd: join(toolRoot, "ui") });
@@ -58,6 +82,9 @@ async function install(plan: InstallPlan, stamp: string): Promise<void> {
   run(build.command, { env: build.env });
   await replaceVerified({ source: build.builtPath, destination: plan.executablePath, expectedStamp: stamp });
   await writeAtomic(join(plan.appDir, "Contents", "Info.plist"), plan.infoPlist);
+  await mkdir(plan.resourcesDir, { recursive: true });
+  await copyFile(join(toolRoot, "app/resources/thumper-focus.shortcut"), plan.shortcutPath);
+  await buildIcon(plan);
   run(["/usr/bin/codesign", "--force", "--sign", "-", plan.appDir]);
   await mkdir(plan.stateDir, { recursive: true, mode: 0o700 });
   await mkdir(plan.logDir, { recursive: true, mode: 0o700 });
@@ -118,6 +145,7 @@ async function main(): Promise<void> {
     console.log(`thumper install: it would install to ${plan.launchAgentPath}`);
   } else {
     reload(plan, previousLaunchAgent);
+    importShortcutOnce(plan);
     console.log(`thumper install: installed and restarted ${LABEL} (stamp ${stamp})`);
   }
 }

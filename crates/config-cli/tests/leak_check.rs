@@ -1065,6 +1065,72 @@ fn binary_staged_with_an_uppercase_hash_is_blocked() {
         .assert_status(2, "only the lowercase hex the hash tools print is accepted");
 }
 
+/// Git reads `:0:<rest>` as stage 0 of `<rest>`. A staged path that starts
+/// with `0:` must be hashed from its own blob, not from the listed path it
+/// spells after the prefix. Found in security review: `:<path>` resolved
+/// `:0:resources/signed.bin` to the reviewed bytes and passed the unreviewed
+/// ones.
+#[test]
+fn binary_staged_at_a_stage_prefixed_path_is_hashed_from_its_own_bytes() {
+    let fixture = Fixture::new();
+    let spoof = format!("0:{BINARY_PATH}");
+    fixture.stage(
+        BINARY_ALLOW,
+        &format!("{BINARY_PATH} {BINARY_SHA256}\n{spoof} {BINARY_SHA256}\n"),
+    );
+    fixture.stage_bytes(BINARY_PATH, BINARY_BYTES);
+    fixture.stage_bytes(&spoof, CHANGED_BYTES);
+
+    let run = fixture.run(&[]);
+    run.assert_status(2, "a 0:-prefixed path is judged by its own bytes");
+    run.assert_contains(
+        &format!("{spoof} {CHANGED_SHA256}"),
+        "the block prints the sha256 of the 0:-prefixed path's own bytes",
+    );
+}
+
+/// Revision suffixes inside a path (`^{}`, `@{1}`, `~0`) must stay part of the
+/// path in both modes, so each such file is judged by its own bytes.
+#[test]
+fn binary_paths_that_look_like_revision_syntax_are_judged_by_their_own_bytes() {
+    for suffix in ["^{}", "@{1}", "~0"] {
+        let fixture = Fixture::new();
+        let base = fixture.commit("README.md", &clean_text(), "base");
+        let spoof = format!("{BINARY_PATH}{suffix}");
+        fixture.stage(
+            BINARY_ALLOW,
+            &format!("{BINARY_PATH} {BINARY_SHA256}\n{spoof} {BINARY_SHA256}\n"),
+        );
+        fixture.stage_bytes(BINARY_PATH, BINARY_BYTES);
+        fixture.stage_bytes(&spoof, CHANGED_BYTES);
+
+        fixture
+            .run(&[])
+            .assert_status(2, &format!("staged: a path ending in {suffix} is judged by its own bytes"));
+
+        let tip = fixture.commit_staged("add both");
+        fixture
+            .run(&["--range", &format!("{base}..{tip}")])
+            .assert_status(2, &format!("range: a path ending in {suffix} is judged by its own bytes"));
+    }
+}
+
+/// Two entries for one path leave the reviewed version ambiguous, so the list
+/// fails closed, the same as the installer's parser.
+#[test]
+fn binary_staged_with_two_entries_for_its_path_is_blocked() {
+    let fixture = Fixture::new();
+    fixture.stage(
+        BINARY_ALLOW,
+        &format!("{BINARY_PATH} {CHANGED_SHA256}\n{BINARY_PATH} {BINARY_SHA256}\n"),
+    );
+    fixture.stage_bytes(BINARY_PATH, BINARY_BYTES);
+
+    fixture
+        .run(&[])
+        .assert_status(2, "a second entry for the same path blocks");
+}
+
 /// The allowlist is read from the index, so an entry and the binary it
 /// allows are reviewed in the same commit. An entry only in the working tree
 /// does not count.

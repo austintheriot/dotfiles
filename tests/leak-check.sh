@@ -275,22 +275,36 @@ blob_sha256() {
 # whose author cannot write it correctly has not been reviewed. Only
 # lowercase hex is accepted, because that is what the hash tools print, and
 # the path is compared as a whole string, never as a pattern or a suffix.
+#
+# A path may have one entry. Two entries leave the reviewed version
+# ambiguous (either hash used to pass), so a second one fails the check, the
+# same rule the installer's parser in tools/thumper/scripts/focus-shortcut.ts
+# applies.
 allowlist_permits() {
-  local want_path=$1 want_sha=$2 text=$3 line found=1
+  local want_path=$1 want_sha=$2 text=$3 line entries=0 found=1
   local -a match mbegin mend
   for line in "${(@f)text}"; do
     [[ $line =~ '^[[:space:]]*(#.*)?$' ]] && continue
     [[ $line =~ '^([^[:space:]](.*[^[:space:]])?) ([0-9a-f]{64})$' ]] || return 1
-    if [[ "${match[1]}" == "$want_path" && "${match[3]}" == "$want_sha" ]]; then
-      found=0
-    fi
+    [[ "${match[1]}" == "$want_path" ]] || continue
+    entries=$(( entries + 1 ))
+    [[ "${match[3]}" == "$want_sha" ]] && found=0
   done
+  [ "$entries" -eq 1 ] || return 1
   return $found
 }
 
 # The revisions whose version of a path must match the allowlist, one per
 # line: every commit in the range for push mode. For staged mode the one
-# "revision" is the empty string, because `:<path>` names the index entry.
+# "revision" is `:0`, so the lookup reads `:0:<path>`, stage 0 of the index.
+#
+# Not the shorter `:<path>`: git reads `:0:<rest>` as stage 0 of `<rest>`, so
+# a staged path named `0:res/x.bin` was hashed from the blob of `res/x.bin`,
+# and unreviewed bytes passed under a reviewed hash (found in security
+# review). With the stage written out, git takes everything after the second
+# colon as the path. Push mode's `<full sha>:<path>` already takes the whole
+# rest as the path: `^{}`, `@{1}` and `~0` inside a path were measured to
+# resolve to that path's own blob, and the suite holds both modes to it.
 #
 # Push mode walks every commit of the range rather than only the commits a
 # path-limited `git log` reports as touching the path. Path limiting applies
@@ -302,7 +316,7 @@ binary_revisions() {
   if [ "$mode" = push ]; then
     git rev-list "$range"
   else
-    printf '\n'
+    printf ':0\n'
   fi
 }
 

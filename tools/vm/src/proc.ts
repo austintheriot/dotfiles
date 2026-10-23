@@ -4,9 +4,10 @@ import {EXIT} from './config'
 import {VmError} from './errors'
 
 type Io = 'inherit' | 'pipe' | 'ignore'
-export type RunOptions = {stdin?: string | 'inherit' | {fd: number}; stdout?: Io | {file: string} | {fd: number}; stderr?: Io; env?: Record<string, string>; timeoutMs?: number}
+export type RunOptions = {stdin?: string | Uint8Array | 'inherit' | {fd: number}; stdout?: Io | {file: string} | {fd: number}; stderr?: Io; env?: Record<string, string>; timeoutMs?: number}
 // signal names the signal that ended the command, when one did and the time bound did not.
-export type RunResult = {code: number; stdout: string; stderr: string; timedOut?: boolean; signal?: string}
+// stdoutBytes carries the exact stdout bytes when stdout was piped, for output that is not UTF-8 text.
+export type RunResult = {code: number; stdout: string; stderr: string; timedOut?: boolean; signal?: string; stdoutBytes?: Uint8Array}
 export type Runner = (command: string[], options?: RunOptions) => RunResult
 
 export type StdinKind = 'fifo' | 'file' | 'socket' | 'character-device' | 'other' | 'closed'
@@ -107,7 +108,13 @@ export async function runStreaming(
   return {code: await child.exited, stderr, wroteStdout, stdoutClosed}
 }
 
-const stdinOf = (stdin: RunOptions['stdin']) => (stdin === undefined ? 'ignore' : stdin === 'inherit' ? 'inherit' : typeof stdin === 'object' ? stdin.fd : Buffer.from(stdin))
+function stdinOf(stdin: RunOptions['stdin']) {
+  if (stdin === undefined) return 'ignore'
+  if (stdin === 'inherit') return 'inherit'
+  if (stdin instanceof Uint8Array) return stdin
+  if (typeof stdin === 'object') return stdin.fd
+  return Buffer.from(stdin)
+}
 
 // A {file} stdout is opened and closed here. A {fd} stdout belongs to the caller, which opened it and closes it.
 export function run(command: string[], options: RunOptions = {}): RunResult {
@@ -123,7 +130,14 @@ export function run(command: string[], options: RunOptions = {}): RunResult {
     })
     const timedOut = result.exitedDueToTimeout === true
     const signal = timedOut ? undefined : result.signalCode
-    return {code: result.exitCode ?? 1, stdout: result.stdout?.toString() ?? '', stderr: result.stderr?.toString() ?? '', timedOut, ...(signal === undefined || signal === null ? {} : {signal})}
+    return {
+      code: result.exitCode ?? 1,
+      stdout: result.stdout?.toString() ?? '',
+      stderr: result.stderr?.toString() ?? '',
+      timedOut,
+      ...(signal === undefined || signal === null ? {} : {signal}),
+      ...(result.stdout === undefined ? {} : {stdoutBytes: new Uint8Array(result.stdout)})
+    }
   } finally {
     if (fd !== undefined) closeSync(fd)
   }

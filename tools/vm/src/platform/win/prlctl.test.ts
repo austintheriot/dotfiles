@@ -3,7 +3,9 @@ import {readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {EXIT} from '../../config'
 import {vmErrorFrom} from '../../test-support/vm-error'
-import {parsePrlList, parsePrlSharing} from './prlctl'
+import type {RunOptions, RunResult, Runner} from '../../proc'
+import {PRLCTL_EXEC_TIMEOUT_MS, PRLCTL_TIMEOUT_MS} from '../time-bounds'
+import {createRealPrlctl, parsePrlList, parsePrlSharing} from './prlctl'
 
 const fixture = (name: string) => readFileSync(join(import.meta.dir, 'fixtures', name), 'utf8')
 
@@ -96,7 +98,37 @@ describe('parsePrlSharing', () => {
     expect(vmErrorFrom(() => parsePrlSharing(`[${one}, ${one}]`, pvs)).exitCode).toBe(EXIT.unavailable)
   })
 
+  test('reads <SourceVmUuid> of a registered copy as the SMBIOS UUID', () => {
+    const sharing = parsePrlSharing(fixture('prlctl-list-info-stopped-after-run.json'), fixture('config-copy-with-vm-xfer.pvs'))
+    expect(sharing.smbiosUuid).toBe('00000000-0000-4000-8000-000000000002')
+  })
+
   test('refuses a config with no SMBIOS UUID with exit 69', () => {
     expect(vmErrorFrom(() => parsePrlSharing(fixture('prlctl-list-info-suspended.json'), '<ParallelsVirtualMachine/>')).exitCode).toBe(EXIT.unavailable)
+  })
+})
+
+const hungRunner = (bounds: (number | undefined)[]): Runner => (_command: string[], options?: RunOptions): RunResult => {
+  bounds.push(options?.timeoutMs)
+  return {code: 1, stdout: '', stderr: '', timedOut: true}
+}
+
+describe('createRealPrlctl', () => {
+  test('a prlctl call past its bound throws exit 69 and names the verb and the bound', () => {
+    const bounds: (number | undefined)[] = []
+    const error = vmErrorFrom(() => createRealPrlctl(hungRunner(bounds)).list())
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toContain('prlctl list')
+    expect(error.message).toContain(`${PRLCTL_TIMEOUT_MS / 1000} s`)
+    expect(bounds).toEqual([PRLCTL_TIMEOUT_MS])
+  })
+
+  test('an execSync past its bound throws exit 69 and names the verb and the bound', () => {
+    const bounds: (number | undefined)[] = []
+    const error = vmErrorFrom(() => createRealPrlctl(hungRunner(bounds)).execSync('00000000-0000-4000-8000-000000000001', 'system', ['C:\\vm\\tool.exe']))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toContain('prlctl exec')
+    expect(error.message).toContain(`${PRLCTL_EXEC_TIMEOUT_MS / 1000} s`)
+    expect(bounds).toEqual([PRLCTL_EXEC_TIMEOUT_MS])
   })
 })

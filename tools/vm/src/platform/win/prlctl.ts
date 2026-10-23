@@ -3,6 +3,8 @@ import {join} from 'node:path'
 import {z} from 'zod'
 import {EXIT} from '../../config'
 import {VmError, errorText} from '../../errors'
+import {run, type RunOptions, type RunResult, type Runner} from '../../proc'
+import {PRLCTL_EXEC_TIMEOUT_MS, PRLCTL_TIMEOUT_MS} from '../time-bounds'
 
 export type PrlState = 'stopped' | 'running' | 'suspended' | 'paused' | 'transitioning'
 export type PrlVm = {uuid: string; name: string; state: PrlState; description: string; home: string}
@@ -43,7 +45,7 @@ export interface IPrlctl {
   unregisterAndDelete(uuid: string): void
   exec(uuid: string, user: PrlUser, argv: readonly string[], stdin?: Uint8Array): Promise<PrlExecResult>
   execSync(uuid: string, user: PrlUser, argv: readonly string[], stdin?: Uint8Array): PrlExecResult
-  execStream(uuid: string, user: 'system', argv: readonly string[]): PrlExecStream
+  execStream(uuid: string, user: 'system', argv: readonly string[], signal?: AbortSignal): PrlExecStream
   capture(uuid: string, pngPath: string): void
   wakeDisplay(uuid: string): void
 }
@@ -247,63 +249,72 @@ const userArgs = (user: PrlUser): string[] => (user === 'desktop' ? ['--current-
 // Parallels key codes follow X11 key codes: 42 typed "g" in Task 2. 50 is the left Shift key, which types nothing.
 const WAKE_KEY = '50'
 
-const decoder = new TextDecoder()
+const encoder = new TextEncoder()
+// Bun reports a process that a signal ended as 128 plus the signal number. 143 is SIGTERM.
+export const ABORTED_EXIT_CODE = 143
 
-function spawnSync(args: readonly string[], stdin?: Uint8Array) {
+const unavailable = (message: string, cause?: unknown) => new VmError(message, EXIT.unavailable, cause === undefined ? undefined : {cause})
+const overBound = (verb: string, timeoutMs: number) => unavailable(`prlctl ${verb} ran longer than its ${timeoutMs / 1000} s bound, so vm killed it`)
+
+function boundedRun(runner: Runner, args: readonly string[], timeoutMs: number, stdin?: Uint8Array): RunResult {
+  const options: RunOptions = {timeoutMs, ...(stdin === undefined ? {} : {stdin})}
+  const result = (() => {
+    try {
+      return runner(['prlctl', ...args], options)
+    } catch (error) {
+      throw unavailable(`prlctl could not start: ${errorText(error)}`, error)
+    }
+  })()
+  if (result.timedOut === true) throw overBound(args[0] ?? '', timeoutMs)
+  return result
+}
+
+function checkedRun(runner: Runner, args: readonly string[]): string {
+  const result = boundedRun(runner, args, PRLCTL_TIMEOUT_MS)
+  if (result.code !== 0) throw unavailable(`prlctl ${args[0] ?? ''} failed: ${result.stderr.trim() || `exit ${result.code}`}`)
+  return result.stdout
+}
+
+function readConfigPvs(home: string): string {
+  const path = join(home, 'config.pvs')
   try {
-    return Bun.spawnSync(['prlctl', ...args], {stdin: stdin ?? 'ignore', stdout: 'pipe', stderr: 'pipe'})
+    return readFileSync(path, 'utf8')
   } catch (error) {
-    throw new VmError(`prlctl could not start: ${errorText(error)}`, EXIT.unavailable, {cause: error})
+    throw unavailable(`could not read ${path}: ${errorText(error)}`, error)
   }
-}
-
-function spawn<Stdin extends 'pipe' | 'ignore' | Uint8Array>(args: readonly string[], stdin: Stdin) {
-  try {
-    return Bun.spawn(['prlctl', ...args], {stdin, stdout: 'pipe', stderr: 'pipe'})
-  } catch (error) {
-    throw new VmError(`prlctl could not start: ${errorText(error)}`, EXIT.unavailable, {cause: error})
-  }
-}
-
-function runPrlctl(args: readonly string[]): string {
-  const result = spawnSync(args)
-  const stderr = decoder.decode(result.stderr).trim()
-  if (result.exitCode !== 0) throw new VmError(`prlctl ${args[0] ?? ''} failed: ${stderr || `exit ${result.exitCode}`}`, EXIT.unavailable)
-  return decoder.decode(result.stdout)
-}
-
-const listAll = () => parsePrlList(runPrlctl(['list', '-a', '--info', '--json']))
-
-function readSharing(uuid: string): PrlSharing {
-  const json = runPrlctl(['list', '-i', '--json', uuid])
-  const [vm] = parsePrlList(json)
-  if (vm === undefined) throw new VmError(`prlctl list -i returned no VM for ${uuid}`, EXIT.unavailable)
-  return parsePrlSharing(json, readFileSync(join(vm.home, 'config.pvs'), 'utf8'))
-}
-
-function registerBundle(bundlePath: string): string {
-  runPrlctl(['register', bundlePath])
-  const home = withoutTrailingSlash(bundlePath)
-  const registered = listAll().find(vm => vm.home === home)
-  if (registered === undefined) throw new VmError(`prlctl register ${bundlePath} succeeded, but no listed VM has that home`, EXIT.unavailable)
-  return registered.uuid
 }
 
 const execArgs = (uuid: string, user: PrlUser, argv: readonly string[]) => ['exec', uuid, ...userArgs(user), ...boundedExecArgv(argv)]
 
+function spawnPrlctl<Stdin extends 'pipe' | 'ignore' | Uint8Array>(args: readonly string[], stdin: Stdin, stderr: 'pipe' | 'ignore', signal?: AbortSignal) {
+  try {
+    return Bun.spawn(['prlctl', ...args], {stdin, stdout: 'pipe', stderr, ...(signal === undefined ? {} : {signal})})
+  } catch (error) {
+    throw unavailable(`prlctl could not start: ${errorText(error)}`, error)
+  }
+}
+
+// The async exec cannot use the synchronous Runner without blocking the event loop, so it keeps its own bound.
 async function execAsync(uuid: string, user: PrlUser, argv: readonly string[], stdin?: Uint8Array): Promise<PrlExecResult> {
-  const child = spawn(execArgs(uuid, user, argv), stdin ?? 'ignore')
-  const [stdout, stderr, hostCode] = await Promise.all([new Response(child.stdout).arrayBuffer(), new Response(child.stderr).text(), child.exited])
-  return {hostCode, stdout: new Uint8Array(stdout), stderr}
+  const child = spawnPrlctl(execArgs(uuid, user, argv), stdin ?? 'ignore', 'pipe')
+  const expiry = {passed: false}
+  const timer = setTimeout(() => {
+    expiry.passed = true
+    child.kill('SIGKILL')
+  }, PRLCTL_EXEC_TIMEOUT_MS)
+  try {
+    const [stdout, stderr, hostCode] = await Promise.all([new Response(child.stdout).arrayBuffer(), new Response(child.stderr).text(), child.exited])
+    if (expiry.passed) throw overBound('exec', PRLCTL_EXEC_TIMEOUT_MS)
+    return {hostCode, stdout: new Uint8Array(stdout), stderr}
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
-function execBlocking(uuid: string, user: PrlUser, argv: readonly string[], stdin?: Uint8Array): PrlExecResult {
-  const result = spawnSync(execArgs(uuid, user, argv), stdin)
-  return {hostCode: result.exitCode, stdout: new Uint8Array(result.stdout), stderr: decoder.decode(result.stderr)}
-}
-
-function execDuplex(uuid: string, argv: readonly string[]): PrlExecStream {
-  const child = spawn(execArgs(uuid, 'system', argv), 'pipe')
+// The relay is long-lived, so it has no time bound. The caller ends it with stdin.end() or the abort signal.
+// stderr is ignored: an unread stderr pipe would stall prlctl once it fills.
+function execDuplex(uuid: string, argv: readonly string[], signal?: AbortSignal): PrlExecStream {
+  const child = spawnPrlctl(execArgs(uuid, 'system', argv), 'pipe', 'ignore', signal)
   const stdin: IByteSink = {
     write: bytes => {
       child.stdin.write(bytes)
@@ -314,25 +325,50 @@ function execDuplex(uuid: string, argv: readonly string[]): PrlExecStream {
   return {stdin, stdout: child.stdout, exited: child.exited}
 }
 
-function startVm(uuid: string, window: boolean) {
-  runPrlctl(['set', uuid, '--startup-view', window ? 'window' : 'headless'])
-  runPrlctl(['start', uuid])
+export function createRealPrlctl(runner: Runner = run): IPrlctl {
+  const prlctl = (...args: string[]) => checkedRun(runner, args)
+  const listAll = () => parsePrlList(prlctl('list', '-a', '--info', '--json'))
+
+  const readSharing = (uuid: string): PrlSharing => {
+    const json = prlctl('list', '-i', '--json', uuid)
+    const [vm] = parsePrlList(json)
+    if (vm === undefined) throw unavailable(`prlctl list -i returned no VM for ${uuid}`)
+    return parsePrlSharing(json, readConfigPvs(vm.home))
+  }
+
+  const registerBundle = (bundlePath: string): string => {
+    prlctl('register', bundlePath)
+    const home = withoutTrailingSlash(bundlePath)
+    const registered = listAll().find(vm => vm.home === home)
+    if (registered === undefined) throw unavailable(`prlctl register ${bundlePath} succeeded, but no listed VM has that home, so the bundle stays registered`)
+    return registered.uuid
+  }
+
+  const execBlocking = (uuid: string, user: PrlUser, argv: readonly string[], stdin?: Uint8Array): PrlExecResult => {
+    const result = boundedRun(runner, execArgs(uuid, user, argv), PRLCTL_EXEC_TIMEOUT_MS, stdin)
+    return {hostCode: result.code, stdout: result.stdoutBytes ?? encoder.encode(result.stdout), stderr: result.stderr}
+  }
+
+  return {
+    list: listAll,
+    sharing: readSharing,
+    register: registerBundle,
+    set: (uuid, change) => void prlctl('set', uuid, ...setArgs(change)),
+    resume: uuid => void prlctl('resume', uuid),
+    start: (uuid, window) => {
+      prlctl('set', uuid, '--startup-view', window ? 'window' : 'headless')
+      prlctl('start', uuid)
+    },
+    suspend: uuid => void prlctl('suspend', uuid),
+    // stop returns what prlctl returns: `stop --kill` on a suspended VM exits 0 and leaves it suspended (Task 2). Callers read the state back.
+    stop: (uuid, mode) => void prlctl('stop', uuid, ...STOP_FLAGS[mode]),
+    unregisterAndDelete: uuid => void prlctl('delete', uuid),
+    exec: execAsync,
+    execSync: execBlocking,
+    execStream: (uuid, _user, argv, signal) => execDuplex(uuid, argv, signal),
+    capture: (uuid, pngPath) => void prlctl('capture', uuid, '--file', pngPath),
+    wakeDisplay: uuid => void prlctl('send-key-event', uuid, '--key', WAKE_KEY)
+  }
 }
 
-// stop returns what prlctl returns: `stop --kill` on a suspended VM exits 0 and leaves it suspended (Task 2). Callers read the state back.
-export const realPrlctl: IPrlctl = {
-  list: listAll,
-  sharing: readSharing,
-  register: registerBundle,
-  set: (uuid, change) => void runPrlctl(['set', uuid, ...setArgs(change)]),
-  resume: uuid => void runPrlctl(['resume', uuid]),
-  start: startVm,
-  suspend: uuid => void runPrlctl(['suspend', uuid]),
-  stop: (uuid, mode) => void runPrlctl(['stop', uuid, ...STOP_FLAGS[mode]]),
-  unregisterAndDelete: uuid => void runPrlctl(['delete', uuid]),
-  exec: execAsync,
-  execSync: execBlocking,
-  execStream: (uuid, _user, argv) => execDuplex(uuid, argv),
-  capture: (uuid, pngPath) => void runPrlctl(['capture', uuid, '--file', pngPath]),
-  wakeDisplay: uuid => void runPrlctl(['send-key-event', uuid, '--key', WAKE_KEY])
-}
+export const realPrlctl: IPrlctl = createRealPrlctl()

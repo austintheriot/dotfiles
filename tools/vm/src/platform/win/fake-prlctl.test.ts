@@ -104,7 +104,7 @@ describe('fakePrlctl', () => {
     expect(prlctl.list().map(vm => vm.state)).toEqual(['stopped'])
   })
 
-  test('start, suspend, and resume move the VM through its states', () => {
+  test('start, suspend, and resume move the VM through its states, and resume keeps the view it was suspended in', () => {
     const vm = fakeVm({name: 'pr-qa-1-win', state: 'stopped'})
     const prlctl = fakePrlctl([vm])
     prlctl.start(vm.uuid, false)
@@ -112,7 +112,7 @@ describe('fakePrlctl', () => {
     prlctl.suspend(vm.uuid)
     expect(prlctl.list().map(each => each.state)).toEqual(['suspended'])
     prlctl.resume(vm.uuid, true)
-    expect(prlctl.vms().map(each => [each.state, each.window])).toEqual([['running', true]])
+    expect(prlctl.vms().map(each => [each.state, each.window])).toEqual([['running', false]])
   })
 
   test('unregisterAndDelete removes the VM and its bundle', () => {
@@ -154,7 +154,7 @@ describe('fakePrlctl', () => {
   test('the flake option returns 255 after the guest side ran, on exec and execSync', async () => {
     const vm = fakeVm({name: 'pr-qa-1-win', state: 'running'})
     const guest = memoryGuest({programs: {[TOOL]: writeStdinToShare}})
-    const prlctl = fakePrlctl([vm], {guest, execFlake: call => call <= 2})
+    const prlctl = fakePrlctl([vm], {guest, execFlake: call => (call <= 2 ? 'after-guest' : undefined)})
     const flakedAsync = await prlctl.exec(vm.uuid, 'system', [TOOL, 'first'])
     const flakedSync = prlctl.execSync(vm.uuid, 'system', [TOOL, 'second'])
     const passed = prlctl.execSync(vm.uuid, 'system', [TOOL, 'third'])
@@ -165,6 +165,34 @@ describe('fakePrlctl', () => {
     }
     expect(passed.hostCode).toBe(0)
     expect([...guest.share.keys()]).toEqual(['first', 'second', 'third'])
+  })
+
+  test('a before-guest flake returns 255 and runs nothing in the guest, on exec and execSync', async () => {
+    const vm = fakeVm({name: 'pr-qa-1-win', state: 'running'})
+    const guest = memoryGuest({programs: {[TOOL]: writeStdinToShare}})
+    const prlctl = fakePrlctl([vm], {guest, execFlake: call => (call <= 2 ? 'before-guest' : undefined)})
+    const flakedAsync = await prlctl.exec(vm.uuid, 'system', [TOOL, 'first'])
+    const flakedSync = prlctl.execSync(vm.uuid, 'system', [TOOL, 'second'])
+    for (const flaked of [flakedAsync, flakedSync]) {
+      expect(flaked.hostCode).toBe(255)
+      expect(flaked.stdout.length).toBe(0)
+      expect(flaked.stderr).toContain('Invalid argument')
+    }
+    expect(guest.share.size).toBe(0)
+    expect(prlctl.execSync(vm.uuid, 'system', [TOOL, 'third']).hostCode).toBe(0)
+    expect([...guest.share.keys()]).toEqual(['third'])
+  })
+
+  test('aborting an execStream ends it even when the guest side never exits', async () => {
+    const vm = fakeVm({name: 'pr-qa-1-win', state: 'running'})
+    const hung: GuestServer = input => ({output: input, exited: new Promise<number>(() => undefined)})
+    const prlctl = fakePrlctl([vm], {guest: memoryGuest({servers: {[TOOL]: hung}})})
+    const abort = new AbortController()
+    const stream = prlctl.execStream(vm.uuid, 'system', [TOOL, 'relay'], abort.signal)
+    stream.stdin.write(encode('ping'))
+    abort.abort()
+    expect(decode(await readAll(stream.stdout))).toBe('ping')
+    expect(await stream.exited).not.toBe(0)
   })
 
   test('execStream bytes round trip through the fake guest', async () => {

@@ -1,6 +1,7 @@
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
 import {
+  ABORTED_EXIT_CODE,
   boundedExecArgv,
   switchFlag,
   type IByteSink,
@@ -28,7 +29,9 @@ export type GuestCall = {user: PrlUser; argv: readonly string[]; stdin: Uint8Arr
 export type GuestProgram = (call: GuestCall) => {code: number; stdout?: Uint8Array; stderr?: string}
 export type GuestServer = (input: ReadableStream<Uint8Array>) => {output: ReadableStream<Uint8Array>; exited: Promise<number>}
 
-export type FakePrlctlOptions = {execFlake?: (call: number) => boolean; guest?: IFakeGuest; bundles?: readonly FakeBundle[]}
+// before-guest is the measured flake (the guest command never started). after-guest is the harder case: the guest ran.
+export type ExecFlake = 'before-guest' | 'after-guest'
+export type FakePrlctlOptions = {execFlake?: (call: number) => ExecFlake | undefined; guest?: IFakeGuest; bundles?: readonly FakeBundle[]}
 
 const NOTHING = new Uint8Array()
 // The text Parallels printed for the exec flake in Tasks 1 and 2.
@@ -60,10 +63,15 @@ export function fakeVm(overrides: Partial<FakeVm> & {name: string}): FakeVm {
 
 function bytePipe(): {sink: IByteSink; stream: ReadableStream<Uint8Array>} {
   const controls: ReadableStreamDefaultController<Uint8Array>[] = []
+  const state = {ended: false}
   const stream = new ReadableStream<Uint8Array>({start: controller => void controls.push(controller)})
   const sink: IByteSink = {
     write: bytes => controls.forEach(controller => controller.enqueue(bytes.slice())),
-    end: () => controls.forEach(controller => controller.close())
+    end: () => {
+      if (state.ended) return
+      state.ended = true
+      controls.forEach(controller => controller.close())
+    }
   }
   return {sink, stream}
 }
@@ -97,6 +105,8 @@ export function memoryGuest(setup: {
 }
 
 const refuse = (message: string) => new VmError(message, EXIT.unavailable)
+
+const flaked = (): PrlExecResult => ({hostCode: 255, stdout: NOTHING, stderr: FLAKE_TEXT})
 
 const notRunning = (uuid: string): PrlExecResult => ({hostCode: 255, stdout: NOTHING, stderr: `Failed to execute the command: the virtual machine ${uuid} is not running\n`})
 
@@ -187,15 +197,26 @@ export function fakePrlctl(seed: readonly FakeVm[], options: FakePrlctlOptions =
     counters.exec += 1
     const call = counters.exec
     if (vms.get(uuid)?.state !== 'running') return notRunning(uuid)
+    const flake = options.execFlake?.(call)
+    if (flake === 'before-guest') return flaked()
     const result = guest.run(user, argv, stdin)
-    return options.execFlake?.(call) === true ? {hostCode: 255, stdout: NOTHING, stderr: FLAKE_TEXT} : result
+    return flake === 'after-guest' ? flaked() : result
   }
 
-  const execStream = (uuid: string, _user: 'system', argv: readonly string[]): PrlExecStream => {
+  const execStream = (uuid: string, _user: 'system', argv: readonly string[], signal?: AbortSignal): PrlExecStream => {
     boundedExecArgv(argv)
     if (vms.get(uuid)?.state !== 'running') return {stdin: ignoredSink, stdout: closedStream(), exited: Promise.resolve(255)}
     const {toGuest, fromGuest, exited} = guest.serve(argv)
-    return {stdin: toGuest, stdout: fromGuest, exited}
+    if (signal === undefined) return {stdin: toGuest, stdout: fromGuest, exited}
+    const aborted = new Promise<number>(resolve => {
+      const stop = () => {
+        toGuest.end()
+        resolve(ABORTED_EXIT_CODE)
+      }
+      if (signal.aborted) stop()
+      else signal.addEventListener('abort', stop, {once: true})
+    })
+    return {stdin: toGuest, stdout: fromGuest, exited: Promise.race([exited, aborted])}
   }
 
   return {
@@ -203,7 +224,8 @@ export function fakePrlctl(seed: readonly FakeVm[], options: FakePrlctlOptions =
     sharing: uuid => structuredClone(vmFor(uuid).sharing),
     register,
     set,
-    resume: (uuid, window) => moveState(uuid, ['suspended', 'paused'], 'running', 'resume', window),
+    // A suspended VM refuses `set --startup-view`, so a resume comes back in the view it was suspended in.
+    resume: uuid => moveState(uuid, ['suspended', 'paused'], 'running', 'resume'),
     start: (uuid, window) => moveState(uuid, ['stopped'], 'running', 'start', window),
     suspend: uuid => moveState(uuid, ['running'], 'suspended', 'suspend'),
     stop: (uuid, mode) => {

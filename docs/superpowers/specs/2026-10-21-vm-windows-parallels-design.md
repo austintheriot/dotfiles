@@ -249,8 +249,9 @@ One core plan, `teardownPlan(vm, lease, slot)`, and one platform action, `destro
 | Registered clone | `prlctl stop --kill`, `prlctl delete` |
 | Unregistered copy (`<vm>.pvm.partial-*`) | Deleted. Reclaim also sweeps the clone directory for unregistered `pr-qa-*-win.pvm*` bundles with no live lease |
 | Host transfer share and inbox | Deleted |
-| Slot file | Deleted last, after the clone is gone |
-| Lease | Deleted |
+| Host fonts and the per-VM pull directory | Deleted after the clone is gone. Kept when the clone cannot be deleted. `<vm>-image.txt` and `<vm>-video` stay |
+| Slot file | Deleted after the clone is gone |
+| Lease | Deleted last |
 
 `vm up` installs SIGINT, SIGTERM, and SIGHUP handlers that run this plan for whatever it acquired. A refusal (isolation, network, disk) runs it too.
 

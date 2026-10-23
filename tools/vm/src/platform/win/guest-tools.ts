@@ -1,0 +1,53 @@
+import {createHash} from 'node:crypto'
+import {mkdirSync, readFileSync, writeFileSync} from 'node:fs'
+import {join} from 'node:path'
+import {EXIT} from '../../config'
+import {errorText, VmError} from '../../errors'
+import {withPeSubsystem} from './pe'
+
+export const WIN_TOOL_NAMES = ['vm-launcher', 'vm-relay', 'vm-session', 'vm-recorder'] as const
+export type WinToolName = (typeof WIN_TOOL_NAMES)[number]
+export type BuiltWinTool = {path: string; sha256: string}
+
+export type WinBunTarget = 'bun-windows-x64' | 'bun-windows-aarch64'
+
+export const targetFor = (name: WinToolName): WinBunTarget => (name === 'vm-launcher' ? 'bun-windows-x64' : 'bun-windows-aarch64')
+
+const GUEST_DIR = join(import.meta.dir, '..', '..', '..', 'guest', 'win')
+
+const compile = async (name: WinToolName, outFile: string): Promise<void> => {
+  const argv = ['bun', 'build', '--compile', `--target=${targetFor(name)}`, join(GUEST_DIR, `${name}.ts`), '--outfile', outFile]
+  const child = Bun.spawn(argv, {stdout: 'pipe', stderr: 'pipe'})
+  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+  if (code !== 0) throw new VmError(`bun build failed for ${name} with exit code ${code}: ${(stderr || stdout).trim()}`, EXIT.software)
+}
+
+export const buildWinTools = async (outDir: string): Promise<Record<WinToolName, BuiltWinTool>> => {
+  mkdirSync(outDir, {recursive: true})
+  const built = await Promise.all(
+    WIN_TOOL_NAMES.map(async (name): Promise<[WinToolName, BuiltWinTool]> => {
+      const path = join(outDir, `${name}.exe`)
+      await compile(name, path)
+      try {
+        const patched = withPeSubsystem(new Uint8Array(readFileSync(path)), 'gui')
+        writeFileSync(path, patched)
+        return [name, {path, sha256: createHash('sha256').update(patched).digest('hex')}]
+      } catch (error) {
+        if (error instanceof VmError) throw error
+        throw new VmError(`could not patch ${path}: ${errorText(error)}`, EXIT.software, {cause: error})
+      }
+    })
+  )
+  return {
+    'vm-launcher': pick(built, 'vm-launcher'),
+    'vm-relay': pick(built, 'vm-relay'),
+    'vm-session': pick(built, 'vm-session'),
+    'vm-recorder': pick(built, 'vm-recorder')
+  }
+}
+
+const pick = (built: [WinToolName, BuiltWinTool][], name: WinToolName): BuiltWinTool => {
+  const found = built.find(([builtName]) => builtName === name)
+  if (found === undefined) throw new VmError(`internal error: ${name} was not built`, EXIT.software)
+  return found[1]
+}

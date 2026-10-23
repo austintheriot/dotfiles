@@ -231,6 +231,20 @@ pub fn tmux_stub(directory: &Path, before: &str) -> PathBuf {
     path
 }
 
+/// An executable stand-in in `directory` that runs the shell text `body`.
+/// `$DIR` is `directory`. One untimed warm-up exec pays the macOS
+/// first-exec assessment, as in [`tmux_stub`].
+pub fn script_stub(directory: &Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = directory.join(name);
+    let text = format!("#!/bin/sh\n[ -n \"${STUB_WARM_UP}\" ] && exit 0\nDIR='{}'\n{body}\n", directory.display());
+    std::fs::write(&path, text).expect("the stub is writable");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("the stub is executable");
+    let warmed = std::process::Command::new(&path).env(STUB_WARM_UP, "1").status().expect("the stub runs");
+    assert!(warmed.success(), "the warm-up exec of {} failed", path.display());
+    path
+}
+
 /// A running daemon on a private socket, a tmux server, and recorders.
 pub struct DaemonWorld {
     pub daemon: Daemon,

@@ -253,7 +253,7 @@ fn stop(child: &mut Child) {
 
 /// std has no `killpg`, and `unsafe_code` is denied, so the group kill runs
 /// `/bin/kill` with a negative process id.
-fn kill_group(group: u32) {
+pub(crate) fn kill_group(group: u32) {
     let _signalled = Command::new(KILL)
         .args(["-KILL", "--", &format!("-{group}")])
         .stdin(Stdio::null())

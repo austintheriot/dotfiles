@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use thumper_core::EpochMs;
 use thumper_core::status::DaemonFacts;
+use thumper_core::system_focus::SystemFocusCheck;
 use thumper_core::update::Frontmost;
 use thumper_core::view::PanelViewModel;
 
@@ -147,6 +148,28 @@ impl PresenceReader for UnknownPresence {
     fn presence(&self) -> Presence {
         Presence::default()
     }
+}
+
+/// Reads system Focus.
+pub trait SystemFocusChecker: Send + Sync {
+    /// Runs one check. It blocks until the check ends, with no limit, because
+    /// a permission prompt can wait on the user. Call it on its own thread.
+    fn check(&self) -> SystemFocusCheck;
+    /// Kills a running check's process group. It does nothing when no check
+    /// runs, and a second call does nothing.
+    fn stop(&self);
+}
+
+/// No Focus checker. Every check is `Unsupported`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoSystemFocus;
+
+impl SystemFocusChecker for NoSystemFocus {
+    fn check(&self) -> SystemFocusCheck {
+        SystemFocusCheck::Unsupported
+    }
+
+    fn stop(&self) {}
 }
 
 /// No sound.

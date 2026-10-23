@@ -12,6 +12,7 @@ pub mod focus_run;
 pub mod presence;
 pub mod services;
 pub mod socket;
+pub mod system_focus;
 pub mod tmux;
 pub mod tools;
 

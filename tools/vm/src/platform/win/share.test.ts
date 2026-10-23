@@ -1,5 +1,5 @@
 import {afterEach, beforeEach, describe, expect, test} from 'bun:test'
-import {closeSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, writeSync} from 'node:fs'
+import {closeSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT} from '../../config'
@@ -178,5 +178,31 @@ describe('fileShareFiles', () => {
     expect(files.removeIfContained(join(pull, 'none'))).toEqual({removed: true})
     expect(readdirSync(pull)).toEqual(['two'])
     expect(readdirSync(outside)).toEqual(['kept'])
+  })
+
+  test('readInto refuses a file the open reached through a folder the guest swapped to a link and back, and writes nothing', () => {
+    const pullDir = join(root, 'pr-qa-7-win', 'pull', 'one')
+    const realKept = join(dir, 'real-kept')
+    writeFileSync(join(outside, 'file'), 'host secret')
+    const swapAroundOpen = (open: (full: string) => number) => (full: string): number => {
+      renameSync(pullDir, realKept)
+      symlinkSync(outside, pullDir)
+      try {
+        return open(full)
+      } finally {
+        unlinkSync(pullDir)
+        renameSync(realKept, pullDir)
+      }
+    }
+    const files = fileShareFiles(root, {openForRead: swapAroundOpen})
+    files.write(join(pullDir, 'file'), encode('guest bytes'))
+    const target = join(dir, 'pulled')
+    const fd = openSync(target, 'a')
+    try {
+      expect(vmErrorFrom(() => files.readInto(join(pullDir, 'file'), fd)).exitCode).toBe(EXIT.unavailable)
+    } finally {
+      closeSync(fd)
+    }
+    expect(readFileSync(target, 'utf8')).toBe('')
   })
 })

@@ -1,7 +1,6 @@
 import {join} from 'node:path'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
-import {warn} from '../../proc'
 import {COPY_COMPLETE} from '../../vm-types'
 import type {IGuest} from '../types'
 import {copyableFiles, trackedFiles, writeCheckoutTar} from './checkout'
@@ -11,7 +10,7 @@ import {parseGuestPath, segmentProblem, windowsPath, type GuestPath} from './gue
 import {copyFd, type Share} from './share'
 import {createTerminalTailer} from './tail'
 
-export type WinGuestDeps = RunDeps & {sleepSync: (ms: number) => void; uuidOf: (vm: string) => string; shareFor: (vm: string) => Share}
+export type WinGuestDeps = RunDeps & {sleepSync: (ms: number) => void; uuidOf: (vm: string) => string; shareFor: (vm: string) => Share; warn: (line: string) => void}
 
 const TRANSFER_DIR = 'xfer'
 const PULL_SHARE_DIR = 'pull'
@@ -83,7 +82,7 @@ export function createWinGuest(deps: WinGuestDeps): IGuest {
   // A guest that swapped a share folder for a link would turn the delete into one outside the share, so vm keeps the file instead.
   const cleanUp = (path: string): void => {
     const outcome = deps.files.removeIfContained(path)
-    if (!outcome.removed) warn(`vm: left ${path} in the share: ${outcome.reason}`)
+    if (!outcome.removed) deps.warn(`vm: left ${path} in the share: ${outcome.reason}`)
   }
 
   const runScript = (vm: string, share: Share, script: string, args: unknown, timeoutMs: number): RunOutput =>
@@ -113,7 +112,7 @@ export function createWinGuest(deps: WinGuestDeps): IGuest {
       const source = `${share.guestUnc}\\${SHARE_INBOX_DIR}\\${name}`
       const pushed = runScript(vm, share, PUSH_SCRIPT, {source, dir: target.path, relative: target.relative, name, size: copied.bytes}, TRANSFER_TIMEOUT_MS)
       if (pushed.code !== 0) throw new VmError(`vm: could not copy ${name} into ${vm}: ${guestText(pushed.stderr)}`, EXIT.unavailable)
-      return decoder.decode(pushed.stdout).trim()
+      return guestText(pushed.stdout)
     },
     pull(vm, guestPath, hostFd) {
       const source = located(requireGuestPath(guestPath))

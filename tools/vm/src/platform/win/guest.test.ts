@@ -1,4 +1,4 @@
-import {afterEach, beforeEach, describe, expect, spyOn, test} from 'bun:test'
+import {afterEach, beforeEach, describe, expect, test} from 'bun:test'
 import {copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, closeSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -38,7 +38,7 @@ const countingBytes = () => {
   }
 }
 
-type GuestOverrides = {pull?: (args: z.infer<typeof pullArgs>, targetDir: string) => FakeCommand; afterCheckout?: (archive: string) => void}
+type GuestOverrides = {pushStdout?: (printed: string) => string; pull?: (args: z.infer<typeof pullArgs>, targetDir: string) => FakeCommand; afterCheckout?: (archive: string) => void}
 
 // A model of the guest side of each script: the user profile is a host folder, and the share UNC maps to the share folder.
 function guestFiles(share: FakeShare, profile: string, overrides: GuestOverrides) {
@@ -57,7 +57,8 @@ function guestFiles(share: FakeShare, profile: string, overrides: GuestOverrides
     mkdirSync(dir, {recursive: true})
     copyFileSync(fromUnc(args.source), join(dir, args.name))
     if (statSync(join(dir, args.name)).size !== args.size) return {code: EXIT.ioErr, stderr: 'vm: size mismatch\n'}
-    return {code: 0, stdout: `${GUEST_PROFILE}\\${args.dir}\\${args.name}`}
+    const printed = `${GUEST_PROFILE}\\${args.dir}\\${args.name}`
+    return {code: 0, stdout: overrides.pushStdout?.(printed) ?? printed}
   }
 
   const pull = (call: FakeCommandCall): FakeCommand => {
@@ -96,6 +97,7 @@ function makeWorld(overrides: GuestOverrides = {}) {
   const pullRoot = join(root, 'pull')
   mkdirSync(share.hostDir, {recursive: true})
   mkdirSync(join(profile, 'wt'), {recursive: true})
+  const warnings: string[] = []
   const time = fakeTime(Date.now())
   const model = launcherModel({time, shares: [share], commands: guestFiles(share, profile, overrides)})
   const vm = fakeVm({name: VM, state: 'running'})
@@ -107,7 +109,8 @@ function makeWorld(overrides: GuestOverrides = {}) {
     randomBytes: countingBytes(),
     sleepSync: time.sleepSync,
     uuidOf: () => vm.uuid,
-    shareFor: () => share
+    shareFor: () => share,
+    warn: line => void warnings.push(line)
   })
 
   const inboxFile = (name: string, bytes: string) => {
@@ -127,10 +130,7 @@ function makeWorld(overrides: GuestOverrides = {}) {
   const shareEntries = (): string[] => readdirSync(share.hostDir, {recursive: true}).map(String).filter(entry => !entry.startsWith('runs') && entry !== FAKE_EFFECTS_FILE)
   const guestRuns = (): number => (existsSync(join(share.hostDir, FAKE_EFFECTS_FILE)) ? readFileSync(join(share.hostDir, FAKE_EFFECTS_FILE), 'utf8').split('\n').filter(line => line !== '').length : 0)
 
-  // Other test files can write to console.error at the same time, so only lines that name this world's share count.
-  const warningsFrom = (spy: {mock: {calls: unknown[][]}}): string[] => spy.mock.calls.map(call => String(call[0])).filter(line => line.includes(share.hostDir))
-
-  return {guest, share, profile, pullRoot, inboxFile, push, pullTo, shareEntries, guestRuns, warningsFrom}
+  return {guest, share, profile, pullRoot, inboxFile, push, pullTo, shareEntries, guestRuns, warnings}
 }
 
 function gitCheckout(files: Record<string, string>): string {
@@ -181,6 +181,17 @@ describe('push', () => {
     expect(error.exitCode).toBe(EXIT.usage)
     expect(existsSync(join(world.profile, 'xfer'))).toBe(false)
     expect(world.guestRuns()).toBe(0)
+  })
+
+  test('push prints the guest path with no escape sequence the guest put in its output', () => {
+    const world = makeWorld({pushStdout: printed => `\u001b]0;owned\u0007\u001b[2J${printed}`})
+    world.inboxFile('notes.txt', 'x')
+
+    const printed = world.push('notes.txt')
+
+    expect(printed).not.toContain('\u001b')
+    expect(printed).not.toContain('\u0007')
+    expect(printed).toContain(`${GUEST_PROFILE}\\xfer\\notes.txt`)
   })
 
   test('push to a guest folder with a .. segment exits 64 and runs nothing in the guest', () => {
@@ -341,18 +352,13 @@ describe('cleanup', () => {
         return {code: 0, stdout: '10'}
       }
     })
-    const warnings = spyOn(console, 'error').mockImplementation(() => undefined)
 
-    try {
-      const error = vmErrorFrom(() => world.pullTo('notes.txt', join(root, 'pulled.txt')))
+    const error = vmErrorFrom(() => world.pullTo('notes.txt', join(root, 'pulled.txt')))
 
-      expect(error.exitCode).toBe(EXIT.unavailable)
-      expect(lstatSync(join(world.share.hostDir, 'pull')).isSymbolicLink()).toBe(true)
-      expect(readdirSync(outside).map(id => readFileSync(join(outside, id, 'file'), 'utf8'))).toEqual(['host file\n'])
-      expect(world.warningsFrom(warnings)).toEqual([expect.stringContaining(join(world.share.hostDir, 'pull'))])
-    } finally {
-      warnings.mockRestore()
-    }
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(lstatSync(join(world.share.hostDir, 'pull')).isSymbolicLink()).toBe(true)
+    expect(readdirSync(outside).map(id => readFileSync(join(outside, id, 'file'), 'utf8'))).toEqual(['host file\n'])
+    expect(world.warnings).toEqual([expect.stringContaining(join(world.share.hostDir, 'pull'))])
   })
 
   test('cleanup leaves the checkout archive when the guest swapped the checkout folder for a link', () => {
@@ -364,16 +370,11 @@ describe('cleanup', () => {
       }
     })
     const checkout = gitCheckout({'a.txt': 'a\n'})
-    const warnings = spyOn(console, 'error').mockImplementation(() => undefined)
 
-    try {
-      world.guest.copyCheckout(VM, checkout, [])
+    world.guest.copyCheckout(VM, checkout, [])
 
-      expect(readdirSync(moved).filter(name => name.endsWith('.tar'))).toHaveLength(1)
-      expect(world.warningsFrom(warnings)).toEqual([expect.stringContaining('.tar')])
-    } finally {
-      warnings.mockRestore()
-    }
+    expect(readdirSync(moved).filter(name => name.endsWith('.tar'))).toHaveLength(1)
+    expect(world.warnings).toEqual([expect.stringContaining('.tar')])
   })
 })
 

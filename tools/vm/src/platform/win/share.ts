@@ -79,8 +79,13 @@ function openNoFollow(full: string): number {
   }
 }
 
-export function fileShareFiles(root: string): IShareFiles {
+// openForRead is the one step between the two folder checks, so a test can swap a share folder around it.
+export type ShareFileSteps = {openForRead: (open: (full: string) => number) => (full: string) => number}
+const NO_WRAP: ShareFileSteps = {openForRead: open => open}
+
+export function fileShareFiles(root: string, steps: ShareFileSteps = NO_WRAP): IShareFiles {
   const base = resolve(root)
+  const openForRead = steps.openForRead(openNoFollow)
 
   const inside = (path: string, allowRoot: boolean): string => {
     const full = resolve(path)
@@ -167,13 +172,21 @@ export function fileShareFiles(root: string): IShareFiles {
     return {removed: true}
   }
 
+  // A folder swapped to a link for the open and back before the second check leaves the descriptor on another file.
+  const refuseOtherFile = (full: string, opened: Stats): void => {
+    const named = missingAsUndefined(() => lstatSync(full), `read share file ${full}`)
+    if (named === undefined || named.dev !== opened.dev || named.ino !== opened.ino) throw new VmError(`vm: share file ${full} changed while vm opened it, so vm will not read it`, EXIT.unavailable)
+  }
+
   const readInto = (path: string, target: number): number => {
     const full = inside(path, false)
     refuseLinkedFolder(full)
-    const fd = openNoFollow(full)
+    const fd = openForRead(full)
     try {
-      refuseIrregular(full, fstatSync(fd))
+      const opened = fstatSync(fd)
+      refuseIrregular(full, opened)
       refuseLinkedFolder(full)
+      refuseOtherFile(full, opened)
       return copyFd(fd, target)
     } finally {
       closeSync(fd)

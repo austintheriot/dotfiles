@@ -16,5 +16,7 @@ export const ELECTRON_PORT = 9224
 // BSD exit codes from sysexits.h, which schedulers and the docs rely on.
 export const EXIT = {usage: 64, dataErr: 65, noInput: 66, unavailable: 69, software: 70, inUse: 73, ioErr: 74, tempFail: 75, config: 78} as const
 
+export const GUEST_CODE_OUT_OF_RANGE = 125
+
 export const fontsDir = (vm: string, root: string = PULL_DIR) => join(root, vm, 'fonts')
 export const videoDir = (vm: string, dropRoot: string) => join(dropRoot, `${vm}-video`)

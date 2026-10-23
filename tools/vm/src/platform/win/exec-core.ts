@@ -1,0 +1,168 @@
+import {join} from 'node:path'
+import {z} from 'zod'
+import {EXIT, GUEST_CODE_OUT_OF_RANGE} from '../../config'
+import {VmError} from '../../errors'
+
+export type RunId = string & {readonly __runId: unique symbol}
+
+const RUN_ID_BYTES = 16
+const RUN_ID_PATTERN = /^vm-[0-9a-f]{32}$/
+
+const isRunId = (text: string): text is RunId => RUN_ID_PATTERN.test(text)
+
+export const parseRunId = (text: string): RunId | undefined => (isRunId(text) ? text : undefined)
+
+export const newRunId = (randomBytes: (count: number) => Uint8Array): RunId => {
+  const bytes = randomBytes(RUN_ID_BYTES)
+  if (bytes.length < RUN_ID_BYTES) throw new VmError(`vm: the random source gave ${bytes.length} bytes for a run id, and a run id needs ${RUN_ID_BYTES}`, EXIT.software)
+  const text = `vm-${Array.from(bytes.subarray(0, RUN_ID_BYTES), byte => byte.toString(16).padStart(2, '0')).join('')}`
+  const id = parseRunId(text)
+  if (id === undefined) throw new VmError(`vm: made an invalid run id ${text}`, EXIT.software)
+  return id
+}
+
+export type RunFiles = {dir: string; script: string; stdin: string; stdout: string; stderr: string; status: string; exit: string; code: string}
+
+export const runFiles = (shareRoot: string, runId: RunId): RunFiles => {
+  const dir = join(shareRoot, 'runs', runId)
+  return {
+    dir,
+    script: join(dir, 'cmd.ps1'),
+    stdin: join(dir, 'stdin'),
+    stdout: join(dir, 'stdout'),
+    stderr: join(dir, 'stderr'),
+    status: join(dir, 'status'),
+    exit: join(dir, 'exit'),
+    code: join(dir, 'code')
+  }
+}
+
+export const SHARE_INBOX_DIR = 'inbox'
+
+export type CommandBody = {kind: 'text'; text: string} | {kind: 'script'; name: string}
+
+const encode = (text: string): Uint8Array => new TextEncoder().encode(text)
+
+const FINISH = '__vmFinish'
+
+// The postlude writes the full code to runs/<run-id>/code because Bun keeps only the low 8 bits of a Windows exit code.
+// PlainText stops pwsh from writing ANSI color codes into the stderr file.
+export const SCRIPT_PRELUDE: Uint8Array = encode(
+  [
+    "﻿$ProgressPreference = 'SilentlyContinue'",
+    "$ErrorActionPreference = 'Continue'",
+    "$PSStyle.OutputRendering = 'PlainText'",
+    '$vmUtf8 = [System.Text.UTF8Encoding]::new($false)',
+    '[Console]::OutputEncoding = $vmUtf8',
+    '[Console]::InputEncoding = $vmUtf8',
+    '$OutputEncoding = $vmUtf8',
+    `function ${FINISH}([int]$vmCode) { [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'code'), "$vmCode"); exit $vmCode }`,
+    `try { Set-Location -LiteralPath (Join-Path $env:USERPROFILE 'wt') -ErrorAction Stop } catch { [Console]::Error.WriteLine("vm: the guest worktree is missing: $($_.Exception.Message)"); ${FINISH} ${EXIT.noInput} }`,
+    ''
+  ].join('\n')
+)
+
+export const SCRIPT_POSTLUDE: Uint8Array = encode(
+  ['', '$vmOk = $?', `if ($vmOk) { ${FINISH} 0 } elseif ($LASTEXITCODE) { ${FINISH} $LASTEXITCODE } else { ${FINISH} 1 }`, ''].join('\n')
+)
+
+const SCRIPT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*\.ps1$/
+
+const inboxScriptCall = (name: string): string => {
+  if (!SCRIPT_NAME_PATTERN.test(name)) throw new VmError(`vm: script name ${JSON.stringify(name)} must be a plain .ps1 file name in the inbox (letters, digits, '.', '_', '-')`, EXIT.usage)
+  return `& (Join-Path $PSScriptRoot '..\\..\\${SHARE_INBOX_DIR}\\${name}')`
+}
+
+const bodyText = (body: CommandBody): string => (body.kind === 'text' ? body.text : inboxScriptCall(body.name))
+
+export const commandScript = (body: CommandBody): Uint8Array => {
+  const slot = encode(bodyText(body))
+  const script = new Uint8Array(SCRIPT_PRELUDE.length + slot.length + SCRIPT_POSTLUDE.length)
+  script.set(SCRIPT_PRELUDE, 0)
+  script.set(slot, SCRIPT_PRELUDE.length)
+  script.set(SCRIPT_POSTLUDE, SCRIPT_PRELUDE.length + slot.length)
+  return script
+}
+
+// Task 1 measured the largest host visibility delay of a guest share write at 70.1 ms (a heartbeat).
+export const VISIBILITY_DELAY_MS = 71
+const START_LATENCY_MS = 1062
+export const START_DEADLINE_MS = Math.max(5000, 3 * START_LATENCY_MS)
+export const HEARTBEAT_MS = 2000
+export const SWEEP_HEARTBEAT_AGE_MS = 5 * HEARTBEAT_MS + VISIBILITY_DELAY_MS
+
+export type ExitRecord = {guestCode: number; stdoutBytes: number; stderrBytes: number}
+
+export const renderExitRecord = (record: ExitRecord): string =>
+  `${JSON.stringify({code: record.guestCode, stdoutBytes: record.stdoutBytes, stderrBytes: record.stderrBytes})}\n`
+
+const INT32_MIN = -(2 ** 31)
+const UINT32_MAX = 2 ** 32 - 1
+const byteCount = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
+const exitLineSchema = z.object({code: z.number().int().min(INT32_MIN).max(UINT32_MAX), stdoutBytes: byteCount, stderrBytes: byteCount})
+
+type ParsedExit = {ok: true; record: ExitRecord} | {ok: false; reason: string}
+
+const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
+const parseExitLine = (text: string): ParsedExit => {
+  const parsed = exitLineSchema.safeParse(parseJson(text.trim()))
+  if (!parsed.success) return {ok: false, reason: `exit file ${JSON.stringify(text.slice(0, 200))} is not an exit record: ${parsed.error.issues.map(issue => `${issue.path.join('.') || 'record'} ${issue.message}`).join(', ')}`}
+  return {ok: true, record: {guestCode: parsed.data.code, stdoutBytes: parsed.data.stdoutBytes, stderrBytes: parsed.data.stderrBytes}}
+}
+
+export type RunState = {kind: 'not-started'} | {kind: 'running'} | {kind: 'exited'; record: ExitRecord} | {kind: 'corrupt'; reason: string}
+
+export const runState = (files: {status: string | undefined; exit: string | undefined}): RunState => {
+  if (files.exit !== undefined) {
+    const parsed = parseExitLine(files.exit)
+    return parsed.ok ? {kind: 'exited', record: parsed.record} : {kind: 'corrupt', reason: parsed.reason}
+  }
+  return files.status === undefined ? {kind: 'not-started'} : {kind: 'running'}
+}
+
+export type ExitMapping = {code: number; note: string | undefined}
+
+const MAX_PASS_THROUGH_CODE = 124
+
+const hex32 = (code: number): string => (code >>> 0).toString(16).toUpperCase()
+
+export const mapGuestExit = (guestCode: number): ExitMapping => {
+  if (Number.isInteger(guestCode) && guestCode >= 0 && guestCode <= MAX_PASS_THROUGH_CODE) return {code: guestCode, note: undefined}
+  const hex = Number.isInteger(guestCode) ? ` (0x${hex32(guestCode)})` : ''
+  return {code: GUEST_CODE_OUT_OF_RANGE, note: `vm: guest exit code ${guestCode}${hex}`}
+}
+
+export const LOST_RUN_EXIT = EXIT.unavailable
+const MAX_LAUNCH_ATTEMPTS = 2
+
+export type NextStep = {kind: 'wait'} | {kind: 'retry'} | {kind: 'done'; mapping: ExitMapping} | {kind: 'lost'; reason: string}
+
+type StepInput = {state: RunState; launcherReturned: boolean; attempts: number; startDeadlinePassed: boolean; guestRebooted: boolean}
+
+const notStartedStep = (input: StepInput): NextStep => {
+  if (!input.launcherReturned || !input.startDeadlinePassed) return {kind: 'wait'}
+  if (input.attempts < MAX_LAUNCH_ATTEMPTS) return {kind: 'retry'}
+  return {kind: 'lost', reason: `the guest did not start the command after ${input.attempts} launcher calls`}
+}
+
+export const nextStep = (input: StepInput): NextStep => {
+  switch (input.state.kind) {
+    case 'exited':
+      return {kind: 'done', mapping: mapGuestExit(input.state.record.guestCode)}
+    case 'corrupt':
+      return {kind: 'lost', reason: input.state.reason}
+    case 'running':
+      return input.guestRebooted ? {kind: 'lost', reason: 'the guest restarted after the command started, and the command wrote no exit file'} : {kind: 'wait'}
+    case 'not-started':
+      return notStartedStep(input)
+  }
+}
+
+export const sweepable = (run: {hasExit: boolean; heartbeatAgeMs: number}, maxHeartbeatAgeMs: number): boolean => run.hasExit || run.heartbeatAgeMs > maxHeartbeatAgeMs

@@ -27,6 +27,7 @@ export const CORE_FILES = [
   'src/doctor-core.ts',
   'src/recording-core.ts',
   'src/platform/win/pe.ts',
+  'src/platform/win/exec-core.ts',
   'video/cli-core.ts',
   'video/core.ts',
   'video/timeline.ts',

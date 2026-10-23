@@ -1,0 +1,315 @@
+import {describe, expect, test} from 'bun:test'
+import {join} from 'node:path'
+import {EXIT, GUEST_CODE_OUT_OF_RANGE} from '../../config'
+import {VmError} from '../../errors'
+import {
+  HEARTBEAT_MS,
+  LOST_RUN_EXIT,
+  SCRIPT_POSTLUDE,
+  SCRIPT_PRELUDE,
+  SHARE_INBOX_DIR,
+  START_DEADLINE_MS,
+  SWEEP_HEARTBEAT_AGE_MS,
+  VISIBILITY_DELAY_MS,
+  commandScript,
+  mapGuestExit,
+  newRunId,
+  nextStep,
+  parseRunId,
+  renderExitRecord,
+  runFiles,
+  runState,
+  sweepable,
+  type RunId,
+  type RunState
+} from './exec-core'
+
+const seededBytes = (seed: number) => {
+  let state = seed >>> 0
+  return (count: number): Uint8Array => {
+    const bytes = new Uint8Array(count)
+    for (let i = 0; i < count; i++) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+      bytes[i] = state >>> 24
+    }
+    return bytes
+  }
+}
+
+const utf8 = (text: string) => new TextEncoder().encode(text)
+const decode = (bytes: Uint8Array) => new TextDecoder('utf-8', {ignoreBOM: true}).decode(bytes)
+
+const startsWith = (bytes: Uint8Array, prefix: Uint8Array) => bytes.length >= prefix.length && prefix.every((byte, index) => bytes[index] === byte)
+const endsWith = (bytes: Uint8Array, suffix: Uint8Array) => {
+  const offset = bytes.length - suffix.length
+  return offset >= 0 && suffix.every((byte, index) => bytes[offset + index] === byte)
+}
+const contains = (haystack: Uint8Array, needle: Uint8Array) => {
+  for (let i = 0; i + needle.length <= haystack.length; i++) {
+    if (needle.every((byte, index) => haystack[i + index] === byte)) return true
+  }
+  return false
+}
+
+const slotOf = (script: Uint8Array): Uint8Array => {
+  expect(startsWith(script, SCRIPT_PRELUDE)).toBe(true)
+  expect(endsWith(script, SCRIPT_POSTLUDE)).toBe(true)
+  return script.slice(SCRIPT_PRELUDE.length, script.length - SCRIPT_POSTLUDE.length)
+}
+
+const runIdFor = (seed: number): RunId => newRunId(seededBytes(seed))
+
+describe('run ids', () => {
+  test('newRunId gives vm- plus 32 lowercase hex characters from the byte source', () => {
+    const id = runIdFor(7)
+    expect(id).toMatch(/^vm-[0-9a-f]{32}$/)
+    expect(runIdFor(7)).toBe(id)
+    expect(runIdFor(8)).not.toBe(id)
+  })
+
+  test('newRunId refuses a byte source that returns too few bytes', () => {
+    expect(() => newRunId(() => new Uint8Array(15))).toThrow(VmError)
+  })
+
+  test('parseRunId accepts a new run id', () => {
+    const id = runIdFor(11)
+    expect(parseRunId(id)).toBe(id)
+  })
+
+  test('parseRunId rejects a path, an uppercase id, and a short id', () => {
+    const id = runIdFor(12)
+    expect(parseRunId('vm-../x')).toBeUndefined()
+    expect(parseRunId(id.toUpperCase())).toBeUndefined()
+    expect(parseRunId(`vm-${id.slice(3).toUpperCase()}`)).toBeUndefined()
+    expect(parseRunId(id.slice(0, 34))).toBeUndefined()
+    expect(parseRunId(`${id}\n`)).toBeUndefined()
+    expect(parseRunId('')).toBeUndefined()
+  })
+})
+
+describe('runFiles', () => {
+  test('puts every run file under runs/<run-id> in the share', () => {
+    const id = runIdFor(3)
+    const dir = join('/share', 'runs', id)
+    expect(runFiles('/share', id)).toEqual({
+      dir,
+      script: join(dir, 'cmd.ps1'),
+      stdin: join(dir, 'stdin'),
+      stdout: join(dir, 'stdout'),
+      stderr: join(dir, 'stderr'),
+      status: join(dir, 'status'),
+      exit: join(dir, 'exit'),
+      code: join(dir, 'code')
+    })
+  })
+})
+
+describe('commandScript', () => {
+  const BOM = new Uint8Array([0xef, 0xbb, 0xbf])
+
+  const seededText = (seed: number): string => {
+    const next = seededBytes(seed)
+    const pieces = ['a', ' ', '\n', '\r\n', "'", '"', '%PATH%', '$env:X', '`', '😀', 'ü', '日', '\t', '}', '#']
+    return Array.from(next(40), byte => pieces[byte % pieces.length]).join('')
+  }
+
+  const cases: Record<string, string> = {
+    'a cmd variable': 'echo %VAR%',
+    'a PowerShell variable': 'Write-Output $env:X',
+    'a single quote': "Write-Output 'it''s'",
+    'a newline': 'one\ntwo\r\nthree',
+    'an emoji': 'Write-Output 😀',
+    '3 KB of text': 'x'.repeat(3 * 1024),
+    'empty text': ''
+  }
+
+  test('the prelude starts with the UTF-8 BOM', () => {
+    expect(startsWith(SCRIPT_PRELUDE, BOM)).toBe(true)
+    expect(startsWith(SCRIPT_POSTLUDE, BOM)).toBe(false)
+  })
+
+  for (const [name, text] of Object.entries(cases)) {
+    test(`${name} survives byte-exact between the prelude and the postlude`, () => {
+      expect(slotOf(commandScript({kind: 'text', text}))).toEqual(utf8(text))
+    })
+  }
+
+  test('seeded texts survive byte-exact between the prelude and the postlude', () => {
+    for (let seed = 1; seed <= 200; seed++) {
+      const text = seededText(seed)
+      expect(slotOf(commandScript({kind: 'text', text}))).toEqual(utf8(text))
+    }
+  })
+
+  test('the prelude and the postlude hold no user text and name no user', () => {
+    const marker = 'user-marker-5f1c'
+    const script = commandScript({kind: 'text', text: marker})
+    expect(script.length).toBe(SCRIPT_PRELUDE.length + utf8(marker).length + SCRIPT_POSTLUDE.length)
+    for (const fixed of [SCRIPT_PRELUDE, SCRIPT_POSTLUDE]) {
+      expect(contains(fixed, utf8(marker))).toBe(false)
+      expect(decode(fixed).toLowerCase()).not.toContain('c:\\users')
+      expect(decode(fixed)).not.toContain('\\Users\\')
+    }
+  })
+
+  test('the prelude ends a line and the postlude starts a new one, so the text cannot join them', () => {
+    expect(SCRIPT_PRELUDE.at(-1)).toBe(0x0a)
+    expect(SCRIPT_POSTLUDE.at(0)).toBe(0x0a)
+  })
+
+  test('a script body holds one line that calls the inbox script, and nothing else', () => {
+    const slotA = decode(slotOf(commandScript({kind: 'script', name: 'setup-a.ps1'})))
+    const slotB = decode(slotOf(commandScript({kind: 'script', name: 'other_b.ps1'})))
+    expect(slotA).toContain(SHARE_INBOX_DIR)
+    expect(slotA.split('setup-a.ps1')).toHaveLength(2)
+    expect(slotA.replace('setup-a.ps1', 'other_b.ps1')).toBe(slotB)
+    expect(slotA).not.toMatch(/[\r\n]/)
+  })
+
+  test('a script name that is not a plain .ps1 file name is refused', () => {
+    for (const name of ['', '../x.ps1', 'a\\b.ps1', "it's.ps1", 'x.txt', '.ps1', 'a b.ps1', 'x.ps1\n']) {
+      expect(() => commandScript({kind: 'script', name})).toThrow(VmError)
+    }
+  })
+})
+
+describe('timing constants', () => {
+  test('the start deadline is above the visibility delay and at least 5 s', () => {
+    expect(START_DEADLINE_MS).toBeGreaterThan(VISIBILITY_DELAY_MS)
+    expect(START_DEADLINE_MS).toBeGreaterThanOrEqual(5000)
+  })
+
+  test('the sweep bound covers five missed heartbeats plus the visibility delay', () => {
+    expect(SWEEP_HEARTBEAT_AGE_MS).toBe(5 * HEARTBEAT_MS + VISIBILITY_DELAY_MS)
+  })
+})
+
+describe('runState', () => {
+  const exitLine = renderExitRecord({guestCode: 3, stdoutBytes: 12, stderrBytes: 4})
+
+  test('no status gives not-started', () => {
+    expect(runState({status: undefined, exit: undefined})).toEqual({kind: 'not-started'})
+  })
+
+  test('status and no exit gives running', () => {
+    expect(runState({status: 'started', exit: undefined})).toEqual({kind: 'running'})
+  })
+
+  test('a valid exit line gives exited with its byte counts', () => {
+    expect(runState({status: 'started', exit: exitLine})).toEqual({kind: 'exited', record: {guestCode: 3, stdoutBytes: 12, stderrBytes: 4}})
+  })
+
+  test('renderExitRecord writes one JSON line', () => {
+    expect(exitLine.endsWith('\n')).toBe(true)
+    expect(exitLine.trimEnd()).not.toContain('\n')
+    expect(JSON.parse(exitLine)).toEqual({code: 3, stdoutBytes: 12, stderrBytes: 4})
+  })
+
+  test('an exit record keeps a full 32-bit code, signed or unsigned', () => {
+    for (const guestCode of [-1, 1603, 0xc0000005, -1073741819]) {
+      const record = {guestCode, stdoutBytes: 0, stderrBytes: 0}
+      expect(runState({status: 'started', exit: renderExitRecord(record)})).toEqual({kind: 'exited', record})
+    }
+  })
+
+  test('an exit line with a missing count gives corrupt', () => {
+    const state = runState({status: 'started', exit: '{"code":0,"stdoutBytes":5}\n'})
+    expect(state.kind).toBe('corrupt')
+  })
+
+  test('an exit line that is not JSON, or holds a bad number, gives corrupt', () => {
+    for (const exit of ['', '0 5 0 120', '{"code":1.5,"stdoutBytes":0,"stderrBytes":0}', '{"code":0,"stdoutBytes":-1,"stderrBytes":0}', '{"code":4294967296,"stdoutBytes":0,"stderrBytes":0}']) {
+      expect(runState({status: 'started', exit}).kind).toBe('corrupt')
+    }
+  })
+})
+
+describe('mapGuestExit', () => {
+  test('codes 0 to 124 pass through with no note', () => {
+    expect(mapGuestExit(0)).toEqual({code: 0, note: undefined})
+    expect(mapGuestExit(124)).toEqual({code: 124, note: undefined})
+  })
+
+  test('every other code exits 125 and names the guest code in decimal and hex', () => {
+    expect(GUEST_CODE_OUT_OF_RANGE).toBe(125)
+    expect(mapGuestExit(125)).toEqual({code: 125, note: 'vm: guest exit code 125 (0x7D)'})
+    expect(mapGuestExit(255)).toEqual({code: 125, note: 'vm: guest exit code 255 (0xFF)'})
+    expect(mapGuestExit(256)).toEqual({code: 125, note: 'vm: guest exit code 256 (0x100)'})
+    expect(mapGuestExit(1603)).toEqual({code: 125, note: 'vm: guest exit code 1603 (0x643)'})
+    expect(mapGuestExit(3010)).toEqual({code: 125, note: 'vm: guest exit code 3010 (0xBC2)'})
+    expect(mapGuestExit(-1)).toEqual({code: 125, note: 'vm: guest exit code -1 (0xFFFFFFFF)'})
+    expect(mapGuestExit(0xc0000005)).toEqual({code: 125, note: 'vm: guest exit code 3221225477 (0xC0000005)'})
+    expect(mapGuestExit(-1073741819).note).toBe('vm: guest exit code -1073741819 (0xC0000005)')
+  })
+})
+
+describe('nextStep', () => {
+  const notStarted: RunState = {kind: 'not-started'}
+  const running: RunState = {kind: 'running'}
+  const exited: RunState = {kind: 'exited', record: {guestCode: 3, stdoutBytes: 0, stderrBytes: 0}}
+  const base = {launcherReturned: true, attempts: 1, startDeadlinePassed: false, guestRebooted: false}
+
+  test('no started after a host failure on attempt 1, before the start deadline, waits', () => {
+    expect(nextStep({...base, state: notStarted})).toEqual({kind: 'wait'})
+  })
+
+  test('no started on attempt 1 after the start deadline retries', () => {
+    expect(nextStep({...base, state: notStarted, startDeadlinePassed: true})).toEqual({kind: 'retry'})
+  })
+
+  test('no started on attempt 2 after the start deadline is lost', () => {
+    const step = nextStep({...base, state: notStarted, attempts: 2, startDeadlinePassed: true})
+    expect(step.kind).toBe('lost')
+  })
+
+  test('no started while the launcher call is still out waits', () => {
+    expect(nextStep({...base, state: notStarted, launcherReturned: false, startDeadlinePassed: true})).toEqual({kind: 'wait'})
+  })
+
+  test('started with no exit waits, never retries, on any attempt', () => {
+    expect(nextStep({...base, state: running})).toEqual({kind: 'wait'})
+    expect(nextStep({...base, state: running, startDeadlinePassed: true})).toEqual({kind: 'wait'})
+    expect(nextStep({...base, state: running, attempts: 2, startDeadlinePassed: true})).toEqual({kind: 'wait'})
+  })
+
+  test('started with no exit after a guest reboot is lost', () => {
+    expect(nextStep({...base, state: running, guestRebooted: true}).kind).toBe('lost')
+  })
+
+  test('an exit file is done, whatever the launcher call says', () => {
+    for (const launcherReturned of [true, false]) {
+      expect(nextStep({...base, state: exited, launcherReturned})).toEqual({kind: 'done', mapping: {code: 3, note: undefined}})
+    }
+  })
+
+  test('a corrupt exit file is lost with its reason', () => {
+    expect(nextStep({...base, state: {kind: 'corrupt', reason: 'bad line'}})).toEqual({kind: 'lost', reason: expect.stringContaining('bad line')})
+  })
+
+  test('a lost run exits unavailable', () => {
+    expect(LOST_RUN_EXIT).toBe(EXIT.unavailable)
+  })
+})
+
+describe('sweepable', () => {
+  const bound = SWEEP_HEARTBEAT_AGE_MS
+  const HOUR_MS = 60 * 60 * 1000
+
+  test('an exited run of any age is sweepable', () => {
+    for (const heartbeatAgeMs of [0, bound, HOUR_MS]) expect(sweepable({hasExit: true, heartbeatAgeMs}, bound)).toBe(true)
+  })
+
+  test('a run with no exit and a fresh heartbeat is not sweepable, even an hour after it started', () => {
+    expect(sweepable({hasExit: false, heartbeatAgeMs: HEARTBEAT_MS}, bound)).toBe(false)
+    expect(sweepable({hasExit: false, heartbeatAgeMs: bound}, bound)).toBe(false)
+  })
+
+  test('a run with no exit and a stale heartbeat is sweepable', () => {
+    expect(sweepable({hasExit: false, heartbeatAgeMs: bound + 1}, bound)).toBe(true)
+    expect(sweepable({hasExit: false, heartbeatAgeMs: HOUR_MS}, bound)).toBe(true)
+  })
+
+  test('a run with no exit and an unknown heartbeat age is not sweepable', () => {
+    expect(sweepable({hasExit: false, heartbeatAgeMs: Number.NaN}, bound)).toBe(false)
+  })
+})

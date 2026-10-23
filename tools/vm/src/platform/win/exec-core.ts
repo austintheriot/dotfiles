@@ -94,15 +94,15 @@ export const START_DEADLINE_MS = Math.max(5000, 3 * START_LATENCY_MS)
 export const HEARTBEAT_MS = 2000
 export const SWEEP_HEARTBEAT_AGE_MS = 5 * HEARTBEAT_MS + VISIBILITY_DELAY_MS
 
-export type ExitRecord = {guestCode: number; stdoutBytes: number; stderrBytes: number}
+export type ExitRecord = {guestCode: number; stdoutBytes: number; stderrBytes: number; truncated?: true}
 
 export const renderExitRecord = (record: ExitRecord): string =>
-  `${JSON.stringify({code: record.guestCode, stdoutBytes: record.stdoutBytes, stderrBytes: record.stderrBytes})}\n`
+  `${JSON.stringify({code: record.guestCode, stdoutBytes: record.stdoutBytes, stderrBytes: record.stderrBytes, ...(record.truncated === true ? {truncated: true} : {})})}\n`
 
 const INT32_MIN = -(2 ** 31)
 const UINT32_MAX = 2 ** 32 - 1
 const byteCount = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
-const exitLineSchema = z.object({code: z.number().int().min(INT32_MIN).max(UINT32_MAX), stdoutBytes: byteCount, stderrBytes: byteCount})
+const exitLineSchema = z.object({code: z.number().int().min(INT32_MIN).max(UINT32_MAX), stdoutBytes: byteCount, stderrBytes: byteCount, truncated: z.literal(true).optional()})
 
 type ParsedExit = {ok: true; record: ExitRecord} | {ok: false; reason: string}
 
@@ -117,7 +117,8 @@ const parseJson = (text: string): unknown => {
 const parseExitLine = (text: string): ParsedExit => {
   const parsed = exitLineSchema.safeParse(parseJson(text.trim()))
   if (!parsed.success) return {ok: false, reason: `exit file ${JSON.stringify(text.slice(0, 200))} is not an exit record: ${parsed.error.issues.map(issue => `${issue.path.join('.') || 'record'} ${issue.message}`).join(', ')}`}
-  return {ok: true, record: {guestCode: parsed.data.code, stdoutBytes: parsed.data.stdoutBytes, stderrBytes: parsed.data.stderrBytes}}
+  const {code, stdoutBytes, stderrBytes, truncated} = parsed.data
+  return {ok: true, record: {guestCode: code, stdoutBytes, stderrBytes, ...(truncated === true ? {truncated} : {})}}
 }
 
 export type RunState = {kind: 'not-started'} | {kind: 'running'} | {kind: 'exited'; record: ExitRecord} | {kind: 'corrupt'; reason: string}
@@ -186,3 +187,50 @@ export const sweepable = (run: SweepCandidate): boolean => {
       return run.folderAgeMs > SWEEP_NOT_STARTED_AGE_MS
   }
 }
+
+export type LauncherMode = 'standard' | 'elevated' | 'stop'
+export type LauncherArgv = {ok: true; shareRoot: string; runId: RunId; mode: LauncherMode} | {ok: false; reason: string}
+
+const LAUNCHER_MODES: readonly LauncherMode[] = ['standard', 'elevated', 'stop']
+const UNC_ROOT_PATTERN = /^\\\\[^\\]+\\[^\\]+(\\[^\\]+)*$/
+
+const launcherMode = (text: string): LauncherMode | undefined => LAUNCHER_MODES.find(mode => mode === text)
+
+export const parseLauncherArgv = (argv: readonly string[]): LauncherArgv => {
+  const [shareRoot, idText, modeText, ...extra] = argv
+  if (shareRoot === undefined || idText === undefined || modeText === undefined || extra.length > 0) return {ok: false, reason: 'usage: vm-launcher <share-unc-root> <run-id> standard|elevated|stop'}
+  if (!UNC_ROOT_PATTERN.test(shareRoot)) return {ok: false, reason: `share root ${JSON.stringify(shareRoot)} is not a UNC path`}
+  const runId = parseRunId(idText)
+  if (runId === undefined) return {ok: false, reason: `run id ${JSON.stringify(idText)} is not vm- plus 32 hex characters`}
+  const mode = launcherMode(modeText)
+  if (mode === undefined) return {ok: false, reason: `mode ${JSON.stringify(modeText)} is not standard, elevated, or stop`}
+  return {ok: true, shareRoot, runId, mode}
+}
+
+export type LauncherExitSources = {processCode: number | undefined; codeFile: string | undefined; spawnCode: number}
+
+const CODE_FILE_PATTERN = /^-?\d{1,10}$/
+const guestCodeSchema = z.number().int().min(INT32_MIN).max(UINT32_MAX)
+
+const parseCodeFile = (text: string | undefined): number | undefined => {
+  const trimmed = text?.trim() ?? ''
+  if (!CODE_FILE_PATTERN.test(trimmed)) return undefined
+  const parsed = guestCodeSchema.safeParse(Number(trimmed))
+  return parsed.success ? parsed.data : undefined
+}
+
+// Bun keeps only the low 8 bits of a Windows exit code, so the spawn code is the last fallback and is marked truncated.
+export const launcherExitCode = (sources: LauncherExitSources): {guestCode: number; truncated: boolean} => {
+  if (sources.processCode !== undefined) return {guestCode: sources.processCode, truncated: false}
+  const fromFile = parseCodeFile(sources.codeFile)
+  if (fromFile !== undefined) return {guestCode: fromFile, truncated: false}
+  return {guestCode: sources.spawnCode, truncated: true}
+}
+
+// Expects the output of `schtasks /Query /FO CSV /NH`, whose first field is the task path, such as "\vm-<hex>".
+export const parseTaskRunIds = (csv: string): RunId[] =>
+  csv.split(/\r?\n/).flatMap(line => {
+    const name = /^"\\([^"\\]+)"/.exec(line.trim())?.[1]
+    const runId = name === undefined ? undefined : parseRunId(name)
+    return runId === undefined ? [] : [runId]
+  })

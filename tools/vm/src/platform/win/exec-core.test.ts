@@ -14,10 +14,13 @@ import {
   SWEEP_HEARTBEAT_AGE_MS,
   VISIBILITY_DELAY_MS,
   commandScript,
+  launcherExitCode,
   mapGuestExit,
   newRunId,
   nextStep,
+  parseLauncherArgv,
   parseRunId,
+  parseTaskRunIds,
   renderExitRecord,
   runFiles,
   runState,
@@ -337,5 +340,48 @@ describe('sweepable', () => {
     expect(sweepable({kind: 'exited', exitAgeMs: Number.NaN})).toBe(false)
     expect(sweepable({kind: 'running', heartbeatAgeMs: Number.NaN})).toBe(false)
     expect(sweepable({kind: 'not-started', folderAgeMs: Number.NaN})).toBe(false)
+  })
+})
+
+describe('the launcher protocol', () => {
+  const runId = newRunId(seededBytes(9))
+  const shareRoot = '\\\\Mac\\vm-xfer\\pr-qa-7-win'
+
+  test('parseLauncherArgv accepts the share root, a run id, and each mode', () => {
+    for (const mode of ['standard', 'elevated', 'stop'] as const) {
+      expect(parseLauncherArgv([shareRoot, runId, mode])).toEqual({ok: true, shareRoot, runId, mode})
+    }
+  })
+
+  test('parseLauncherArgv refuses a bad run id, an unknown mode, a relative root, and extra arguments', () => {
+    const refused = [[shareRoot, 'vm-../x', 'standard'], [shareRoot, runId, 'run'], ['share', runId, 'standard'], [shareRoot, runId, 'standard', 'extra'], [shareRoot, runId], []]
+    for (const argv of refused) expect(parseLauncherArgv(argv).ok).toBe(false)
+  })
+
+  test('the full process exit code wins over the code file and the spawn code', () => {
+    expect(launcherExitCode({processCode: 1603, codeFile: undefined, spawnCode: 1603 & 0xff})).toEqual({guestCode: 1603, truncated: false})
+    expect(launcherExitCode({processCode: 0xc0000005, codeFile: '7', spawnCode: 5})).toEqual({guestCode: 0xc0000005, truncated: false})
+  })
+
+  test('the code file is the fallback when the process code is unknown', () => {
+    expect(launcherExitCode({processCode: undefined, codeFile: '256', spawnCode: 0})).toEqual({guestCode: 256, truncated: false})
+    expect(launcherExitCode({processCode: undefined, codeFile: '-1073741819\r\n', spawnCode: 5})).toEqual({guestCode: -1073741819, truncated: false})
+  })
+
+  test('the 8-bit spawn code is the last fallback, and it is marked truncated', () => {
+    for (const codeFile of [undefined, '', 'twelve', '1.5', '99999999999']) {
+      expect(launcherExitCode({processCode: undefined, codeFile, spawnCode: 44})).toEqual({guestCode: 44, truncated: true})
+    }
+  })
+
+  test('a truncated exit record survives the exit file', () => {
+    const record = {guestCode: 44, stdoutBytes: 1, stderrBytes: 2, truncated: true} as const
+    expect(runState({status: 'started', exit: renderExitRecord(record)})).toEqual({kind: 'exited', record})
+  })
+
+  test('parseTaskRunIds keeps only scheduled tasks named by a run id', () => {
+    const other = newRunId(seededBytes(10))
+    const csv = [`"\\${runId}","N/A","Ready"`, '"\\Microsoft\\Windows\\Defrag","N/A","Ready"', `"\\${other}","N/A","Running"`, '', `"\\vm-nothex","N/A","Ready"`].join('\r\n')
+    expect(parseTaskRunIds(csv)).toEqual([runId, other])
   })
 })

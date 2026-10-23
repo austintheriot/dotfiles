@@ -1,5 +1,8 @@
+import {appendFileSync, existsSync, readFileSync, renameSync, utimesSync, writeFileSync} from 'node:fs'
+import {join} from 'node:path'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
+import {HEARTBEAT_MS, SCRIPT_POSTLUDE, SCRIPT_PRELUDE, launcherExitCode, parseLauncherArgv, renderExitRecord, runFiles, type RunFiles, type RunId} from './exec-core'
 import {
   ABORTED_EXIT_CODE,
   boundedExecArgv,
@@ -263,4 +266,150 @@ export function fakePrlctl(seed: readonly FakeVm[], options: FakePrlctlOptions =
     wakeDisplay: uuid => void vmFor(uuid),
     vms: () => structuredClone([...vms.values()])
   }
+}
+
+export type FakeTime = {clock(): number; sleep(ms: number): Promise<void>; sleepSync(ms: number): void; at(time: number, action: () => void): void}
+
+// Each sleep moves the clock forward and runs the guest events that fall due, in time order.
+export function fakeTime(start: number): FakeTime {
+  const state = {now: start, order: 0}
+  const events: {time: number; order: number; action: () => void}[] = []
+  const advance = (ms: number) => {
+    const target = state.now + ms
+    for (;;) {
+      events.sort((left, right) => left.time - right.time || left.order - right.order)
+      const next = events[0]
+      if (next === undefined || next.time > target) break
+      events.shift()
+      state.now = Math.max(state.now, next.time)
+      next.action()
+    }
+    state.now = target
+  }
+  return {
+    clock: () => state.now,
+    sleep: async ms => {
+      advance(ms)
+      await new Promise(resolve => setImmediate(resolve))
+    },
+    sleepSync: advance,
+    at: (time, action) => {
+      state.order += 1
+      events.push({time, order: state.order, action})
+    }
+  }
+}
+
+// postlude: the script reached the postlude, which writes the code file. explicit-exit: user text ran `exit N` or the process
+// crashed, so only the process exit code carries the full value.
+export type FakeCommandEnding = 'postlude' | 'explicit-exit'
+export type FakeCommand = {code: number; stdout?: string | Uint8Array; stderr?: string; ending?: FakeCommandEnding; durationMs?: number; lateStdout?: string}
+export type FakeCommandCall = {body: string; stdin: Uint8Array | undefined; elevated: boolean}
+export type FakeShare = {hostDir: string; guestUnc: string}
+export type LauncherModel = {program: GuestProgram; liveRuns(): string[]; tasks(): string[]; launcherStarts(): number}
+
+// The fake guest appends each command body it starts to this file in the share root, so a test counts real runs.
+export const FAKE_EFFECTS_FILE = 'effects.log'
+const DEFAULT_START_DELAY_MS = 400
+const DEFAULT_DURATION_MS = 1000
+const LATE_OUTPUT_DELAY_MS = 30
+
+const scriptBody = (script: Uint8Array): string => {
+  const end = script.length - SCRIPT_POSTLUDE.length
+  return new TextDecoder().decode(script.subarray(SCRIPT_PRELUDE.length, Math.max(SCRIPT_PRELUDE.length, end)))
+}
+
+const bytesOf = (output: string | Uint8Array | undefined): Uint8Array => (typeof output === 'string' ? new TextEncoder().encode(output) : (output ?? NOTHING))
+
+// A model of guest/win/vm-launcher.ts on the share folder. Every guest write stamps the fake clock as the modification time,
+// as the real share stamps the host clock on a guest write.
+export function launcherModel(setup: {time: FakeTime; shares: readonly FakeShare[]; commands: (call: FakeCommandCall) => FakeCommand; startDelayMs?: number}): LauncherModel {
+  const live = new Map<string, {cancelled: boolean}>()
+  const tasks = new Set<RunId>()
+  const counters = {starts: 0}
+  const startDelayMs = setup.startDelayMs ?? DEFAULT_START_DELAY_MS
+
+  const stamp = (path: string) => {
+    const seconds = setup.time.clock() / 1000
+    utimesSync(path, seconds, seconds)
+  }
+  const replace = (path: string, bytes: Uint8Array | string) => {
+    writeFileSync(path, bytes)
+    stamp(path)
+  }
+  const append = (path: string, bytes: Uint8Array) => {
+    appendFileSync(path, bytes)
+    stamp(path)
+  }
+  const sizeOf = (path: string) => (existsSync(path) ? readFileSync(path).length : 0)
+
+  const finish = (files: RunFiles, command: FakeCommand, late: Uint8Array) => {
+    if (command.ending !== 'explicit-exit') replace(files.code, `${command.code}`)
+    const exit = launcherExitCode({processCode: command.code, codeFile: existsSync(files.code) ? readFileSync(files.code, 'utf8') : undefined, spawnCode: command.code & 0xff})
+    const record = renderExitRecord({guestCode: exit.guestCode, stdoutBytes: sizeOf(files.stdout) + late.length, stderrBytes: sizeOf(files.stderr), ...(exit.truncated ? {truncated: true} : {})})
+    replace(`${files.exit}.tmp`, record)
+    renameSync(`${files.exit}.tmp`, files.exit)
+    stamp(files.exit)
+  }
+
+  const heartbeat = (files: RunFiles, run: {cancelled: boolean}, count: number) => {
+    if (run.cancelled || !existsSync(files.dir) || existsSync(files.exit)) return
+    replace(files.status, `started ${count}\n`)
+    setup.time.at(setup.time.clock() + HEARTBEAT_MS, () => heartbeat(files, run, count + 1))
+  }
+
+  const start = (share: FakeShare, files: RunFiles, runId: string, elevated: boolean) => {
+    if (!existsSync(files.dir) || existsSync(files.status)) return
+    replace(files.status, 'started 0\n')
+    const run = {cancelled: false}
+    live.set(runId, run)
+    const stdin = existsSync(files.stdin) ? new Uint8Array(readFileSync(files.stdin)) : undefined
+    const body = scriptBody(new Uint8Array(readFileSync(files.script)))
+    appendFileSync(join(share.hostDir, FAKE_EFFECTS_FILE), `${body}\n`)
+    const command = setup.commands({body, stdin, elevated})
+    append(files.stdout, bytesOf(command.stdout))
+    append(files.stderr, bytesOf(command.stderr))
+    setup.time.at(setup.time.clock() + HEARTBEAT_MS, () => heartbeat(files, run, 1))
+    const late = bytesOf(command.lateStdout)
+    const endAt = setup.time.clock() + (command.durationMs ?? DEFAULT_DURATION_MS)
+    setup.time.at(endAt, () => {
+      if (run.cancelled || !existsSync(files.dir)) return
+      finish(files, command, late)
+      live.delete(runId)
+      if (late.length > 0) setup.time.at(endAt + LATE_OUTPUT_DELAY_MS, () => existsSync(files.dir) && append(files.stdout, late))
+    })
+  }
+
+  const program: GuestProgram = ({argv}) => {
+    const parsed = parseLauncherArgv(argv.slice(1))
+    if (!parsed.ok) return {code: EXIT.usage}
+    const share = setup.shares.find(candidate => candidate.guestUnc === parsed.shareRoot)
+    if (share === undefined) return {code: EXIT.noInput}
+    const files = runFiles(share.hostDir, parsed.runId)
+    switch (parsed.mode) {
+      case 'stop': {
+        const run = live.get(parsed.runId)
+        if (run !== undefined) run.cancelled = true
+        live.delete(parsed.runId)
+        tasks.delete(parsed.runId)
+        return {code: 0}
+      }
+      case 'elevated':
+        if (existsSync(files.status)) return {code: 0}
+        for (const task of tasks) {
+          const taskFiles = runFiles(share.hostDir, task)
+          if (existsSync(taskFiles.exit) || !existsSync(taskFiles.dir)) tasks.delete(task)
+        }
+        tasks.add(parsed.runId)
+        counters.starts += 1
+        setup.time.at(setup.time.clock() + startDelayMs, () => start(share, files, parsed.runId, true))
+        return {code: 0}
+      case 'standard':
+        counters.starts += 1
+        setup.time.at(setup.time.clock() + startDelayMs, () => start(share, files, parsed.runId, false))
+        return {code: 0}
+    }
+  }
+
+  return {program, liveRuns: () => [...live.keys()], tasks: () => [...tasks], launcherStarts: () => counters.starts}
 }

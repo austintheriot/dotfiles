@@ -1,0 +1,297 @@
+import {basename, join} from 'node:path'
+import {EXIT} from '../../config'
+import {errorText, VmError} from '../../errors'
+import {
+  LOST_RUN_EXIT,
+  START_DEADLINE_MS,
+  SWEEP_HEARTBEAT_AGE_MS,
+  commandScript,
+  mapGuestExit,
+  newRunId,
+  nextStep,
+  parseRunId,
+  runFiles,
+  runState,
+  sweepable,
+  type CommandBody,
+  type ExitRecord,
+  type LauncherMode,
+  type NextStep,
+  type RunFiles,
+  type RunId,
+  type RunState,
+  type SweepCandidate
+} from './exec-core'
+import type {IPrlctl, PrlExecResult, PrlUser} from './prlctl'
+import type {IShareFiles, Share} from './share'
+import {tailFile} from './tail-file'
+
+export const LAUNCHER_PATH = 'C:\\ProgramData\\vm\\vm-launcher.exe'
+export const EXEC_STDOUT_CLOSED = 141
+
+// The caller aborts the exec signal with this reason when the reader of host stdout goes away.
+export class ReaderClosedError extends Error {
+  public constructor() {
+    super('the reader of vm exec output closed')
+  }
+}
+
+export type RunDeps = {prlctl: IPrlctl; files: IShareFiles; clock: () => number; randomBytes: (count: number) => Uint8Array}
+export type Token = 'standard' | 'elevated'
+
+export type WinExecRequest = {
+  share: Share
+  body: CommandBody
+  token: Token
+  stdin: Uint8Array | undefined
+  stdout: (bytes: Uint8Array) => void
+  stderr: (bytes: Uint8Array) => void
+  signal: AbortSignal
+}
+
+export type RunToExitRequest = {share: Share; body: CommandBody; token: Token; stdin: Uint8Array | undefined; timeoutMs: number}
+export type RunOutput = {code: number; stdout: Uint8Array; stderr: Uint8Array}
+
+const POLL_MS = 50
+// Task 1 saw no stdout byte become visible later than the exit file, so this bound only ends a run whose output never arrives.
+const DRAIN_DEADLINE_MS = 5000
+
+type Launch = {attempts: number; returnedAt: number | undefined; lastFailure: string | undefined}
+type Observation = {state: RunState; heartbeatAgeMs: number | undefined}
+
+class Halted extends Error {}
+
+const decoder = new TextDecoder()
+const encoder = new TextEncoder()
+
+const launcherArgv = (share: Share, runId: RunId, mode: LauncherMode): string[] => [LAUNCHER_PATH, share.guestUnc, runId, mode]
+const userFor = (token: Token): PrlUser => (token === 'standard' ? 'desktop' : 'system')
+
+const failureOf = (result: PrlExecResult): string | undefined => (result.hostCode === 0 ? undefined : `exit ${result.hostCode}: ${result.stderr.trim()}`)
+
+function startRun(deps: RunDeps, share: Share, body: CommandBody, stdin: Uint8Array | undefined): {runId: RunId; run: RunFiles} {
+  const runId = newRunId(deps.randomBytes)
+  const run = runFiles(share.hostDir, runId)
+  if (stdin !== undefined) deps.files.write(run.stdin, stdin)
+  deps.files.write(run.script, commandScript(body))
+  return {runId, run}
+}
+
+function observe(files: IShareFiles, run: RunFiles, now: number): Observation {
+  const statusMs = files.modifiedMs(run.status)
+  const exit = files.read(run.exit)
+  return {
+    state: runState({status: statusMs === undefined ? undefined : 'started', exit: exit === undefined ? undefined : decoder.decode(exit)}),
+    heartbeatAgeMs: statusMs === undefined ? undefined : now - statusMs
+  }
+}
+
+// A heartbeat older than the sweep bound means the launcher is gone: the guest restarted, or the launcher died.
+const decide = (observation: Observation, launch: Launch, now: number): NextStep =>
+  nextStep({
+    state: observation.state,
+    launcherReturned: launch.returnedAt !== undefined,
+    attempts: launch.attempts,
+    startDeadlinePassed: launch.returnedAt !== undefined && now - launch.returnedAt >= START_DEADLINE_MS,
+    guestRebooted: (observation.heartbeatAgeMs ?? 0) > SWEEP_HEARTBEAT_AGE_MS
+  })
+
+const exitedRecord = (state: RunState, runId: RunId): ExitRecord => {
+  if (state.kind !== 'exited') throw new VmError(`vm: internal error: run ${runId} is done but has no exit record`, EXIT.software)
+  return state.record
+}
+
+const lostError = (runId: RunId, reason: string, launch: Launch): VmError =>
+  new VmError(`vm: guest run ${runId} was lost: ${reason}${launch.lastFailure === undefined ? '' : ` (last launcher call: ${launch.lastFailure})`}`, LOST_RUN_EXIT)
+
+function sweepCandidate(files: IShareFiles, run: RunFiles, now: number): SweepCandidate | undefined {
+  const exitMs = files.modifiedMs(run.exit)
+  if (exitMs !== undefined) return {kind: 'exited', exitAgeMs: now - exitMs}
+  const statusMs = files.modifiedMs(run.status)
+  if (statusMs !== undefined) return {kind: 'running', heartbeatAgeMs: now - statusMs}
+  const folderMs = files.modifiedMs(run.script) ?? files.modifiedMs(run.dir)
+  return folderMs === undefined ? undefined : {kind: 'not-started', folderAgeMs: now - folderMs}
+}
+
+function sweepRuns(files: IShareFiles, share: Share, now: number): void {
+  const runIds = files.list(join(share.hostDir, 'runs')).flatMap(name => {
+    const runId = parseRunId(name)
+    return runId === undefined ? [] : [runId]
+  })
+  for (const runId of runIds) {
+    const run = runFiles(share.hostDir, runId)
+    const candidate = sweepCandidate(files, run, now)
+    if (candidate !== undefined && sweepable(candidate)) files.remove(run.dir)
+  }
+}
+
+const exitNotes = (record: ExitRecord): string[] => {
+  const truncated = record.truncated === true ? [`vm: guest exit code ${record.guestCode} is only the low 8 bits of the real code`] : []
+  const note = mapGuestExit(record.guestCode).note
+  return [...truncated, ...(note === undefined ? [] : [note])]
+}
+
+const stopFailure = (runId: RunId, failure: string): string => `vm: could not stop guest run ${runId}, so its command can still be running (${failure})`
+
+// stop is a GUI launcher call that returns at once, so a non-zero host code is the exec flake, and one more call covers it.
+async function stopRun(deps: RunDeps, uuid: string, share: Share, runId: RunId): Promise<string | undefined> {
+  const argv = launcherArgv(share, runId, 'stop')
+  const attempt = () => deps.prlctl.exec(uuid, 'system', argv).then(failureOf, (error: unknown) => errorText(error))
+  const first = await attempt()
+  if (first === undefined) return undefined
+  const second = await attempt()
+  return second === undefined ? undefined : stopFailure(runId, second)
+}
+
+function stopRunSync(deps: RunDeps, uuid: string, share: Share, runId: RunId): string | undefined {
+  const argv = launcherArgv(share, runId, 'stop')
+  const attempt = (): string | undefined => {
+    try {
+      return failureOf(deps.prlctl.execSync(uuid, 'system', argv))
+    } catch (error) {
+      return errorText(error)
+    }
+  }
+  const first = attempt()
+  if (first === undefined) return undefined
+  const second = attempt()
+  return second === undefined ? undefined : stopFailure(runId, second)
+}
+
+const abortedOutcome = (signal: AbortSignal): number => {
+  if (signal.reason instanceof ReaderClosedError) return EXEC_STDOUT_CLOSED
+  throw signal.reason
+}
+
+export async function winExec(deps: RunDeps & {sleep: (ms: number) => Promise<void>}, uuid: string, request: WinExecRequest): Promise<number> {
+  if (request.signal.aborted) return abortedOutcome(request.signal)
+  sweepRuns(deps.files, request.share, deps.clock())
+  const {runId, run} = startRun(deps, request.share, request.body, request.stdin)
+  const launch: Launch = {attempts: 0, returnedAt: undefined, lastFailure: undefined}
+  const launcherCalls: Promise<void>[] = []
+  const outcome: {record: ExitRecord | undefined} = {record: undefined}
+  const halt = new AbortController()
+  const onAbort = () => halt.abort()
+  request.signal.addEventListener('abort', onAbort, {once: true})
+  if (request.signal.aborted) halt.abort()
+
+  // The exit file is the only completion signal, so a failed launcher call only counts as a returned one.
+  const callLauncher = () => {
+    launch.attempts += 1
+    launch.returnedAt = undefined
+    const attempt = launch.attempts
+    const call = deps.prlctl.exec(uuid, userFor(request.token), launcherArgv(request.share, runId, request.token)).then(failureOf, (error: unknown) => errorText(error))
+    launcherCalls.push(
+      call.then(failure => {
+        if (launch.attempts !== attempt) return
+        launch.lastFailure = failure
+        launch.returnedAt = deps.clock()
+      })
+    )
+  }
+
+  const pause = async (ms: number) => {
+    if (halt.signal.aborted) throw new Halted()
+    await deps.sleep(ms)
+    if (halt.signal.aborted) throw new Halted()
+  }
+
+  const watch = async (): Promise<void> => {
+    callLauncher()
+    for (;;) {
+      const observation = observe(deps.files, run, deps.clock())
+      const step = decide(observation, launch, deps.clock())
+      if (step.kind === 'done') {
+        outcome.record = exitedRecord(observation.state, runId)
+        return
+      }
+      if (step.kind === 'lost') throw lostError(runId, step.reason, launch)
+      if (step.kind === 'retry') callLauncher()
+      await pause(POLL_MS)
+    }
+  }
+
+  const tail = (path: string, sink: (bytes: Uint8Array) => void, count: (record: ExitRecord) => number) =>
+    tailFile(path, sink, () => (outcome.record === undefined ? undefined : count(outcome.record)), {pollMs: POLL_MS, drainDeadlineMs: DRAIN_DEADLINE_MS, clock: deps.clock, sleep: pause})
+
+  const haltOnFailure = (task: Promise<void>) =>
+    task.catch((error: unknown) => {
+      halt.abort()
+      throw error
+    })
+
+  const settled = await Promise.allSettled([
+    haltOnFailure(watch()),
+    haltOnFailure(tail(run.stdout, request.stdout, record => record.stdoutBytes)),
+    haltOnFailure(tail(run.stderr, request.stderr, record => record.stderrBytes))
+  ])
+  request.signal.removeEventListener('abort', onAbort)
+  const failure: unknown = settled.flatMap(result => (result.status === 'rejected' && !(result.reason instanceof Halted) ? [result.reason] : []))[0]
+  const record = outcome.record
+  const finished = !request.signal.aborted && failure === undefined && record !== undefined
+
+  const stopNote = finished ? undefined : await stopRun(deps, uuid, request.share, runId)
+  await Promise.allSettled(launcherCalls)
+  deps.files.remove(run.dir)
+  if (stopNote !== undefined) request.stderr(encoder.encode(`${stopNote}\n`))
+
+  if (request.signal.aborted) return abortedOutcome(request.signal)
+  if (failure instanceof ReaderClosedError) return EXEC_STDOUT_CLOSED
+  if (failure !== undefined) throw failure
+  if (record === undefined) throw new VmError(`vm: internal error: run ${runId} ended with no exit record`, EXIT.software)
+  for (const note of exitNotes(record)) request.stderr(encoder.encode(`${note}\n`))
+  return mapGuestExit(record.guestCode).code
+}
+
+function readCounted(deps: RunDeps & {sleepSync: (ms: number) => void}, path: string, count: number, deadlineAt: number): Uint8Array {
+  for (;;) {
+    const bytes = deps.files.read(path) ?? new Uint8Array()
+    if (bytes.length >= count) return bytes.slice(0, count)
+    if (deps.clock() >= deadlineAt) throw new VmError(`output file ${basename(path)} has ${bytes.length} of ${count} bytes after the exit file`, EXIT.unavailable)
+    deps.sleepSync(POLL_MS)
+  }
+}
+
+// Internal guest operations keep IGuest synchronous, so this path blocks. It returns the raw guest code, not the vm exit status.
+export function runToExit(deps: RunDeps & {sleepSync: (ms: number) => void}, uuid: string, request: RunToExitRequest): RunOutput {
+  const {runId, run} = startRun(deps, request.share, request.body, request.stdin)
+  const startedAt = deps.clock()
+  const launch: Launch = {attempts: 0, returnedAt: undefined, lastFailure: undefined}
+
+  const callLauncher = () => {
+    launch.attempts += 1
+    launch.returnedAt = undefined
+    try {
+      launch.lastFailure = failureOf(deps.prlctl.execSync(uuid, userFor(request.token), launcherArgv(request.share, runId, request.token)))
+    } catch (error) {
+      launch.lastFailure = errorText(error)
+    }
+    launch.returnedAt = deps.clock()
+  }
+
+  const abandon = (error: VmError): never => {
+    const stopNote = stopRunSync(deps, uuid, request.share, runId)
+    deps.files.remove(run.dir)
+    throw stopNote === undefined ? error : new VmError(`${error.message}. ${stopNote}`, error.exitCode, {cause: error})
+  }
+
+  const collect = (record: ExitRecord): RunOutput => {
+    const deadlineAt = deps.clock() + DRAIN_DEADLINE_MS
+    try {
+      return {code: record.guestCode, stdout: readCounted(deps, run.stdout, record.stdoutBytes, deadlineAt), stderr: readCounted(deps, run.stderr, record.stderrBytes, deadlineAt)}
+    } finally {
+      deps.files.remove(run.dir)
+    }
+  }
+
+  callLauncher()
+  for (;;) {
+    if (deps.clock() - startedAt > request.timeoutMs) abandon(new VmError(`vm: guest run ${runId} did not finish within ${request.timeoutMs} ms`, EXIT.unavailable))
+    const observation = observe(deps.files, run, deps.clock())
+    const step = decide(observation, launch, deps.clock())
+    if (step.kind === 'done') return collect(exitedRecord(observation.state, runId))
+    if (step.kind === 'lost') abandon(lostError(runId, step.reason, launch))
+    if (step.kind === 'retry') callLauncher()
+    deps.sleepSync(POLL_MS)
+  }
+}

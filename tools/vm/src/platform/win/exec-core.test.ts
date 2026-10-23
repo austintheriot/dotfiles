@@ -4,6 +4,7 @@ import {EXIT, GUEST_CODE_OUT_OF_RANGE} from '../../config'
 import {VmError} from '../../errors'
 import {
   HEARTBEAT_MS,
+  PRLCTL_EXEC_TIMEOUT_MS,
   LOST_RUN_EXIT,
   SCRIPT_POSTLUDE,
   SCRIPT_PRELUDE,
@@ -294,7 +295,7 @@ describe('nextStep', () => {
 
 describe('sweepable', () => {
   const HOUR_MS = 60 * 60 * 1000
-  const NOT_STARTED_BOUND_MS = START_DEADLINE_MS + SWEEP_HEARTBEAT_AGE_MS
+  const NOT_STARTED_BOUND_MS = PRLCTL_EXEC_TIMEOUT_MS + START_DEADLINE_MS + SWEEP_HEARTBEAT_AGE_MS
 
   test('the exited bound leaves the owning exec at least 10 minutes to read its output', () => {
     expect(SWEEP_EXITED_AGE_MS).toBeGreaterThanOrEqual(10 * 60 * 1000)
@@ -321,6 +322,11 @@ describe('sweepable', () => {
 
   test('a run that has not started is not sweepable inside the start window', () => {
     for (const folderAgeMs of [0, START_DEADLINE_MS, NOT_STARTED_BOUND_MS]) expect(sweepable({kind: 'not-started', folderAgeMs})).toBe(false)
+  })
+
+  test('a run whose launcher call can still be out is not sweepable at 31 s', () => {
+    expect(sweepable({kind: 'not-started', folderAgeMs: 31_000})).toBe(false)
+    expect(sweepable({kind: 'not-started', folderAgeMs: PRLCTL_EXEC_TIMEOUT_MS + START_DEADLINE_MS})).toBe(false)
   })
 
   test('a run that never started is sweepable after the start window', () => {

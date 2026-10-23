@@ -84,6 +84,9 @@ export const commandScript = (body: CommandBody): Uint8Array => {
   return script
 }
 
+// prlctl exec here starts a fixed guest tool that returns at once: the slowest measured start was 1062 ms.
+// Calls in the first 7 s after resume failed fast, not slowly, so 30 s only ends a guest that never answers.
+export const PRLCTL_EXEC_TIMEOUT_MS = 30_000
 // Task 1 measured the largest host visibility delay of a guest share write at 70.1 ms (a heartbeat).
 export const VISIBILITY_DELAY_MS = 71
 const START_LATENCY_MS = 1062
@@ -168,7 +171,8 @@ export const nextStep = (input: StepInput): NextStep => {
 // The owning exec keeps reading stdout and stderr to the exit record's byte counts after the exit file appears.
 // 15 minutes covers a loaded host and a slow reader on the host pipe, and stays far below the hours a leftover run costs.
 export const SWEEP_EXITED_AGE_MS = 15 * 60 * 1000
-const SWEEP_NOT_STARTED_AGE_MS = START_DEADLINE_MS + SWEEP_HEARTBEAT_AGE_MS
+// The host writes cmd.ps1 before the launcher call, so a run folder can wait out a whole prlctl exec call before status appears.
+const SWEEP_NOT_STARTED_AGE_MS = PRLCTL_EXEC_TIMEOUT_MS + START_DEADLINE_MS + SWEEP_HEARTBEAT_AGE_MS
 
 export type SweepCandidate = {kind: 'exited'; exitAgeMs: number} | {kind: 'running'; heartbeatAgeMs: number} | {kind: 'not-started'; folderAgeMs: number}
 

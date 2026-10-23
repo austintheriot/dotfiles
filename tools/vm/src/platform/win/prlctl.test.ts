@@ -4,7 +4,8 @@ import {join} from 'node:path'
 import {EXIT} from '../../config'
 import {vmErrorFrom} from '../../test-support/vm-error'
 import type {RunOptions, RunResult, Runner} from '../../proc'
-import {PRLCTL_EXEC_TIMEOUT_MS, PRLCTL_TIMEOUT_MS} from '../time-bounds'
+import {PRLCTL_TIMEOUT_MS} from '../time-bounds'
+import {PRLCTL_EXEC_TIMEOUT_MS} from './exec-core'
 import {createRealPrlctl, parsePrlList, parsePrlSharing} from './prlctl'
 
 const fixture = (name: string) => readFileSync(join(import.meta.dir, 'fixtures', name), 'utf8')

@@ -29,6 +29,3 @@ export const MIC_GRANT_TIMEOUT_MS = 30_000
 // Measured in Plan 2 Tasks 1 and 2: resume 6.0 s and 8.6 s, capture 0.9 to 3.5 s, register of a copy well under 1 s.
 // The bound is about 7 times the slowest measured call, and caps how long a wedged Parallels dispatcher holds vm.
 export const PRLCTL_TIMEOUT_MS = 60_000
-// prlctl exec here starts a fixed guest tool that returns at once: the slowest measured start was 1062 ms.
-// Calls in the first 7 s after resume failed fast, not slowly, so 30 s only ends a guest that never answers.
-export const PRLCTL_EXEC_TIMEOUT_MS = 30_000

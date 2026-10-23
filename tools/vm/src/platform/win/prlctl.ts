@@ -4,7 +4,8 @@ import {z} from 'zod'
 import {EXIT} from '../../config'
 import {VmError, errorText} from '../../errors'
 import {run, type RunOptions, type RunResult, type Runner} from '../../proc'
-import {PRLCTL_EXEC_TIMEOUT_MS, PRLCTL_TIMEOUT_MS} from '../time-bounds'
+import {PRLCTL_TIMEOUT_MS} from '../time-bounds'
+import {PRLCTL_EXEC_TIMEOUT_MS} from './exec-core'
 
 export type PrlState = 'stopped' | 'running' | 'suspended' | 'paused' | 'transitioning'
 export type PrlVm = {uuid: string; name: string; state: PrlState; description: string; home: string}

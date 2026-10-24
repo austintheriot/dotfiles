@@ -332,7 +332,6 @@ describe('the ffmpeg 7.0 or later row', () => {
   })
 })
 
-
 describe('diagnose for Windows', () => {
   const winBase = {slot: 1, exists: true, state: 'suspended' as const, suspendedDays: 2, activated: true, isolation: {ok: true as const}, loopbackDriver: 'present' as const}
   const winHealthy: WinHostFacts = {
@@ -340,7 +339,6 @@ describe('diagnose for Windows', () => {
     bases: [winBase],
     capacity: {kind: 'licensed', count: 1},
     networkReady: true,
-    freeBytes: 100 * GB,
     tools: {built: true, stale: false}
   }
   const diagnoseWin = (win: WinHostFacts) =>
@@ -353,6 +351,10 @@ describe('diagnose for Windows', () => {
 
   test('Parallels 26 fails the version row', () => {
     expect(row({...winHealthy, parallels: {version: '26.2.1', edition: 'pro'}}, 'Parallels version')).toMatchObject({ok: false, exit: EXIT.unavailable})
+  })
+
+  test('Parallels 27.0.10 passes the version row, because the parts compare as numbers', () => {
+    expect(row({...winHealthy, parallels: {version: '27.0.10-59000', edition: 'pro'}}, 'Parallels version')?.ok).toBe(true)
   })
 
   test('a Standard edition fails with the fix to upgrade', () => {
@@ -409,8 +411,25 @@ describe('diagnose for Windows', () => {
     expect(row({...winHealthy, tools: {built: false, stale: false}}, 'guest tools')?.ok).toBe(false)
   })
 
-  test('low free disk fails with exit 74', () => {
-    expect(row({...winHealthy, freeBytes: DISK.thresholdBytes}, 'free disk for win')).toMatchObject({ok: false, exit: EXIT.ioErr})
+  test('a failed prlctl list gives one failed row with the error, and no per-base rows', () => {
+    const checks = diagnoseWin({...winHealthy, bases: {error: 'prlctl list ran longer than 30 s'}})
+    expect(checks.filter(check => !check.ok)).toEqual([expect.objectContaining({name: 'win bases', detail: expect.stringContaining('prlctl list ran longer than 30 s'), exit: EXIT.unavailable})])
+    expect(checks.some(check => check.name.includes('win base '))).toBe(false)
+  })
+
+  test('a failed source read gives a failed row that names the error', () => {
+    const win: WinHostFacts = {...winHealthy, parallels: {error: 'no prlctl'}, networkReady: {error: 'pfctl denied'}, tools: {error: 'hash failed'}}
+    expect(diagnoseWin(win).filter(check => !check.ok).map(check => [check.name, check.detail])).toEqual([
+      ['Parallels', 'could not read the Parallels version and edition: no prlctl'],
+      ['pf anchor', 'could not read the pf anchor: pfctl denied'],
+      ['guest tools', 'could not read the guest tools state: hash failed']
+    ])
+  })
+
+  test('every vm image fix names a verb that exists', () => {
+    const broken: WinHostFacts = {...winHealthy, bases: [{...winBase, exists: true, isolation: {ok: false, enabled: ['x']}, loopbackDriver: 'missing'}], tools: {built: false, stale: false}}
+    const verbs = diagnoseWin(broken).filter(check => !check.ok && check.fix.startsWith('vm image')).map(check => check.fix)
+    expect(verbs.every(fix => ['vm image build win', 'vm image audio win'].includes(fix))).toBe(true)
   })
 
   test('gives every failed row an exit code', () => {
@@ -418,7 +437,6 @@ describe('diagnose for Windows', () => {
       ...winHealthy,
       parallels: {version: '', edition: 'missing'},
       networkReady: false,
-      freeBytes: 0,
       tools: {built: false, stale: false},
       bases: [{...winBase, activated: false, isolation: {ok: false, enabled: ['x']}, loopbackDriver: 'missing'}]
     }

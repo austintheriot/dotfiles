@@ -260,7 +260,7 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
   }
 
   const currentInputs = ({checkout, profile}: ImageRequest): Partial<Record<WinStep, StepInputs>> => ({
-    provision: provisionInputs(deps.pins),
+    provision: provisionInputs(deps.pins, deps.provisionHost.toolsStamp()),
     isolate: ISOLATE_INPUTS,
     display: DISPLAY_INPUTS,
     logon: {},

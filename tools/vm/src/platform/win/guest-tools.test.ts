@@ -1,8 +1,8 @@
 import {describe, expect, test} from 'bun:test'
-import {existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs'
+import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {homedir, tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {buildWinTools, subsystemFor, targetFor, WIN_TOOL_NAMES} from './guest-tools'
+import {buildWinTools, guestToolsStamp, subsystemFor, targetFor, WIN_TOOL_NAMES} from './guest-tools'
 import {peSubsystem} from './pe'
 
 const bunCacheDir = () => process.env.BUN_INSTALL_CACHE_DIR ?? join(process.env.BUN_INSTALL ?? join(homedir(), '.bun'), 'install', 'cache')
@@ -63,4 +63,28 @@ describe('buildWinTools', () => {
       rmSync(outDir, {recursive: true, force: true})
     }
   }, 120000)
+})
+
+describe('guestToolsStamp', () => {
+  const stampOf = (files: Record<string, string>): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'vm-tools-stamp-'))
+    try {
+      for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text)
+      return guestToolsStamp(dir)
+    } finally {
+      rmSync(dir, {recursive: true, force: true})
+    }
+  }
+
+  test('changes when a tool source changes', () => {
+    expect(stampOf({'vm-relay.ts': 'a'})).not.toBe(stampOf({'vm-relay.ts': 'b'}))
+  })
+
+  test('ignores test and fake files', () => {
+    expect(stampOf({'vm-relay.ts': 'a', 'vm-relay.test.ts': 'x', 'fake-ffmpeg.ts': 'y'})).toBe(stampOf({'vm-relay.ts': 'a'}))
+  })
+
+  test('reads the real guest sources', () => {
+    expect(guestToolsStamp()).toMatch(/^[0-9a-f]{64}$/)
+  })
 })

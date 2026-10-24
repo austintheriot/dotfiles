@@ -25,7 +25,6 @@ export type MacHostFacts = {
   sessionStored: boolean
 }
 
-// isolation is the decision the Windows platform made for the base with no microphone allowed, so this core file names its shape.
 // not-pinned means the build pins no loopback driver, so no base can hold one.
 export type WinBaseFacts = {
   slot: number
@@ -37,14 +36,18 @@ export type WinBaseFacts = {
   loopbackDriver: 'present' | 'missing' | 'not-pinned'
 }
 
+// A source that failed to read carries its error, so one failed row names the cause and no row guesses a value.
+export type Readable<Value> = Value | {error: string}
+
 export type WinHostFacts = {
-  parallels: {version: string; edition: 'pro' | 'business' | 'standard' | 'missing'}
-  bases: readonly WinBaseFacts[]
+  parallels: Readable<{version: string; edition: 'pro' | 'business' | 'standard' | 'missing'}>
+  bases: Readable<readonly WinBaseFacts[]>
   capacity: WinCapacity
-  networkReady: boolean
-  freeBytes: number
-  tools: {built: boolean; stale: boolean}
+  networkReady: Readable<boolean>
+  tools: Readable<{built: boolean; stale: boolean}>
 }
+
+const failedRead = <Value extends object | boolean>(value: Readable<Value>): value is {error: string} => typeof value === 'object' && 'error' in value
 
 export type PlatformFacts = {platform: 'mac'; facts: MacHostFacts} | {platform: 'win'; facts: WinHostFacts}
 
@@ -154,7 +157,7 @@ function macChecks(facts: MacHostFacts, now: Date): Check[] {
   ]
 }
 
-function parallelsChecks(parallels: WinHostFacts['parallels']): Check[] {
+function parallelsChecks(parallels: Extract<WinHostFacts['parallels'], {version: string}>): Check[] {
   const missing = parallels.edition === 'missing'
   const upgrade = `upgrade to Parallels Desktop Pro or Business ${MIN_PARALLELS} or later (the Standard edition has no prlctl automation)`
   return [
@@ -184,19 +187,25 @@ function winBaseChecks(base: WinBaseFacts, capacity: WinCapacity): Check[] {
   const age = base.state === 'suspended' && base.suspendedDays !== undefined ? `, suspended ${base.suspendedDays} days` : ''
   return [
     {name, ok: true, detail: `${base.state}${age}`, fix: 'vm image build win'},
-    check(`isolation of ${name}`, base.isolation.ok, base.isolation.ok ? 'no host sharing is on' : `on: ${base.isolation.enabled.join(', ')}`, 'vm image isolate win', EXIT.config),
+    check(`isolation of ${name}`, base.isolation.ok, base.isolation.ok ? 'no host sharing is on' : `on: ${base.isolation.enabled.join(', ')}`, 'vm image build win', EXIT.config),
     activationCheck(base, capacity),
     loopbackCheck(base)
   ]
 }
 
+const readError = (name: string, what: string, error: string): Check => check(name, false, `could not read ${what}: ${error}`, 'fix the error, then run vm doctor again', EXIT.unavailable)
+
 export function winChecks(facts: WinHostFacts): Check[] {
+  const {parallels, networkReady, tools, bases} = facts
   return [
-    ...parallelsChecks(facts.parallels),
-    check('pf anchor', facts.networkReady, facts.networkReady ? 'loaded for this host' : 'the pf anchor is missing or does not hold the rules for this host', 'vm setup network', EXIT.unavailable),
-    check('guest tools', facts.tools.built && !facts.tools.stale, !facts.tools.built ? 'not built' : facts.tools.stale ? 'built from older sources' : 'built', 'vm image build win', EXIT.noInput),
-    ...facts.bases.flatMap(base => winBaseChecks(base, facts.capacity)),
-    check('free disk for win', facts.freeBytes > DISK.thresholdBytes, `${gigabytes(facts.freeBytes)} free (vm up needs more than ${gigabytes(DISK.thresholdBytes)})`, 'free disk space', EXIT.ioErr)
+    ...(failedRead(parallels) ? [readError('Parallels', 'the Parallels version and edition', parallels.error)] : parallelsChecks(parallels)),
+    failedRead(networkReady)
+      ? readError('pf anchor', 'the pf anchor', networkReady.error)
+      : check('pf anchor', networkReady, networkReady ? 'loaded for this host' : 'the pf anchor is missing or does not hold the rules for this host', 'vm setup network', EXIT.unavailable),
+    failedRead(tools)
+      ? readError('guest tools', 'the guest tools state', tools.error)
+      : check('guest tools', tools.built && !tools.stale, !tools.built ? 'not built' : tools.stale ? 'built from older sources' : 'built', 'vm image build win', EXIT.noInput),
+    ...(failedRead(bases) ? [readError('win bases', 'the list of VMs from prlctl', bases.error)] : bases.flatMap(base => winBaseChecks(base, facts.capacity)))
   ]
 }
 

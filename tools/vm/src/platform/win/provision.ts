@@ -31,6 +31,8 @@ const WORKTREE_TIMEOUT_MS = 60_000
 
 export type ProvisionHost = {
   buildTools(outDir: string): Promise<Readonly<Record<WinToolName, BuiltWinTool>>>
+  // Changes when the guest tool sources change, so a base built from older tools is due for provision.
+  toolsStamp(): string
   // Writes the download to path and returns its SHA-256 in lowercase hex.
   download(url: string, path: string): Promise<string>
 }
@@ -44,13 +46,14 @@ export type ProvisionDeps = {
   pins: ProvisionPins
 }
 
-export const provisionInputs = (pins: ProvisionPins): StepInputs => ({
+export const provisionInputs = (pins: ProvisionPins, toolsStamp: string): StepInputs => ({
   pwsh: pins.pwsh.version,
   git: pins.git.version,
   node: pins.node.version,
   chrome: pins.chrome.version,
   ffmpeg: pins.ffmpeg.version,
-  playwrightMcp: PLAYWRIGHT_MCP_VERSION
+  playwrightMcp: PLAYWRIGHT_MCP_VERSION,
+  guestTools: toolsStamp
 })
 
 // The launcher and every guest run reach the host through this one share, so provision adds it before the first boot of the step.
@@ -183,7 +186,7 @@ export async function provisionStep(deps: ProvisionDeps, uuid: string, share: Sh
     await waitForPwsh(deps, join(dir, PWSH_EXIT_FILE))
     runChecked(guest, {body: installScript(share.guestUnc, deps.pins), token: 'elevated', cwd: 'home', timeoutMs: INSTALL_TIMEOUT_MS}, 'installing the pinned tools')
     runChecked(guest, {body: WORKTREE_SCRIPT, token: 'standard', cwd: 'home', timeoutMs: WORKTREE_TIMEOUT_MS}, 'creating the empty guest worktree')
-    return provisionInputs(deps.pins)
+    return provisionInputs(deps.pins, deps.host.toolsStamp())
   } finally {
     rmSync(dir, {recursive: true, force: true})
   }

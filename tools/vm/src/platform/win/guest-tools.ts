@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto'
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs'
+import {mkdirSync, readdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {EXIT} from '../../config'
 import {errorText, VmError} from '../../errors'
@@ -20,6 +20,15 @@ export const targetFor = (name: WinToolName): WinBunTarget => (X64_TOOLS.has(nam
 export const subsystemFor = (name: WinToolName): PeSubsystem => (name === 'vm-relay' ? 'console' : 'gui')
 
 const GUEST_DIR = join(import.meta.dir, '..', '..', '..', 'guest', 'win')
+
+const TEST_OR_FAKE = /\.test\.ts$|^fake-/
+
+// Covers the files in guest/win only. A change in a src module that a tool imports does not move the stamp.
+export function guestToolsStamp(dir: string = GUEST_DIR): string {
+  const hash = createHash('sha256')
+  for (const file of readdirSync(dir).filter(name => name.endsWith('.ts') && !TEST_OR_FAKE.test(name)).sort()) hash.update(file).update('\0').update(readFileSync(join(dir, file))).update('\0')
+  return hash.digest('hex')
+}
 
 const compile = async (name: WinToolName, outFile: string): Promise<void> => {
   const argv = ['bun', 'build', '--compile', `--target=${targetFor(name)}`, join(GUEST_DIR, `${name}.ts`), '--outfile', outFile]

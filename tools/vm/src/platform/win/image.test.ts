@@ -37,6 +37,7 @@ const output = (code: number, stdout = '', stderr = ''): RunOutput => ({code, st
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 
 const pin = (name: string, bytes: string): Pin => ({version: `${name}-1`, url: `https://example.com/${name}`, file: `${name}.bin`, sha256: sha256(bytes)})
+const TOOLS_STAMP = 'tools-stamp-1'
 const PINS: ProvisionPins = {pwsh: pin('pwsh', 'pwsh'), git: pin('git', 'git'), node: pin('node', 'node'), chrome: pin('chrome', 'chrome'), ffmpeg: pin('ffmpeg', 'ffmpeg')}
 
 const PROFILE: ImageProfile = {mediaOrigins: [], provisionFiles: [], warm: undefined, worktreePaths: [], signin: {tabs: [], steps: []}, keepCookies: []}
@@ -155,6 +156,7 @@ function setup(options: WorldOptions = {}) {
     guest: () => stepGuest,
     checkout: {copyCheckout: () => undefined},
     provisionHost: {
+      toolsStamp: () => TOOLS_STAMP,
       buildTools: async outDir => {
         mkdirSync(outDir, {recursive: true})
         const tool = (name: string) => {
@@ -353,7 +355,7 @@ describe('winImage', () => {
       }
     })
     await world.runStep('provision')
-    expect(world.markers().provision?.inputs).toEqual(provisionInputs(PINS))
+    expect(world.markers().provision?.inputs).toEqual(provisionInputs(PINS, TOOLS_STAMP))
     expect(world.scriptsRun().some(body => body.includes('git-1') || body.includes('git.bin'))).toBe(true)
     expect(world.scriptsRun().some(body => body.includes("Join-Path $env:USERPROFILE 'wt'"))).toBe(true)
     expect(existsSync(join(world.share.hostDir, 'provision'))).toBe(false)

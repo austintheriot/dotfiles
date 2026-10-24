@@ -18,14 +18,18 @@ const deps = (overrides: Partial<WinDoctorDeps> = {}): WinDoctorDeps => ({
   capacity: {kind: 'unlicensed'},
   parallels: () => ({version: '27.0.3', edition: 'pro'}),
   networkReady: () => true,
-  freeBytes: () => 123,
-  tools: () => ({built: true, stale: false}),
+    tools: () => ({built: true, stale: false}),
   activation: () => true,
   suspendedDays: () => 3,
   imageState: () => withAudio,
   loopbackPinned: true,
   ...overrides
 })
+
+const basesOf = (host: WinHostFacts) => {
+  if ('error' in host.bases) throw new Error(host.bases.error)
+  return host.bases
+}
 
 const facts = (overrides: Partial<WinDoctorDeps> = {}): WinHostFacts => {
   const gathered: PlatformFacts = winDoctorFacts(deps(overrides))
@@ -35,46 +39,56 @@ const facts = (overrides: Partial<WinDoctorDeps> = {}): WinHostFacts => {
 
 describe('winDoctorFacts', () => {
   test('reads a suspended base with its isolation, activation, and driver marker', () => {
-    expect(facts().bases).toEqual([{slot: 1, exists: true, state: 'suspended', suspendedDays: 3, activated: true, isolation: {ok: true}, loopbackDriver: 'present'}])
+    expect(basesOf(facts())).toEqual([{slot: 1, exists: true, state: 'suspended', suspendedDays: 3, activated: true, isolation: {ok: true}, loopbackDriver: 'present'}])
   })
 
   test('copies the host facts from their sources', () => {
-    expect(facts()).toMatchObject({parallels: {version: '27.0.3', edition: 'pro'}, networkReady: true, freeBytes: 123, tools: {built: true, stale: false}, capacity: {kind: 'unlicensed'}})
+    expect(facts()).toMatchObject({parallels: {version: '27.0.3', edition: 'pro'}, networkReady: true, tools: {built: true, stale: false}, capacity: {kind: 'unlicensed'}})
   })
 
   test('names an enabled clipboard switch from the read-back sharing', () => {
     const base = quiet('pr-qa-base-win-1')
     const prlctl = fakePrlctl([{...base, sharing: {...base.sharing, switches: {'Miscellaneous Sharing/Shared clipboard mode': true}}}])
-    expect(facts({prlctl}).bases[0]?.isolation).toEqual({ok: false, enabled: ['Miscellaneous Sharing/Shared clipboard mode']})
+    expect(basesOf(facts({prlctl}))[0]?.isolation).toEqual({ok: false, enabled: ['Miscellaneous Sharing/Shared clipboard mode']})
   })
 
   test('reports a connected host microphone, because the base allows none', () => {
     const base = quiet('pr-qa-base-win-1')
     const prlctl = fakePrlctl([{...base, sharing: {...base.sharing, devices: [...base.sharing.devices, {kind: 'sound0/input', connected: true}]}}])
-    expect(facts({prlctl}).bases[0]?.isolation).toEqual({ok: false, enabled: ['host microphone sound0/input']})
+    expect(basesOf(facts({prlctl}))[0]?.isolation).toEqual({ok: false, enabled: ['host microphone sound0/input']})
   })
 
   test('a base that prlctl does not list does not exist and is not read further', () => {
-    const base = facts({prlctl: fakePrlctl([])}).bases[0]
+    const base = basesOf(facts({prlctl: fakePrlctl([])}))[0]
     expect(base).toEqual({slot: 1, exists: false, state: 'missing', suspendedDays: undefined, activated: undefined, isolation: {ok: true}, loopbackDriver: 'missing'})
+  })
+
+  test('a failed prlctl list becomes a bases error, not missing bases', () => {
+    const prlctl = {...fakePrlctl([]), list: (): never => { throw new Error('prlctl list timed out') }}
+    expect(facts({prlctl}).bases).toEqual({error: 'prlctl list timed out'})
+  })
+
+  test('a throwing host source becomes an error value, not a crash', () => {
+    const gathered = facts({parallels: () => { throw new Error('prlctl --version failed') }, networkReady: () => { throw new Error('pfctl denied') }, tools: () => { throw new Error('hash failed') }})
+    expect([gathered.parallels, gathered.networkReady, gathered.tools]).toEqual([{error: 'prlctl --version failed'}, {error: 'pfctl denied'}, {error: 'hash failed'}])
   })
 
   test('a failed sharing read fails the isolation row closed', () => {
     const prlctl = {...fakePrlctl([quiet('pr-qa-base-win-1')]), sharing: (): never => { throw new Error('prlctl timed out') }}
-    expect(facts({prlctl}).bases[0]?.isolation).toEqual({ok: false, enabled: ['could not read the sharing: prlctl timed out']})
+    expect(basesOf(facts({prlctl}))[0]?.isolation).toEqual({ok: false, enabled: ['could not read the sharing: prlctl timed out']})
   })
 
   test('a failed activation read is unknown, not false', () => {
-    expect(facts({activation: () => { throw new Error('guest not ready') }}).bases[0]?.activated).toBeUndefined()
+    expect(basesOf(facts({activation: () => { throw new Error('guest not ready') }}))[0]?.activated).toBeUndefined()
   })
 
   test('without the audio marker the driver is missing, and without a pin it is not-pinned', () => {
-    expect(facts({imageState: () => ({steps: {}})}).bases[0]?.loopbackDriver).toBe('missing')
-    expect(facts({loopbackPinned: false}).bases[0]?.loopbackDriver).toBe('not-pinned')
+    expect(basesOf(facts({imageState: () => ({steps: {}})}))[0]?.loopbackDriver).toBe('missing')
+    expect(basesOf(facts({loopbackPinned: false}))[0]?.loopbackDriver).toBe('not-pinned')
   })
 
   test('a licensed capacity of two reads two bases', () => {
     const prlctl = fakePrlctl([quiet('pr-qa-base-win-1'), quiet('pr-qa-base-win-2')])
-    expect(facts({prlctl, capacity: {kind: 'licensed', count: 2}}).bases.map(base => [base.slot, base.exists])).toEqual([[1, true], [2, true]])
+    expect(basesOf(facts({prlctl, capacity: {kind: 'licensed', count: 2}})).map(base => [base.slot, base.exists])).toEqual([[1, true], [2, true]])
   })
 })

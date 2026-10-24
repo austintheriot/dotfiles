@@ -43,7 +43,8 @@ describe('winSkipReason', () => {
       [{base: {kind: 'unreadable', reason: 'prlctl list timed out'}}, 'base unreadable: prlctl list timed out'],
       [{base: {kind: 'present', state: 'suspended', provisioned: false, isolation: {ok: true}}}, `base not provisioned: run vm image build win (${BASE} has no provision step)`],
       [{base: {kind: 'present', state: 'running', provisioned: true, isolation: {ok: true}}}, `base not suspended: ${BASE} is running; let the image step finish, or run vm image build win`],
-      [{network: {ready: false, reason: 'pf is not enabled'}}, 'pf anchor missing: pf is not enabled; run sudo vm setup network'],
+      [{network: {ready: false, cause: 'not-loaded', reason: 'pf is not enabled'}}, 'pf anchor missing: pf is not enabled; run sudo vm setup network'],
+      [{network: {ready: false, cause: 'no-root', reason: 'vm cannot read the pf state without root'}}, 'pf anchor unverified: vm cannot read the pf state without root'],
       [{freeBytes: 5 * GB}, 'disk below threshold: 5.0 GB free, the win cases need 20.0 GB'],
       [{slotHolder: {ok: true, value: 'pr-qa-7-win'}}, 'slot busy: win slot 1 is held by pr-qa-7-win'],
       [{profile: {path: '/p.json', enablesWin: {ok: false, reason: 'Unexpected token'}}}, 'profile unreadable: /p.json: Unexpected token'],
@@ -63,7 +64,7 @@ describe('winSkipReason', () => {
   })
 
   test('the first reason wins when several facts are missing', () => {
-    expect(winSkipReason({...ready, parallels: false, base: {kind: 'missing'}, network: {ready: false, reason: 'x'}}, BASE)).toStartWith('Parallels missing')
+    expect(winSkipReason({...ready, parallels: false, base: {kind: 'missing'}, network: {ready: false, cause: 'not-loaded', reason: 'x'}}, BASE)).toStartWith('Parallels missing')
   })
 })
 

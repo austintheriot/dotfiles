@@ -229,7 +229,7 @@ function winSuiteReason(): string | undefined {
       parallels,
       profile: {path: DEFAULT_PROFILE_PATH, enablesWin: guarded(() => enabledPlatformsFor(DEFAULT_PROFILE_PATH).enabled.includes('win'))},
       base: parallels ? readWinBase() : {kind: 'missing'},
-      network: parallels ? networkStatus() : {ready: false, reason: 'Parallels is missing'},
+      network: parallels ? networkStatus() : {ready: false, cause: 'not-loaded', reason: 'Parallels is missing'},
       freeBytes: hostFreeBytes(),
       minFreeBytes: WIN_MIN_FREE_BYTES,
       slotHolder: guarded(() => readSlots(SLOT_DIR).find(slot => slot.slot === 1)?.vm)

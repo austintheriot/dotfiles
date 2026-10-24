@@ -1,5 +1,6 @@
 import {z} from 'zod'
 import type {WinCapacity} from '../src/admission'
+import type {NetworkStatus} from '../src/doctor-core'
 
 export type WinIsolation = {ok: true} | {ok: false; enabled: readonly string[]}
 export type WinBaseFact =
@@ -11,7 +12,7 @@ export type WinContractFacts = {
   parallels: boolean
   profile: {path: string; enablesWin: Read<boolean>}
   base: WinBaseFact
-  network: {ready: true} | {ready: false; reason: string}
+  network: NetworkStatus
   freeBytes: number
   minFreeBytes: number
   slotHolder: Read<string | undefined>
@@ -49,7 +50,8 @@ export function winSkipReason(facts: WinContractFacts, base: string): string | u
     return `win not enabled: ${facts.profile.path} does not enable win, and vm exec, pull, and record read only that profile; add "platforms": {"win": {}}`
   const fromBase = baseReason(facts.base, base)
   if (fromBase !== undefined) return fromBase
-  if (!facts.network.ready) return `pf anchor missing: ${facts.network.reason}; run sudo vm setup network`
+  if (!facts.network.ready)
+    return facts.network.cause === 'no-root' ? `pf anchor unverified: ${facts.network.reason}` : `pf anchor missing: ${facts.network.reason}; run sudo vm setup network`
   if (facts.freeBytes < facts.minFreeBytes) return `disk below threshold: ${gigabytes(facts.freeBytes)} free, the win cases need ${gigabytes(facts.minFreeBytes)}`
   if (!facts.slotHolder.ok) return `slots unreadable: ${facts.slotHolder.reason}`
   if (facts.slotHolder.value !== undefined) return `slot busy: win slot 1 is held by ${facts.slotHolder.value}`

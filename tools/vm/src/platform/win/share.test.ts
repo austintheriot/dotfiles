@@ -141,11 +141,27 @@ describe('fileShareFiles', () => {
     const target = join(outside, 'pulled')
     const fd = openSync(target, 'a')
     try {
-      expect(files.readInto(source, fd)).toBe(12)
+      expect(files.readInto(source, fd, 12)).toBe(12)
     } finally {
       closeSync(fd)
     }
     expect(readFileSync(target, 'utf8')).toBe('pulled bytes')
+  })
+
+  test('readInto stops a share file that holds more than the expected bytes, names the bound, and copies no byte past it', () => {
+    const files = fileShareFiles(root)
+    const source = join(root, 'pr-qa-7-win', 'pull', 'one', 'file')
+    files.write(source, encode('a guest that kept appending'))
+    const target = join(outside, 'pulled')
+    const fd = openSync(target, 'a')
+    try {
+      const error = vmErrorFrom(() => files.readInto(source, fd, 5))
+      expect(error.exitCode).toBe(EXIT.ioErr)
+      expect(error.message).toContain('more than the expected 5 bytes')
+    } finally {
+      closeSync(fd)
+    }
+    expect(readFileSync(target).length).toBeLessThanOrEqual(5)
   })
 
   test('readInto refuses a file under a folder that links out of the share, and writes nothing', () => {
@@ -156,7 +172,7 @@ describe('fileShareFiles', () => {
     const target = join(dir, 'pulled')
     const fd = openSync(target, 'a')
     try {
-      expect(vmErrorFrom(() => files.readInto(join(root, 'pr-qa-7-win', 'pull', 'one', 'file'), fd)).exitCode).toBe(EXIT.unavailable)
+      expect(vmErrorFrom(() => files.readInto(join(root, 'pr-qa-7-win', 'pull', 'one', 'file'), fd, 1)).exitCode).toBe(EXIT.unavailable)
     } finally {
       closeSync(fd)
     }
@@ -199,7 +215,7 @@ describe('fileShareFiles', () => {
     const target = join(dir, 'pulled')
     const fd = openSync(target, 'a')
     try {
-      expect(vmErrorFrom(() => files.readInto(join(pullDir, 'file'), fd)).exitCode).toBe(EXIT.unavailable)
+      expect(vmErrorFrom(() => files.readInto(join(pullDir, 'file'), fd, 1)).exitCode).toBe(EXIT.unavailable)
     } finally {
       closeSync(fd)
     }

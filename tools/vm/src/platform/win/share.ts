@@ -18,7 +18,8 @@ export interface IShareFiles {
   // Undefined when nothing is at path. Throws a VmError with exit 69 for a link or anything but a regular file.
   regularFileSize(path: string): number | undefined
   // Appends the whole regular file at path to fd and returns the byte count. The caller owns fd.
-  readInto(path: string, fd: number): number
+  // Throws a VmError with exit 74 once the file holds more than expectedBytes, because the guest writes the file.
+  readInto(path: string, fd: number, expectedBytes: number): number
   // Removes path only while its folder resolves to itself under the real root and path is not a link.
   removeIfContained(path: string): {removed: true} | {removed: false; reason: string}
   read(path: string): Uint8Array | undefined
@@ -60,6 +61,18 @@ export function copyFd(source: number, target: number): number {
   for (let total = 0; ; ) {
     const count = readSync(source, buffer, 0, buffer.length, null)
     if (count === 0) return total
+    writeAll(target, buffer, count)
+    total += count
+  }
+}
+
+// Reads at most limit plus one byte, so a guest that keeps appending cannot fill the host disk.
+function copyFdBounded(source: number, target: number, limit: number, full: string): number {
+  const buffer = new Uint8Array(COPY_CHUNK_BYTES)
+  for (let total = 0; ; ) {
+    const count = readSync(source, buffer, 0, Math.min(buffer.length, limit + 1 - total), null)
+    if (count === 0) return total
+    if (total + count > limit) throw new VmError(`vm: share file ${full} holds more than the expected ${limit} bytes, so vm stopped the copy`, EXIT.ioErr)
     writeAll(target, buffer, count)
     total += count
   }
@@ -178,7 +191,7 @@ export function fileShareFiles(root: string, steps: ShareFileSteps = NO_WRAP): I
     if (named === undefined || named.dev !== opened.dev || named.ino !== opened.ino) throw new VmError(`vm: share file ${full} changed while vm opened it, so vm will not read it`, EXIT.unavailable)
   }
 
-  const readInto = (path: string, target: number): number => {
+  const readInto = (path: string, target: number, expectedBytes: number): number => {
     const full = inside(path, false)
     refuseLinkedFolder(full)
     const fd = openForRead(full)
@@ -187,7 +200,7 @@ export function fileShareFiles(root: string, steps: ShareFileSteps = NO_WRAP): I
       refuseIrregular(full, opened)
       refuseLinkedFolder(full)
       refuseOtherFile(full, opened)
-      return copyFd(fd, target)
+      return copyFdBounded(fd, target, expectedBytes, full)
     } finally {
       closeSync(fd)
     }

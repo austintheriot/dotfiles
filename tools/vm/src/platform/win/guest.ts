@@ -172,7 +172,7 @@ export function createWinGuest(deps: WinGuestDeps): IGuest {
         const byteCount = Number(decoder.decode(pulled.stdout).trim())
         if (!Number.isSafeInteger(byteCount) || byteCount < 0) throw new VmError(`vm: the guest gave no byte count for ${guestPath}: ${guestText(pulled.stdout)}`, EXIT.unavailable)
         waitForPulledBytes(join(hostDir, PULLED_FILE), byteCount)
-        const written = deps.files.readInto(join(hostDir, PULLED_FILE), hostFd)
+        const written = deps.files.readInto(join(hostDir, PULLED_FILE), hostFd, byteCount)
         if (written !== byteCount) throw new VmError(`vm: copied ${written} of ${byteCount} bytes of ${guestPath}`, EXIT.unavailable)
         return COPY_COMPLETE
       } finally {

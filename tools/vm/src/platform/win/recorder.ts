@@ -252,7 +252,7 @@ export function winRecorder(deps: WinRecorderDeps): IRecorder {
     const path = join(dir, file.name)
     waitForBytes(path, file.bytes)
     save(file.name, fd => {
-      const written = deps.files.readInto(path, fd)
+      const written = deps.files.readInto(path, fd, file.bytes)
       if (written !== file.bytes) throw new VmError(`vm: copied ${written} of ${file.bytes} bytes of ${file.name}`, EXIT.ioErr)
       return COPY_COMPLETE
     })

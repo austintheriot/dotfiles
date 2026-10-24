@@ -201,6 +201,15 @@ describe('winExec', () => {
     expect(seen).toEqual([bytes, undefined])
   })
 
+  test('CRLF in stdin reaches the run stdin file unchanged, and CRLF in stdout and stderr reaches the host unchanged', async () => {
+    const seen: (Uint8Array | undefined)[] = []
+    const env = world({commands: ({stdin}) => (seen.push(stdin), {code: 0, stdout: 'out\r\nline\r\n', stderr: 'err\r\n'})})
+    const input = encode('one\r\ntwo\r\n')
+    const result = await env.exec('$input', {stdin: input})
+    expect(Array.from(seen[0] ?? [])).toEqual(Array.from(input))
+    expect(result).toEqual({code: 0, stdout: 'out\r\nline\r\n', stderr: 'err\r\n'})
+  })
+
   test('abort during a long command stops the job and leaves no live run in the fake', async () => {
     const env = world({commands: () => ({code: 0, stdout: 'working\n', durationMs: 600_000})})
     const controller = new AbortController()

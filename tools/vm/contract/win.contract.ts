@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {z} from 'zod'
 import {dropRootFor, EXIT, PULL_DIR} from '../src/config'
+import {errorText} from '../src/errors'
 import {HOME} from '../src/host-home'
 import {inboxDir} from '../src/host-paths'
 import {output} from '../src/proc'
@@ -19,6 +20,7 @@ import {psLiteral, SWEEP_HEARTBEAT_AGE_MS} from '../src/platform/win/exec-core'
 import {guestToolSourceKey, WIN_TOOL_NAMES} from '../src/platform/win/guest-tools'
 import {parseParallelsEdition, parseParallelsVersion} from '../src/platform/win/host-facts'
 import {CLOCK_TOLERANCE_MS} from '../src/platform/win/hypervisor'
+import {isolationDecision, LAUNCH_ALLOWANCE} from '../src/platform/win/isolation'
 import {createWinPlatform, productionWinDeps} from '../src/platform/win/index'
 import {parseInterfaces, parseSharedNetwork, sharedNetworkFacts} from '../src/platform/win/pf'
 import {realPrlctl} from '../src/platform/win/prlctl'
@@ -31,16 +33,18 @@ import {withinBound} from './bound'
 import {
   bringDown,
   bringUp,
+  downSecondWinIfLeft,
   downSync,
+  holdWinSlotOne,
+  isolationPreflightReason,
   hostFreeBytes,
   interruptUpAfterClone,
   leaseFileExists,
-  makeWorktree,
   onInterrupt,
   parallelsVm,
   RESERVED_VM,
   runVm,
-  runVmThroughHead,
+  startVmThroughHead,
   SECOND_WIN_BASE,
   SECOND_WIN_PR,
   SECOND_WIN_VM,
@@ -48,16 +52,28 @@ import {
   skipUnless,
   skipUnlessLicensed,
   skipUnlessMacToo,
-  skipUnlessSecondBaseFree,
+  skipAtRuntime,
   skipUnlessWinBase,
   startVm,
   startVmPiped,
   vmArgs,
   WIN_BASE,
   withVm,
-  type Target
+  upSecondWin,
+  type Target,
+  type VmResult
 } from './harness'
-import {firstChangedFrame, meanAbsoluteDifference, meanRgb, withExtraHostShare} from './win-core'
+import {
+  copyCleanupPlan,
+  everLeftIdle,
+  firstChangedFrame,
+  leftoverText,
+  meanAbsoluteDifference,
+  meanRgb,
+  parseGuestLeftovers,
+  withExtraHostShare,
+  type GuestLeftovers
+} from './win-core'
 
 const target: Target = {platform: 'win'}
 const macTarget: Target = {platform: 'mac'}
@@ -66,11 +82,14 @@ const suiteSkip = skipUnless(target)
 const baseSkip = skipUnlessWinBase()
 const parallelSkip = skipUnlessMacToo(suiteSkip)
 const activationSkip = skipUnlessLicensed(suiteSkip)
-const isolationCaseSkip = skipUnlessSecondBaseFree(suiteSkip)
 
 const GB = 1024 ** 3
 const DISK_RETURN_SLACK_BYTES = 2 * GB
 const READ_HOST_BOUND_MS = 10_000
+const QUIET_CHECK_BOUND_MS = 60_000
+// A closed pipe and a SIGINT end vm exec once the guest run notices. The bound only ends a wait for a run that never does.
+const PIPE_CLOSE_BOUND_MS = 60_000
+const SIGINT_EXIT_BOUND_MS = 60_000
 const CLOCK_SLACK_SECONDS = CLOCK_TOLERANCE_MS / 1000
 const RENDER_FRAME_SLACK_SECONDS = 0.2
 // The spike measured ddagrab at 14.6 fps with 15 requested.
@@ -120,30 +139,64 @@ function uuidOf(name: string): string {
   return vm.uuid
 }
 
-const GUEST_QUIET_SCRIPT = `$vmPwsh = @(Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" | Where-Object ProcessId -ne $PID).Count
-$vmTasks = @(Get-ScheduledTask -TaskName 'vm-*' -ErrorAction SilentlyContinue).Count
-[Console]::Out.Write("$vmPwsh $vmTasks")`
+// The check runs through vm exec, so its own scheduled task and its own process chain are excluded, as image.ts does.
+const GUEST_QUIET_SCRIPT = `$ErrorActionPreference = 'Stop'
+$vmSelf = Split-Path -Leaf $PSScriptRoot
+$vmAll = @(Get-CimInstance Win32_Process)
+$vmChain = @()
+$vmId = $PID
+while ($vmId -and $vmChain -notcontains $vmId) {
+  $vmChain += $vmId
+  $vmId = ($vmAll | Where-Object ProcessId -eq $vmId | Select-Object -First 1).ParentProcessId
+}
+$vmPwsh = @($vmAll | Where-Object { $_.Name -eq 'pwsh.exe' -and $vmChain -notcontains $_.ProcessId } | ForEach-Object { if ($_.CommandLine) { $_.CommandLine } else { "pwsh pid $($_.ProcessId)" } })
+$vmTasks = @(Get-ScheduledTask | Where-Object { $_.TaskName -like 'vm-*' -and $_.TaskName -ne $vmSelf } | ForEach-Object { $_.TaskName })
+[Console]::Out.Write((@{pwsh = $vmPwsh; tasks = $vmTasks} | ConvertTo-Json -Compress))`
 
-async function guestLeftovers(): Promise<{pwsh: number; tasks: number}> {
-  const [pwsh, tasks] = (await execText(GUEST_QUIET_SCRIPT)).split(' ').map(Number)
-  return {pwsh: pwsh ?? Number.NaN, tasks: tasks ?? Number.NaN}
+// Starts vm exec and waits at most boundMs. On expiry the vm exec child is killed and the result is undefined.
+async function execWithin(command: string, boundMs: number, stdin?: Uint8Array): Promise<VmResult | undefined> {
+  const running = startVm(vmArgs('exec', target, [command]), stdin === undefined ? {} : {stdin})
+  const result = await withinBound(running.result, boundMs)
+  if (result === undefined) running.signal('SIGKILL')
+  return result
 }
 
-async function waitForGuestQuiet(): Promise<{pwsh: number; tasks: number}> {
+async function guestLeftovers(): Promise<GuestLeftovers> {
+  const result = await execWithin(GUEST_QUIET_SCRIPT, QUIET_CHECK_BOUND_MS)
+  if (result === undefined) throw new Error(`the guest leftover check did not answer within ${QUIET_CHECK_BOUND_MS} ms`)
+  if (result.code !== 0) throw new Error(`the guest leftover check exited ${result.code}: ${result.stderr}`)
+  return parseGuestLeftovers(trimmed(result.stdout))
+}
+
+async function leftoverReport(): Promise<string> {
+  try {
+    return leftoverText(await guestLeftovers())
+  } catch (error) {
+    return `the leftovers are unknown: ${errorText(error)}`
+  }
+}
+
+async function failNamingLeftovers(what: string): Promise<never> {
+  throw new Error(`${what}; ${await leftoverReport()}`)
+}
+
+async function waitForGuestQuiet(): Promise<GuestLeftovers> {
   for (let poll = 1; ; poll++) {
     const left = await guestLeftovers()
-    if ((left.pwsh === 0 && left.tasks === 0) || poll >= GUEST_QUIET_POLLS) return left
+    if ((left.pwsh.length === 0 && left.tasks.length === 0) || poll >= GUEST_QUIET_POLLS) return left
     await sleep(POLL_GAP_MS)
   }
 }
 
 async function waitForGuestPwsh(): Promise<boolean> {
   for (let poll = 1; poll <= GUEST_QUIET_POLLS; poll++) {
-    if ((await guestLeftovers()).pwsh > 0) return true
+    if ((await guestLeftovers()).pwsh.length > 0) return true
     await sleep(POLL_GAP_MS)
   }
   return false
 }
+
+const QUIET = 'no guest pwsh and no vm task left'
 
 // One gray frame of a crop of a PNG, through the host ffmpeg. crop is an ffmpeg crop expression.
 function grayCrop(png: string, crop: string): Uint8Array {
@@ -246,11 +299,13 @@ async function readCursor(): Promise<{x: number; y: number; width: number; heigh
 const moveCursor = (point: {x: number; y: number}) => winPlatform().guest.performOs(VM, {kind: 'move', point})
 
 describe.skipIf(baseSkip !== undefined)('win contract: base facts', () => {
-  test('the base reports whether Shared Applications/enabled is on', () => {
+  test('logs the base Shared Applications/enabled switch, and the launch isolation check reports the same value', () => {
     const sharing = realPrlctl.sharing(uuidOf(WIN_BASE))
     const value = sharing.switches['Shared Applications/enabled']
     console.log(`measured: ${WIN_BASE} Shared Applications/enabled = ${value === undefined ? 'absent' : String(value)}`)
-    expect(sharing.hostShares.length).toBeGreaterThanOrEqual(0)
+    const decision = isolationDecision(sharing, LAUNCH_ALLOWANCE)
+    const flagged = !decision.ok && decision.enabled.includes('Shared Applications/enabled')
+    expect(flagged).toBe(value === true)
   })
 
   test('prlctl --version and prlsrvctl info --json parse into a version and an edition', () => {
@@ -428,11 +483,10 @@ describe.skipIf(suiteSkip !== undefined)('win contract: guest', () => {
 
   test('a prompt with no stdin fails fast instead of waiting', async () => {
     const startedAt = Date.now()
-    const result = await exec("Read-Host 'contract prompt'")
-    const elapsedMs = Date.now() - startedAt
-    console.log(`measured: Read-Host with no stdin ended with ${result.code} after ${elapsedMs} ms`)
+    const result = await execWithin("Read-Host 'contract prompt'", READ_HOST_BOUND_MS)
+    if (result === undefined) return failNamingLeftovers(`Read-Host with no stdin did not end within ${READ_HOST_BOUND_MS} ms, so the case killed vm exec`)
+    console.log(`measured: Read-Host with no stdin ended with ${result.code} after ${Date.now() - startedAt} ms`)
     expect(result.code).not.toBe(0)
-    expect(elapsedMs).toBeLessThan(READ_HOST_BOUND_MS)
   })
 
   test('exec delivers quoted text byte for byte', async () => {
@@ -478,9 +532,15 @@ describe.skipIf(suiteSkip !== undefined)('win contract: guest', () => {
   })
 
   test('a closed host pipe ends exec with 141 and leaves no vm task and no pwsh', async () => {
-    const result = await runVmThroughHead(vmArgs('exec', target, ['while ($true) { Write-Output y }']))
-    expect(result.code).toBe(141)
-    expect(await waitForGuestQuiet()).toEqual({pwsh: 0, tasks: 0})
+    const running = startVmThroughHead(vmArgs('exec', target, ['while ($true) { Write-Output y }']))
+    try {
+      const result = await withinBound(running.result, PIPE_CLOSE_BOUND_MS)
+      if (result === undefined) return failNamingLeftovers(`vm exec | head -1 did not end within ${PIPE_CLOSE_BOUND_MS} ms, so the case killed the pipeline`)
+      expect(result.code).toBe(141)
+      expect(leftoverText(await waitForGuestQuiet())).toBe(QUIET)
+    } finally {
+      running.signal('SIGKILL')
+    }
   })
 
   test('SIGINT during Start-Sleep 600 exits 130 and leaves no vm task and no pwsh', async () => {
@@ -488,8 +548,10 @@ describe.skipIf(suiteSkip !== undefined)('win contract: guest', () => {
     try {
       expect(await waitForGuestPwsh()).toBe(true)
       running.signal('SIGINT')
-      expect((await running.result).code).toBe(SIGNAL_EXIT.SIGINT)
-      expect(await waitForGuestQuiet()).toEqual({pwsh: 0, tasks: 0})
+      const result = await withinBound(running.result, SIGINT_EXIT_BOUND_MS)
+      if (result === undefined) return failNamingLeftovers(`vm exec did not exit within ${SIGINT_EXIT_BOUND_MS} ms of SIGINT, so the case killed it`)
+      expect(result.code).toBe(SIGNAL_EXIT.SIGINT)
+      expect(leftoverText(await waitForGuestQuiet())).toBe(QUIET)
     } finally {
       running.signal('SIGKILL')
     }
@@ -517,8 +579,8 @@ describe.skipIf(suiteSkip !== undefined)('win contract: guest', () => {
       for (const name of fresh) rmSync(join(runsDir, name), {recursive: true, force: true})
       const ended = await withinBound(running.result, LAUNCHER_GONE_BOUND_MS)
       console.log(`measured: vm exec after its run folder was removed ended with ${ended === undefined ? 'no exit within the bound' : ended.code}`)
-      expect(ended).toBeDefined()
-      expect((await waitForGuestQuiet()).pwsh).toBe(0)
+      if (ended === undefined) return failNamingLeftovers(`vm exec did not end within ${LAUNCHER_GONE_BOUND_MS} ms of its run folder removal, so the case killed it`)
+      expect(leftoverText(await waitForGuestQuiet())).toBe(QUIET)
     } finally {
       running.signal('SIGKILL')
     }
@@ -964,46 +1026,80 @@ describe.skipIf(suiteSkip !== undefined)('win contract: browser', () => {
   })
 })
 
-describe.skipIf(suiteSkip !== undefined)('win contract: refusals', () => {
+describe.skipIf(suiteSkip !== undefined)('win contract: slot refusal', () => {
   beforeAll(() => bringUp(target))
   afterAll(() => bringDown(target))
 
-  const upSecond = (profile: 'win' | 'win-two-slots') => runVm(['up', '--headless', String(SECOND_WIN_PR), 'win', makeWorktree()], {profile})
-  const downSecondIfLeft = async () => {
-    if (parallelsVm(SECOND_WIN_VM) !== undefined || secondLeaseFileExists()) await runVm(['down', String(SECOND_WIN_PR), 'win'])
-  }
-
   test('a second win up exits 75 and names the clone that holds the slot', async () => {
     try {
-      const refused = await upSecond('win')
+      const refused = await upSecondWin('win')
       expect([refused.code, refused.stderr.includes(VM)]).toEqual([EXIT.tempFail, true])
       expect({vm: parallelsVm(SECOND_WIN_VM) !== undefined, lease: secondLeaseFileExists()}).toEqual({vm: false, lease: false})
     } finally {
-      await downSecondIfLeft()
+      await downSecondWinIfLeft()
     }
   })
+})
 
-  test.skipIf(isolationCaseSkip !== undefined)('a base with an extra host share makes vm up exit 78 and leave no clone, bundle, slot, or lease', async () => {
-    const base = parallelsVm(WIN_BASE)
-    expect(base?.state).toBe('suspended')
-    const copyPath = join(WIN_CLONE_DIR, `${SECOND_WIN_BASE}.pvm`)
-    const extraDir = scratch('extra-share')
-    const undo = () => {
-      const copy = parallelsVm(SECOND_WIN_BASE)
-      if (copy !== undefined) realPrlctl.unregisterAndDelete(copy.uuid)
-      fileBundleStore.remove(copyPath)
-      if (parallelsVm(SECOND_WIN_VM) !== undefined || secondLeaseFileExists()) downSync(SECOND_WIN_PR, 'win')
-      rmSync(extraDir, {recursive: true, force: true})
+const ISOLATION_SUITE = 'contract isolation case'
+const COPY_STATE_POLL_MS = 250
+
+// Samples the copy's state while work runs, so a resume that ends before work does is still seen.
+async function copyStatesDuring<Result>(uuid: string, work: Promise<Result>): Promise<{result: Result; states: string[]}> {
+  const states: string[] = []
+  const finished = {done: false}
+  const sampling = (async () => {
+    while (!finished.done) {
+      const state = realPrlctl.list().find(vm => vm.uuid === uuid)?.state
+      if (state !== undefined) states.push(state)
+      await sleep(COPY_STATE_POLL_MS)
     }
-    const forget = onInterrupt(undo)
+  })()
+  try {
+    return {result: await work, states}
+  } finally {
+    finished.done = true
+    await sampling
+  }
+}
+
+// Its own describe: no Parallels guest may run, the reserved clone included. Slot 1 is held by a slot file that names
+// this process, so vm up takes slot 2 and its base, the doctored copy.
+describe.skipIf(suiteSkip !== undefined)('win contract: isolation refusal', () => {
+  test('a base with an extra host share makes vm up exit 78, the copy never runs, and nothing is left', async () => {
+    const base = parallelsVm(WIN_BASE)
+    if (base === undefined) throw new Error(`${WIN_BASE} is not registered with Parallels`)
+    expect(base.state).toBe('suspended')
+    const copyPath = join(WIN_CLONE_DIR, `${SECOND_WIN_BASE}.pvm`)
+    const preflight = isolationPreflightReason(copyPath)
+    if (preflight !== undefined) return skipAtRuntime(ISOLATION_SUITE, preflight)
+    const held = holdWinSlotOne()
+    if (!held.ok) return skipAtRuntime(ISOLATION_SUITE, `slot busy: ${held.reason}`)
+    const extraDir = scratch('extra-share')
+    const copy: {created: boolean; registeredUuid: string | undefined} = {created: false, registeredUuid: undefined}
+    const undo = (): string | undefined => {
+      const plan = copyCleanupPlan({...copy, baseUuid: base.uuid, copyPath, listed: realPrlctl.list()})
+      if (plan.deleteUuid !== undefined) realPrlctl.unregisterAndDelete(plan.deleteUuid)
+      if (plan.removeBundle) fileBundleStore.remove(copyPath)
+      if (parallelsVm(SECOND_WIN_VM) !== undefined || secondLeaseFileExists()) downSync(SECOND_WIN_PR, 'win')
+      held.value.release()
+      rmSync(extraDir, {recursive: true, force: true})
+      return plan.leftover
+    }
+    const forget = onInterrupt(() => void undo())
+    const outcome: {leftover: string | undefined} = {leftover: undefined}
     try {
-      fileBundleStore.copyOnWrite(base?.home ?? '', copyPath)
+      fileBundleStore.copyOnWrite(base.home, copyPath)
+      copy.created = true
       expect(parallelsVm(WIN_BASE)?.state).toBe('suspended')
       const renamed = withCloneIdentity(fileBundleStore.readConfig(copyPath), SECOND_WIN_BASE, WIN_BASE)
       fileBundleStore.writeConfig(copyPath, withExtraHostShare(renamed, {name: 'contract-extra', path: extraDir}))
-      realPrlctl.register(copyPath)
-      const refused = await upSecond('win-two-slots')
+      copy.registeredUuid = realPrlctl.register(copyPath)
+      expect(copy.registeredUuid).not.toBe(base.uuid)
+      const {result: refused, states} = await copyStatesDuring(copy.registeredUuid, upSecondWin('win-two-slots'))
+      console.log(`measured: copy states during vm up: ${JSON.stringify(states)}`)
       expect([refused.code, refused.stderr.includes('host share contract-extra')]).toEqual([EXIT.config, true])
+      expect(everLeftIdle(states)).toBe(false)
       expect({
         vm: parallelsVm(SECOND_WIN_VM) !== undefined,
         bundle: existsSync(join(WIN_CLONE_DIR, `${SECOND_WIN_VM}.pvm`)),
@@ -1011,9 +1107,10 @@ describe.skipIf(suiteSkip !== undefined)('win contract: refusals', () => {
         lease: secondLeaseFileExists()
       }).toEqual({vm: false, bundle: false, slot: false, lease: false})
     } finally {
-      undo()
+      outcome.leftover = undo()
       forget()
     }
+    expect(outcome.leftover).toBeUndefined()
   })
 })
 

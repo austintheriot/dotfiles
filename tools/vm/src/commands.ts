@@ -234,8 +234,8 @@ export async function restart(
   const {hypervisor} = platform
   const renewed = shell.lock.hold(id, () => renewLease(id, options.mic, env, hypervisor, shell))
   const {owner, vm, audio} = renewed
-  platform.guest.sync(vm)
   try {
+    platform.guest.sync(vm)
     await shell.admission(async () => {
       admitRelaunch(id, vm, owner, {capacity: platform.capacity, winCapacity}, hypervisors, shell)
       relaunch(hypervisor, vm, options.window)

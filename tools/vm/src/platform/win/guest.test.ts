@@ -109,6 +109,7 @@ type WorldExtras = {
   runCdpForward?: WinGuestDeps['runCdpForward']
   worktree?: boolean
   execIo?: Partial<ExecIo>
+  state?: 'running' | 'stopped'
 }
 
 const closedInput = (): ReadableStream<Uint8Array> => new ReadableStream({start: controller => controller.close()})
@@ -125,7 +126,7 @@ function makeWorld(overrides: GuestOverrides = {}, extras: WorldExtras = {}) {
   const time = fakeTime(Date.now())
   const model = launcherModel({time, shares: [share], commands: guestFiles(share, profile, overrides), ...(extras.worktree === undefined ? {} : {worktree: extras.worktree})})
   const execOutput = {stdout: [] as number[], stderr: [] as number[], closed: 0}
-  const vm = fakeVm({name: VM, state: 'running'})
+  const vm = fakeVm({name: VM, state: extras.state ?? 'running'})
   const prlctl = fakePrlctl([vm], {guest: memoryGuest({programs: {[LAUNCHER_PATH]: model.program, ...extras.programs}, servers: extras.servers ?? {}})})
   const guest = createWinGuest({
     prlctl,
@@ -706,6 +707,18 @@ describe('the win guest exec, sync, and network diagnosis', () => {
     const world = makeWorld({other: () => ({code: 1, stderr: 'Access denied'})})
     world.guest.sync(VM)
     expect(world.warnings).toEqual([`vm: could not flush the disk cache of ${VM} before the restart: Access denied`])
+  })
+
+  test('sync of a stopped guest warns and returns, as mac sync does', () => {
+    const world = makeWorld({}, {state: 'stopped'})
+    world.guest.sync(VM)
+    expect(world.warnings).toHaveLength(1)
+    expect(world.warnings[0]).toStartWith(`vm: could not flush the disk cache of ${VM} before the restart: `)
+  })
+
+  test('explainExecFailure of a stopped guest says nothing and does not throw', () => {
+    const world = makeWorld({}, {state: 'stopped'})
+    expect(world.guest.explainExecFailure(VM)).toBeUndefined()
   })
 
   test('explainExecFailure names a guest whose DNS does not resolve', () => {

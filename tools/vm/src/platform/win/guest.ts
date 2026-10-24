@@ -32,6 +32,15 @@ export type WinGuestDeps = RunDeps & {
   runCdpForward: (args: readonly string[], stdin: Uint8Array) => ForwardOutcome
 }
 
+function runQuietly(run: () => RunOutput): RunOutput | VmError {
+  try {
+    return run()
+  } catch (error) {
+    if (error instanceof VmError) return error
+    throw error
+  }
+}
+
 const TRANSFER_DIR = 'xfer'
 const PULL_SHARE_DIR = 'pull'
 const PULLED_FILE = 'file'
@@ -189,13 +198,17 @@ export function createWinGuest(deps: WinGuestDeps): IGuest {
       const run = (script: string, args: unknown, token: Token, timeoutMs: number) => runScript(vm, share, script, args, timeoutMs, 'home', token)
       prepareWinGuest(prepareDeps, run, {vm, uuid: deps.uuidOf(vm), share}, setup)
     },
+    // A stopped or hung guest is the main reason to restart, so a flush that cannot run only warns, as mac sync does.
     sync(vm) {
-      const synced = runScript(vm, deps.shareFor(vm), SYNC_SCRIPT, {}, SYNC_TIMEOUT_MS, 'home', 'elevated')
-      if (synced.code !== 0) deps.warn(`vm: could not flush the disk cache of ${vm} before the restart: ${guestText(synced.stderr) || `guest exit ${synced.code}`}`)
+      const failure = `vm: could not flush the disk cache of ${vm} before the restart`
+      const synced = runQuietly(() => runScript(vm, deps.shareFor(vm), SYNC_SCRIPT, {}, SYNC_TIMEOUT_MS, 'home', 'elevated'))
+      if (synced instanceof VmError) deps.warn(`${failure}: ${synced.message}`)
+      else if (synced.code !== 0) deps.warn(`${failure}: ${guestText(synced.stderr) || `guest exit ${synced.code}`}`)
     },
+    // The diagnosis only adds to a failed exec, so a probe that cannot run must not replace the exit code of that exec.
     explainExecFailure(vm) {
-      const probe = runScript(vm, deps.shareFor(vm), PROBE_SCRIPT, {}, PROBE_TIMEOUT_MS)
-      if (probe.code !== 0) return undefined
+      const probe = runQuietly(() => runScript(vm, deps.shareFor(vm), PROBE_SCRIPT, {}, PROBE_TIMEOUT_MS))
+      if (probe instanceof VmError || probe.code !== 0) return undefined
       const parsed = parseProbe(decoder.decode(probe.stdout).replace(/\r/g, ''))
       return parsed === undefined ? undefined : diagnoseNetwork(vm, parsed)
     },

@@ -1234,6 +1234,35 @@ describe('the win platform in the VM commands', () => {
     }
   })
 
+  test('vm restart --mic of a stopped win clone with the real win guest sync starts the clone and records the new mic', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'vm-restart-win-'))
+    try {
+      const fake = fakeWinDeps({root, vms: [fakeVm({name: 'pr-qa-7-win', state: 'stopped'})]})
+      const win = createWinPlatform(fake.deps)
+      const quietGuest = quietWinPlatform(win.hypervisor).guest
+      const world = winUpShell([stored(winLease(7, SELF, 1, DEFAULT_AUDIO))], [{slot: 1, vm: 'pr-qa-7-win', owner: SELF}], NO_PULL_DIR)
+      await quiet(() => restart(quietWinPlatform(win.hypervisor, {guest: {...quietGuest, sync: win.guest.sync}}), WIN_7, {window: false, mic: 'none'}, AS_SELF, WIN_DEFAULT, world.shell))
+      expect(fake.prlctl.vms().map(vm => [vm.name, vm.state])).toEqual([['pr-qa-7-win', 'running']])
+      expect(world.files.get('pr-qa-7-win.json')).toEqual(stored(winLease(7, SELF, 1, {...DEFAULT_AUDIO, mic: 'none'})))
+      expect(fake.lines.err.filter(line => line.startsWith('vm: could not flush the disk cache of pr-qa-7-win'))).toHaveLength(1)
+    } finally {
+      rmSync(root, {recursive: true, force: true})
+    }
+  })
+
+  test('vm restart --mic whose sync throws restores the microphone the VM booted with and boots nothing', async () => {
+    const memory = createMemoryHypervisor({'pr-qa-7-win': 'stopped'})
+    const world = winUpShell([stored(winLease(7, SELF, 1, NO_MIC))], [{slot: 1, vm: 'pr-qa-7-win', owner: SELF}], NO_PULL_DIR)
+    const quietGuest = quietWinPlatform(memory.hypervisor).guest
+    const failingSync = () => {
+      throw new VmError('the guest did not answer', EXIT.unavailable)
+    }
+    const error = await rejectionOf(() => quiet(() => restart(quietWinPlatform(memory.hypervisor, {guest: {...quietGuest, sync: failingSync}}), WIN_7, {window: false, mic: 'loopback'}, AS_SELF, WIN_DEFAULT, world.shell)))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(world.shell.store.read().map(entry => (entry.kind === 'known' ? entry.lease.audio : undefined))).toEqual([NO_MIC])
+    expect(memory.table.get('pr-qa-7-win')).toBe('stopped')
+  })
+
   test('vm restart win of a VM with no lease takes its slot from the slot record', async () => {
     const memory = createMemoryHypervisor({'pr-qa-base-win-2': 'stopped', 'pr-qa-7-win': 'stopped'})
     const world = winUpShell([], [{slot: 2, vm: 'pr-qa-7-win'}], NO_PULL_DIR)

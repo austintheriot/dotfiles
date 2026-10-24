@@ -1,16 +1,23 @@
 import {describe, expect, test} from 'bun:test'
-import {parseRunId, type RunId} from './exec-core'
-import {isPort, parseRelayArgv, parseSessionArgv, pipePath, SESSION_ACCEPT_DEADLINE_MS, RELAY_CONNECT_DEADLINE_MS, sessionToolArgs, type RelayService} from './relay-core'
+import {newRunId, parseRunId} from './exec-core'
+import {isPort, parsePipeName, type PipeName, parseRelayArgv, parseSessionArgv, pipePath, SESSION_ACCEPT_DEADLINE_MS, RELAY_CONNECT_DEADLINE_MS, sessionToolArgs, type RelayService} from './relay-core'
 
-const runId = (text: string): RunId => {
-  const parsed = parseRunId(text)
-  if (parsed === undefined) throw new Error(`test run id ${text} is invalid`)
+const pipeName = (text: string): PipeName => {
+  const parsed = parsePipeName(text)
+  if (parsed === undefined) throw new Error(`test pipe name ${text} is invalid`)
   return parsed
 }
 
-const PIPE = runId(`vm-${'ab'.repeat(16)}`)
+const PIPE = pipeName(`vm-${'ab'.repeat(16)}`)
 
 describe('relay core', () => {
+  test('a pipe name is exactly a run id', () => {
+    const made = [newRunId(count => new Uint8Array(count)), newRunId(count => new Uint8Array(count).fill(0xff))]
+    const texts = [...made, PIPE, 'vm-short', `vm-${'AB'.repeat(16)}`, `vm-${'ab'.repeat(16)}0`, ` vm-${'ab'.repeat(16)}`, `x${PIPE}`, '']
+    for (const text of texts) expect(parsePipeName(text) !== undefined).toBe(parseRunId(text) !== undefined)
+    for (const text of made) expect(String(parsePipeName(text))).toBe(text)
+  })
+
   test('a port is an integer from 1 to 65535', () => {
     expect([1, 9222, 65535].map(isPort)).toEqual([true, true, true])
     expect([0, -1, 65536, 1.5, Number.NaN, Number.POSITIVE_INFINITY].map(isPort)).toEqual([false, false, false, false, false, false])

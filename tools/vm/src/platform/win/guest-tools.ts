@@ -3,7 +3,7 @@ import {mkdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {EXIT} from '../../config'
 import {errorText, VmError} from '../../errors'
-import {withPeSubsystem} from './pe'
+import {withPeSubsystem, type PeSubsystem} from './pe'
 
 export const WIN_TOOL_NAMES = ['vm-launcher', 'vm-relay', 'vm-session', 'vm-recorder'] as const
 export type WinToolName = (typeof WIN_TOOL_NAMES)[number]
@@ -12,6 +12,9 @@ export type BuiltWinTool = {path: string; sha256: string}
 export type WinBunTarget = 'bun-windows-x64' | 'bun-windows-aarch64'
 
 export const targetFor = (name: WinToolName): WinBunTarget => (name === 'vm-launcher' ? 'bun-windows-x64' : 'bun-windows-aarch64')
+
+// vm-relay runs as SYSTEM in session 0, which has no desktop, so it needs no window guard, and prlctl carries stdio only for a console program.
+export const subsystemFor = (name: WinToolName): PeSubsystem => (name === 'vm-relay' ? 'console' : 'gui')
 
 const GUEST_DIR = join(import.meta.dir, '..', '..', '..', 'guest', 'win')
 
@@ -29,7 +32,7 @@ export const buildWinTools = async (outDir: string): Promise<Record<WinToolName,
       const path = join(outDir, `${name}.exe`)
       await compile(name, path)
       try {
-        const patched = withPeSubsystem(new Uint8Array(readFileSync(path)), 'gui')
+        const patched = withPeSubsystem(new Uint8Array(readFileSync(path)), subsystemFor(name))
         writeFileSync(path, patched)
         return [name, {path, sha256: createHash('sha256').update(patched).digest('hex')}]
       } catch (error) {

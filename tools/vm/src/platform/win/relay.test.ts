@@ -11,6 +11,15 @@ const decoder = new TextDecoder()
 const encode = (text: string) => encoder.encode(text)
 
 const countingBytes = (count: number) => Uint8Array.from({length: count}, (_, index) => index)
+// Each call starts where the last one ended, so every run id differs and the first one is PIPE.
+function countingSource(): (count: number) => Uint8Array {
+  const next = {start: 0}
+  return count => {
+    const bytes = Uint8Array.from({length: count}, (_, index) => (next.start + index) % 256)
+    next.start += count
+    return bytes
+  }
+}
 const PIPE = `vm-${Array.from(countingBytes(16), byte => byte.toString(16).padStart(2, '0')).join('')}`
 
 type SessionModel = 'json-rpc-echo' | 'raw-reply' | 'never-exits'
@@ -99,7 +108,7 @@ function relayWorld(setup: WorldSetup = {}) {
   }
   const guest = memoryGuest({programs: {[SESSION_TOOL_PATH]: startSession}, servers: {[RELAY_TOOL_PATH]: relay}})
   const prlctl = fakePrlctl([vm], {guest, ...(setup.execFlake === undefined ? {} : {execFlake: setup.execFlake})})
-  const deps = {randomBytes: countingBytes, closeTimeoutMs: setup.closeTimeoutMs ?? 1000}
+  const deps = {randomBytes: countingSource(), closeTimeoutMs: setup.closeTimeoutMs ?? 1000}
   return {
     sessionStarts,
     relayStarts,
@@ -192,6 +201,18 @@ test('a session start that flaked before the guest ran is retried', async () => 
   expect(JSON.parse(await readLine(reader))).toEqual({jsonrpc: '2.0', id: 1, result: 'ok'})
   expect(world.sessionStarts.length).toBe(1)
   reader.releaseLock()
+  await relay.close()
+})
+
+test('a retried session start uses a fresh pipe name, and the relay joins the second one', async () => {
+  const world = relayWorld({execFlake: call => (call === 1 ? 'after-guest' : undefined)})
+  const relay = await world.open({kind: 'input'})
+
+  const pipes = world.sessionStarts.map(start => start.argv[1])
+  expect(pipes.length).toBe(2)
+  expect(pipes[0]).toBe(PIPE)
+  expect(pipes[1]).not.toBe(pipes[0])
+  expect(world.relayStarts).toEqual([[RELAY_TOOL_PATH, pipes[1] ?? '']])
   await relay.close()
 })
 

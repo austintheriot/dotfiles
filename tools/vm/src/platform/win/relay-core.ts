@@ -1,8 +1,16 @@
-import {parseRunId, type RunId} from './exec-core'
+// A pipe name has the run id format (exec-core newRunId). Core files import nothing under src/platform, so the pattern is
+// repeated here, and relay-core.test.ts checks that it accepts exactly what parseRunId accepts.
+export type PipeName = string & {readonly __pipeName: unique symbol}
+
+const PIPE_NAME_PATTERN = /^vm-[0-9a-f]{32}$/
+
+const isPipeName = (text: string): text is PipeName => PIPE_NAME_PATTERN.test(text)
+
+export const parsePipeName = (text: string): PipeName | undefined => (isPipeName(text) ? text : undefined)
 
 export type RelayService = {kind: 'browser'} | {kind: 'input'} | {kind: 'cdp'; port: number}
-export type SessionArgv = {ok: true; pipe: RunId; service: RelayService} | {ok: false; reason: string}
-export type RelayArgv = {ok: true; pipe: RunId} | {ok: false; reason: string}
+export type SessionArgv = {ok: true; pipe: PipeName; service: RelayService} | {ok: false; reason: string}
+export type RelayArgv = {ok: true; pipe: PipeName} | {ok: false; reason: string}
 
 // The spike measured the relay connect at under 1 s. The relay retries for 15 s because the session can start late after a resume.
 export const RELAY_CONNECT_DEADLINE_MS = 15_000
@@ -19,9 +27,9 @@ const parsePort = (text: string): number | undefined => {
   return port !== undefined && isPort(port) ? port : undefined
 }
 
-export const pipePath = (pipe: RunId): string => `\\\\.\\pipe\\${pipe}`
+export const pipePath = (pipe: PipeName): string => `\\\\.\\pipe\\${pipe}`
 
-export const sessionToolArgs = (pipe: RunId, service: RelayService): string[] =>
+export const sessionToolArgs = (pipe: PipeName, service: RelayService): string[] =>
   service.kind === 'cdp' ? [pipe, service.kind, `${service.port}`] : [pipe, service.kind]
 
 function parseService(args: readonly string[]): RelayService | string {
@@ -35,15 +43,15 @@ function parseService(args: readonly string[]): RelayService | string {
 
 export function parseSessionArgv(argv: readonly string[]): SessionArgv {
   const [pipeText = '', ...rest] = argv
-  const pipe = parseRunId(pipeText)
-  if (pipe === undefined) return {ok: false, reason: `vm-session: ${JSON.stringify(pipeText)} is not a run id`}
+  const pipe = parsePipeName(pipeText)
+  if (pipe === undefined) return {ok: false, reason: `vm-session: ${JSON.stringify(pipeText)} is not a pipe name`}
   const service = parseService(rest)
   return typeof service === 'string' ? {ok: false, reason: `vm-session: ${service}`} : {ok: true, pipe, service}
 }
 
 export function parseRelayArgv(argv: readonly string[]): RelayArgv {
   const [pipeText = '', ...extra] = argv
-  const pipe = parseRunId(pipeText)
-  if (pipe === undefined) return {ok: false, reason: `vm-relay: ${JSON.stringify(pipeText)} is not a run id`}
+  const pipe = parsePipeName(pipeText)
+  if (pipe === undefined) return {ok: false, reason: `vm-relay: ${JSON.stringify(pipeText)} is not a pipe name`}
   return extra.length === 0 ? {ok: true, pipe} : {ok: false, reason: `vm-relay: takes only the run id, got ${extra.length} more arguments`}
 }

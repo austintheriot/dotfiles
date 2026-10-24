@@ -2,7 +2,7 @@ import {describe, expect, test} from 'bun:test'
 import {existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs'
 import {homedir, tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {buildWinTools, targetFor, WIN_TOOL_NAMES} from './guest-tools'
+import {buildWinTools, subsystemFor, targetFor, WIN_TOOL_NAMES} from './guest-tools'
 import {peSubsystem} from './pe'
 
 const bunCacheDir = () => process.env.BUN_INSTALL_CACHE_DIR ?? join(process.env.BUN_INSTALL ?? join(homedir(), '.bun'), 'install', 'cache')
@@ -36,16 +36,27 @@ describe('targetFor', () => {
   })
 })
 
+describe('subsystemFor', () => {
+  test('builds the relay as a console program and every other tool as a GUI program', () => {
+    expect(WIN_TOOL_NAMES.map(name => [name, subsystemFor(name)])).toEqual([
+      ['vm-launcher', 'gui'],
+      ['vm-relay', 'console'],
+      ['vm-session', 'gui'],
+      ['vm-recorder', 'gui']
+    ])
+  })
+})
+
 const reason = await skipReason()
 describe('buildWinTools', () => {
   const buildTest = reason === undefined ? test : test.skip
 
-  buildTest(reason ?? 'every built tool is a gui-subsystem PE', async () => {
+  buildTest(reason ?? 'every built tool has the subsystem subsystemFor names', async () => {
     const outDir = mkdtempSync(join(tmpdir(), 'vm-win-tools-'))
     try {
       const built = await buildWinTools(outDir)
       for (const name of WIN_TOOL_NAMES) {
-        expect(peSubsystem(new Uint8Array(readFileSync(built[name].path)))).toBe('gui')
+        expect(peSubsystem(new Uint8Array(readFileSync(built[name].path)))).toBe(subsystemFor(name))
         expect(built[name].sha256).toMatch(/^[0-9a-f]{64}$/)
       }
     } finally {

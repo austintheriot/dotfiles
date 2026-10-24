@@ -197,7 +197,7 @@ describe('launch and stop', () => {
   test('launch resumes a suspended clone', () => {
     const world = setup()
     world.hypervisor.clone(BASE, CLONE)
-    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})
     expect(world.cloneState()).toBe('running')
   })
 
@@ -205,14 +205,14 @@ describe('launch and stop', () => {
     const world = setup()
     world.hypervisor.clone(BASE, CLONE)
     world.hypervisor.stop(CLONE)
-    world.hypervisor.launch(CLONE, {window: true, network: 'isolated'})
+    world.hypervisor.launch(CLONE, {window: true, network: 'isolated', mic: 'none'})
     expect(world.clones().map(vm => [vm.state, vm.window])).toEqual([['running', true]])
   })
 
   test('stop leaves the clone registered and stopped', () => {
     const world = setup()
     world.hypervisor.clone(BASE, CLONE)
-    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})
     expect(world.hypervisor.stop(CLONE)).toEqual({ok: true})
     expect(world.cloneState()).toBe('stopped')
   })
@@ -227,9 +227,9 @@ describe('launch and stop', () => {
   test('stop then launch gives a running clone', () => {
     const world = setup()
     world.hypervisor.clone(BASE, CLONE)
-    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})
     world.hypervisor.stop(CLONE)
-    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})
     expect(world.cloneState()).toBe('running')
   })
 
@@ -240,7 +240,7 @@ describe('launch and stop', () => {
 
   test('launch of a missing VM fails with EXIT.unavailable', () => {
     const world = setup()
-    expect(vmErrorFrom(() => world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})).exitCode).toBe(EXIT.unavailable)
+    expect(vmErrorFrom(() => world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})).exitCode).toBe(EXIT.unavailable)
   })
 })
 
@@ -248,7 +248,7 @@ describe('the pre-resume check', () => {
   test('an isolation refusal exits 78 and leaves the copy not running', () => {
     const world = setup({bundleSwitches: {'Miscellaneous Sharing/Shared clipboard mode': true}})
     world.hypervisor.clone(BASE, CLONE)
-    const error = vmErrorFrom(() => world.hypervisor.launch(CLONE, {window: false, network: 'isolated'}))
+    const error = vmErrorFrom(() => world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'}))
     expect(error.exitCode).toBe(EXIT.config)
     expect(error.message).toContain('Miscellaneous Sharing/Shared clipboard mode')
     expect(world.cloneState()).toBe('suspended')
@@ -260,7 +260,7 @@ describe('the pre-resume check', () => {
     world.hypervisor.stop(CLONE)
     const [clone] = world.clones()
     world.prlctl.set(clone?.uuid ?? '', {kind: 'share-add', name: 'Home', path: '/Users/qauser'})
-    const error = vmErrorFrom(() => world.hypervisor.launch(CLONE, {window: true, network: 'isolated'}))
+    const error = vmErrorFrom(() => world.hypervisor.launch(CLONE, {window: true, network: 'isolated', mic: 'none'}))
     expect(error.exitCode).toBe(EXIT.config)
     expect(error.message).toContain('host share Home')
     expect(world.cloneState()).toBe('stopped')
@@ -269,7 +269,7 @@ describe('the pre-resume check', () => {
   test('a missing pf anchor exits 78 and leaves the copy not running', () => {
     const world = setup({networkReady: false})
     world.hypervisor.clone(BASE, CLONE)
-    const error = vmErrorFrom(() => world.hypervisor.launch(CLONE, {window: false, network: 'isolated'}))
+    const error = vmErrorFrom(() => world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'}))
     expect(error.exitCode).toBe(EXIT.config)
     expect(error.message).toContain('vm setup network')
     expect(world.cloneState()).toBe('suspended')
@@ -281,8 +281,32 @@ describe('the pre-resume check', () => {
     world.hypervisor.stop(CLONE)
     const [clone] = world.clones()
     world.prlctl.set(clone?.uuid ?? '', {kind: 'share-add', name: 'vm-xfer', path: shareDir(CLONE)})
-    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})
     expect(world.cloneState()).toBe('running')
+  })
+})
+
+describe('the microphone at launch', () => {
+  const HOST_MIC_ON = [
+    {kind: 'net0', connected: true, type: 'shared'},
+    {kind: 'sound0', connected: true},
+    {kind: 'sound0/input', connected: true}
+  ]
+  const stoppedCloneWithHostMic = () => fakeVm({name: CLONE, state: 'stopped', home: CLONE_HOME, sharing: {...fakeVm({name: CLONE}).sharing, devices: HOST_MIC_ON}})
+  const hostInput = (world: ReturnType<typeof setup>) => world.clones()[0]?.sharing.devices.find(device => device.kind === 'sound0/input')?.connected
+
+  test('a stopped clone with the host microphone on starts when the lease keeps --mic host', () => {
+    const world = setup({registered: [stoppedCloneWithHostMic()]})
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'host'})
+    expect(world.cloneState()).toBe('running')
+    expect(hostInput(world)).toBe(true)
+  })
+
+  test('a stopped clone with the host microphone on starts with --mic none after vm disconnects the microphone', () => {
+    const world = setup({registered: [stoppedCloneWithHostMic()]})
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})
+    expect(world.cloneState()).toBe('running')
+    expect(hostInput(world)).toBe(false)
   })
 })
 
@@ -290,7 +314,7 @@ describe('a VM that vm does not manage', () => {
   test('launch refuses a foreign VM with EXIT.usage and leaves its state', () => {
     const world = setup()
     world.prlctl.suspend(world.prlctl.list().find(vm => vm.name === FOREIGN)?.uuid ?? '')
-    expect(vmErrorFrom(() => world.hypervisor.launch(FOREIGN, {window: false, network: 'isolated'})).exitCode).toBe(EXIT.usage)
+    expect(vmErrorFrom(() => world.hypervisor.launch(FOREIGN, {window: false, network: 'isolated', mic: 'none'})).exitCode).toBe(EXIT.usage)
     expect(world.foreignState()).toBe('suspended')
   })
 
@@ -327,7 +351,7 @@ describe('destroy', () => {
   test('destroy of a running clone leaves no registered VM, no bundle, and no share folder', () => {
     const world = setup()
     world.hypervisor.clone(BASE, CLONE)
-    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})
     world.hypervisor.destroy(CLONE)
     expect(world.clones()).toEqual([])
     expect(world.store.directories()).toEqual([BASE_HOME])
@@ -363,7 +387,7 @@ describe('waitForAgent', () => {
   test('waitForAgent returns once the clock offset is within 1000 ms', async () => {
     const world = setup()
     world.hypervisor.clone(BASE, CLONE)
-    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})
     await world.hypervisor.waitForAgent(CLONE)
     expect(world.guestClock.offsetMs).toBeLessThanOrEqual(1_000)
     expect(world.time.nowMs).toBeGreaterThanOrEqual(SETTLING_CLOCK.readyAfterMs)
@@ -372,7 +396,7 @@ describe('waitForAgent', () => {
   test('waitForAgent retries a probe that throws for the first 7 s after resume, then returns', async () => {
     const world = setup({probe: {readyAfterMs: 0, offsetMs: 5_000, offsetAfterStepMs: 300, throwsBeforeMs: 7_000}})
     world.hypervisor.clone(BASE, CLONE)
-    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})
     await world.hypervisor.waitForAgent(CLONE)
     expect(world.guestClock.offsetMs).toBeLessThanOrEqual(1_000)
     expect(world.time.nowMs).toBeGreaterThanOrEqual(7_000)
@@ -381,7 +405,7 @@ describe('waitForAgent', () => {
   test('waitForAgent fails with EXIT.unavailable and keeps the last probe error when the probe throws past 60 s', async () => {
     const world = setup({probe: {readyAfterMs: 0, offsetMs: 0, offsetAfterStepMs: 0, throwsBeforeMs: Number.POSITIVE_INFINITY}})
     world.hypervisor.clone(BASE, CLONE)
-    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})
     const error = await world.hypervisor.waitForAgent(CLONE).then(
       () => undefined,
       (failure: unknown) => failure
@@ -394,7 +418,7 @@ describe('waitForAgent', () => {
   test('waitForAgent fails with EXIT.unavailable when the offset stays over 1000 ms', async () => {
     const world = setup({probe: {readyAfterMs: 0, offsetMs: -5_000, offsetAfterStepMs: -5_000}})
     world.hypervisor.clone(BASE, CLONE)
-    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})
     const error = await world.hypervisor.waitForAgent(CLONE).then(
       () => undefined,
       (failure: unknown) => failure
@@ -407,7 +431,7 @@ describe('waitForAgent', () => {
   test('waitForAgent fails with EXIT.unavailable when the agent never answers', async () => {
     const world = setup({probe: {readyAfterMs: Number.POSITIVE_INFINITY, offsetMs: 0, offsetAfterStepMs: 0}})
     world.hypervisor.clone(BASE, CLONE)
-    world.hypervisor.launch(CLONE, {window: false, network: 'isolated'})
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})
     const error = await world.hypervisor.waitForAgent(CLONE).then(
       () => undefined,
       (failure: unknown) => failure

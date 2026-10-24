@@ -705,7 +705,7 @@ describe.skipIf(suiteSkip !== undefined)('win contract: guest', () => {
     const uuid = uuidOf(VM)
     const outcomes = [0, 1].map(() => {
       try {
-        for (const change of micChanges({mic: 'none', access: 'prompt'})) realPrlctl.set(uuid, change)
+        for (const change of micChanges({mic: 'none'})) realPrlctl.set(uuid, change)
         return 'ok'
       } catch (error) {
         return error instanceof Error ? error.message : String(error)

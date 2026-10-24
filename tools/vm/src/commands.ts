@@ -241,7 +241,7 @@ export async function restart(
     platform.guest.sync(vm)
     await shell.admission(async () => {
       admitRelaunch(id, vm, owner, {capacity: platform.capacity, winCapacity}, hypervisors, shell)
-      relaunch(hypervisor, vm, options.window)
+      relaunch(hypervisor, vm, {window: options.window, network: 'isolated', mic: audio.mic})
     })
   } catch (error) {
     restoreBootedAudio(id, renewed, shell)
@@ -252,11 +252,11 @@ export async function restart(
   platform.guest.prepare(vm, guestSetup(profile, false, audio))
 }
 
-function relaunch(hypervisor: IHypervisor, vm: string, window: boolean): void {
+function relaunch(hypervisor: IHypervisor, vm: string, launch: Parameters<IHypervisor['launch']>[1]): void {
   const stop = hypervisor.stop(vm)
   const stopped = confirmStopped(vm, hypervisor.listVms(), stop)
   if (!stopped.ok) throw new VmError(`could not restart ${vm}: ${stopped.reason}`, EXIT.unavailable)
-  hypervisor.launch(vm, {window, network: 'isolated'})
+  hypervisor.launch(vm, launch)
 }
 
 type DownShell = LeaseShell & {slots: ISlotStore; pullDir: string}

@@ -121,7 +121,7 @@ describe('createWinPlatform', () => {
 
   test('the hypervisor resumes a clone with the probe over prlctl and the share folder under the transfer root', async () => {
     await withWorld({vms: [fakeVm({name: 'pr-qa-7-win', state: 'stopped'})]}, async world => {
-      world.platform.hypervisor.launch('pr-qa-7-win', {window: false, network: 'isolated'})
+      world.platform.hypervisor.launch('pr-qa-7-win', {window: false, network: 'isolated', mic: 'none'})
       await world.platform.hypervisor.waitForAgent('pr-qa-7-win')
       expect(world.prlctl.vms().find(vm => vm.name === 'pr-qa-7-win')?.state).toBe('running')
       world.platform.hypervisor.destroy('pr-qa-7-win')

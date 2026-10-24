@@ -17,7 +17,7 @@ export const MIC_CONSENT_KEYS: readonly string[] = [CONSENT_STORE, `${CONSENT_ST
 // Core code may not import exec-core.ts, so this copies its psLiteral. A test in audio.test.ts keeps both equal.
 export const psLiteral = (text: string): string => `'${text.replace(/['\u2018\u2019\u201A\u201B]/g, quote => quote + quote)}'`
 
-export function micChanges(audio: Audio): DeviceChange[] {
+export function micChanges(audio: Pick<Audio, 'mic'>): DeviceChange[] {
   switch (audio.mic) {
     case 'none':
     case 'loopback':

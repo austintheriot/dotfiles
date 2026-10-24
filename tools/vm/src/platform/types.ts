@@ -1,4 +1,5 @@
 import type {MarkKind} from '../args'
+import type {Audio} from '../lease'
 import type {CdpCookie} from '../image/session'
 import type {Markers, StepInputs, StepPolicy} from '../image/steps'
 import type {KeepCookie, PlatformProfile, WarmConfig} from '../profile-core'
@@ -23,7 +24,8 @@ export interface IHypervisor {
   listVms(): HypervisorVm[]
   clone(base: string, vm: string): void
   // Returns once the hypervisor lists the VM as running, within a bound, so vm up can run it under the admission lock.
-  launch(vm: string, options: {window: boolean; network: 'isolated' | 'shared'}): void
+  // mic is the microphone the VM will run with, which the launch checks and, where it can, sets before the start.
+  launch(vm: string, options: {window: boolean; network: 'isolated' | 'shared'; mic: Audio['mic']}): void
   // Gives the event loop a turn between probes, so a signal listener can run during the wait.
   waitForAgent(vm: string): Promise<void>
   stop(vm: string): StopOutcome

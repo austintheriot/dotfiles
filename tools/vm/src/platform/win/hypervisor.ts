@@ -5,7 +5,9 @@ import {parseVmName} from '../../naming'
 import type {HypervisorVm, StopOutcome} from '../../vm-types'
 import type {IHypervisor} from '../types'
 import {partialBundlePath, type IBundleStore} from './bundles'
-import {isolationDecision, LAUNCH_ALLOWANCE} from './isolation'
+import type {Audio} from '../../lease'
+import {micChanges} from './audio'
+import {isolationDecision, TRANSFER_SHARE} from './isolation'
 import {vmNamed, type IPrlctl, type PrlState, type PrlStopMode, type PrlVm} from './prlctl'
 import {withCloneIdentity} from './pvs'
 
@@ -213,10 +215,19 @@ export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
   }
 
   // Runs on the suspended or stopped copy, so a refused copy never runs. The caller's teardown deletes it.
-  const requireIsolated = (vm: PrlVm) => {
-    const decision = isolationDecision(prlctl.sharing(vm.uuid), LAUNCH_ALLOWANCE)
+  const requireIsolated = (vm: PrlVm, mic: Audio['mic']) => {
+    const decision = isolationDecision(prlctl.sharing(vm.uuid), {shareName: TRANSFER_SHARE, mic})
     if (!decision.ok) throw new VmError(`${vm.name} has host sharing turned on, so vm did not start it: ${decision.enabled.join(', ')}. Run vm image build win to isolate the base again`, EXIT.config)
     if (!deps.networkReady()) throw new VmError(`the pf rules that keep Windows guests off this Mac and the local network are not loaded, so vm did not start ${vm.name}. Run: sudo vm setup network`, EXIT.config)
+  }
+
+  // prlctl set refuses a suspended VM, so only a stopped clone gets the microphone of the lease before its start. A device
+  // already in the wanted state gets no call, because prlctl can refuse to disconnect a disconnected device.
+  const setMic = (vm: PrlVm, mic: Audio['mic']) => {
+    const {devices} = prlctl.sharing(vm.uuid)
+    micChanges({mic})
+      .filter(change => devices.find(device => device.kind === change.device)?.connected !== change.connected)
+      .forEach(change => prlctl.set(vm.uuid, change))
   }
 
   const settleClock = async (vm: string, probe: IGuestProbe): Promise<void> => {
@@ -253,11 +264,12 @@ export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
           return
         case 'suspended':
         case 'paused':
-          requireIsolated(target)
+          requireIsolated(target, options.mic)
           prlctl.resume(target.uuid, options.window)
           break
         case 'stopped':
-          requireIsolated(target)
+          setMic(target, options.mic)
+          requireIsolated(target, options.mic)
           prlctl.start(target.uuid, options.window)
           break
         case 'transitioning':

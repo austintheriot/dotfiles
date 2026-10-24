@@ -592,7 +592,7 @@ function cloneAdmitted(admission: Admission, shell: AdmissionShell, report: Repo
     reserve(withAdmitter(handedOver, admitter), vm, decision.slot, shell, ledger)
     ledger.record(holdingClone)
     target.clone(placement.base(decision.slot), vm)
-    target.launch(vm, {window: request.window, network: 'isolated'})
+    target.launch(vm, {window: request.window, network: 'isolated', mic: request.audio.mic})
     const handed = shell.store.write(handedOver)
     ledger.record(held => holdingLease(held, handed))
     return handed

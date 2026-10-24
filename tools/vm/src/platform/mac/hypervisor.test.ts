@@ -80,26 +80,26 @@ describe('rename', () => {
 describe('launch', () => {
   test('returns once tart list shows the VM running', () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'stopped'})
-    createMacHypervisor(tart.runner, tart).launch('pr-qa-1-mac', {window: false, network: 'isolated'})
+    createMacHypervisor(tart.runner, tart).launch('pr-qa-1-mac', {window: false, network: 'isolated', mic: 'none'})
     expect(tart.table.get('pr-qa-1-mac')).toBe('running')
     expect(tart.launched).toEqual([{vm: 'pr-qa-1-mac', flags: ['--no-graphics', '--no-audio', '--net-softnet']}])
   })
 
   test('exits 75 when tart run exits at the host VM limit', () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {launch: 'exits-at-limit'})
-    const error = vmErrorFrom(() => createMacHypervisor(tart.runner, tart).launch('pr-qa-1-mac', {window: true, network: 'shared'}))
+    const error = vmErrorFrom(() => createMacHypervisor(tart.runner, tart).launch('pr-qa-1-mac', {window: true, network: 'shared', mic: 'none'}))
     expect(error.exitCode).toBe(EXIT.tempFail)
     expect(tart.table.get('pr-qa-1-mac')).toBe('stopped')
   })
 
   test('exits 69 when tart run exits for another reason', () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {launch: 'exits'})
-    expect(vmErrorFrom(() => createMacHypervisor(tart.runner, tart).launch('pr-qa-1-mac', {window: false, network: 'isolated'})).exitCode).toBe(EXIT.unavailable)
+    expect(vmErrorFrom(() => createMacHypervisor(tart.runner, tart).launch('pr-qa-1-mac', {window: false, network: 'isolated', mic: 'none'})).exitCode).toBe(EXIT.unavailable)
   })
 
   test('kills a runner that is still alive at the bound and exits 69', () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {launch: 'hangs'})
-    const error = vmErrorFrom(() => createMacHypervisor(tart.runner, tart).launch('pr-qa-1-mac', {window: false, network: 'isolated'}))
+    const error = vmErrorFrom(() => createMacHypervisor(tart.runner, tart).launch('pr-qa-1-mac', {window: false, network: 'isolated', mic: 'none'}))
     expect(error.exitCode).toBe(EXIT.unavailable)
     expect(error.message).toContain('30 s')
     expect(tart.runs.get('pr-qa-1-mac')?.isAlive()).toBe(false)
@@ -120,7 +120,7 @@ describe('waitForAgent', () => {
   test('returns once the guest agent answers', async () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'stopped'})
     const hypervisor = createMacHypervisor(tart.runner, tart)
-    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated'})
+    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated', mic: 'none'})
     await hypervisor.waitForAgent('pr-qa-1-mac')
     expect(tart.clock.now()).toBe(0)
   })
@@ -128,7 +128,7 @@ describe('waitForAgent', () => {
   test('gives the event loop a turn between probes, so a signal listener runs during the wait', async () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {agent: 'silent'})
     const hypervisor = createMacHypervisor(tart.runner, tart)
-    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated'})
+    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated', mic: 'none'})
     const waiting = hypervisor.waitForAgent('pr-qa-1-mac')
     setImmediate(() => void (tart.failures.agent = 'answers'))
     await waiting
@@ -138,7 +138,7 @@ describe('waitForAgent', () => {
   test('bounds each agent probe, so a probe that hangs counts as no answer and the wait still ends', async () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {agent: 'hangs'})
     const hypervisor = createMacHypervisor(tart.runner, tart)
-    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated'})
+    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated', mic: 'none'})
     const error = await agentWaitError(hypervisor.waitForAgent('pr-qa-1-mac'))
     expect(error.message).toContain('never answered')
     const probes = tart.bounds.filter(call => call.verb === 'exec')
@@ -149,7 +149,7 @@ describe('waitForAgent', () => {
   test('ends the wait within 180 s plus one probe, even when every probe hangs to its bound', async () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {agent: 'hangs'})
     const hypervisor = createMacHypervisor(tart.runner, tart)
-    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated'})
+    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated', mic: 'none'})
     const error = await agentWaitError(hypervisor.waitForAgent('pr-qa-1-mac'))
     expect(error.message).toBe('guest agent in pr-qa-1-mac never answered within 180 s')
     expect(tart.clock.now()).toBeLessThanOrEqual(180_000 + AGENT_PROBE_TIMEOUT_MS)
@@ -158,7 +158,7 @@ describe('waitForAgent', () => {
   test('exits 69 when the agent never answers', async () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {agent: 'silent'})
     const hypervisor = createMacHypervisor(tart.runner, tart)
-    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated'})
+    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated', mic: 'none'})
     const error = await agentWaitError(hypervisor.waitForAgent('pr-qa-1-mac'))
     expect(error.exitCode).toBe(EXIT.unavailable)
     expect(error.message).toContain('never answered')
@@ -167,7 +167,7 @@ describe('waitForAgent', () => {
   test('exits 69 with the log line when the runner dies before the agent answers', async () => {
     const tart = createFakeTart({'pr-qa-1-mac': 'stopped'}, {agent: 'silent'})
     const hypervisor = createMacHypervisor(tart.runner, tart)
-    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated'})
+    hypervisor.launch('pr-qa-1-mac', {window: false, network: 'isolated', mic: 'none'})
     tart.runs.get('pr-qa-1-mac')?.kill()
     const error = await agentWaitError(hypervisor.waitForAgent('pr-qa-1-mac'))
     expect(error.exitCode).toBe(EXIT.unavailable)

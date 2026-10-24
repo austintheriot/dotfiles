@@ -26,7 +26,7 @@ import {vmErrorFrom} from './test-support/vm-error'
 import type {RunResult} from './proc'
 import {COPY_COMPLETE, type GuestSetup, type VmState} from './vm-types'
 import {memoryBundleStore} from './platform/win/bundles'
-import {fakeVm} from './platform/win/fake-prlctl'
+import {fakeVm, type FakeVm} from './platform/win/fake-prlctl'
 import {fakeWinDeps} from './test-support/fake-win-deps'
 import {createWinPlatform} from './platform/win/index'
 
@@ -1194,6 +1194,14 @@ const quietWinPlatform = (hypervisor: IHypervisor, extras: Partial<Pick<IWinPlat
   ...extras
 })
 
+const HOST_MIC: Audio = {mic: 'host', access: 'prompt'}
+const winCloneWithHostMic = (): FakeVm => {
+  const template = fakeVm({name: 'pr-qa-7-win'})
+  const devices = [...template.sharing.devices, {kind: 'sound0/input', connected: true}]
+  return {...template, state: 'running', sharing: {...template.sharing, devices}}
+}
+const hostInputOf = (vm: FakeVm): boolean | undefined => vm.sharing.devices.find(device => device.kind === 'sound0/input')?.connected
+
 const winUpShell = (leases: StoredLease[], slots: Slot[], pullDir: string) => {
   const world = upShell(leases, pullDir)
   const memorySlots = createMemorySlots(slots)
@@ -1245,6 +1253,33 @@ describe('the win platform in the VM commands', () => {
       expect(fake.prlctl.vms().map(vm => [vm.name, vm.state])).toEqual([['pr-qa-7-win', 'running']])
       expect(world.files.get('pr-qa-7-win.json')).toEqual(stored(winLease(7, SELF, 1, {...DEFAULT_AUDIO, mic: 'none'})))
       expect(fake.lines.err.filter(line => line.startsWith('vm: could not flush the disk cache of pr-qa-7-win'))).toHaveLength(1)
+    } finally {
+      rmSync(root, {recursive: true, force: true})
+    }
+  })
+
+  test('vm restart win of a clone whose lease has --mic host keeps the host microphone and restarts it', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'vm-restart-win-'))
+    try {
+      const fake = fakeWinDeps({root, vms: [winCloneWithHostMic()]})
+      const win = createWinPlatform(fake.deps)
+      const world = winUpShell([stored(winLease(7, SELF, 1, HOST_MIC))], [{slot: 1, vm: 'pr-qa-7-win', owner: SELF}], NO_PULL_DIR)
+      await quiet(() => restart(quietWinPlatform(win.hypervisor), WIN_7, {window: false}, AS_SELF, WIN_DEFAULT, world.shell))
+      expect(fake.prlctl.vms().map(vm => [vm.name, vm.state, hostInputOf(vm)])).toEqual([['pr-qa-7-win', 'running', true]])
+    } finally {
+      rmSync(root, {recursive: true, force: true})
+    }
+  })
+
+  test('vm restart --mic none of a win clone that runs with the host microphone disconnects it and restarts the clone', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'vm-restart-win-'))
+    try {
+      const fake = fakeWinDeps({root, vms: [winCloneWithHostMic()]})
+      const win = createWinPlatform(fake.deps)
+      const world = winUpShell([stored(winLease(7, SELF, 1, HOST_MIC))], [{slot: 1, vm: 'pr-qa-7-win', owner: SELF}], NO_PULL_DIR)
+      await quiet(() => restart(quietWinPlatform(win.hypervisor), WIN_7, {window: false, mic: 'none'}, AS_SELF, WIN_DEFAULT, world.shell))
+      expect(fake.prlctl.vms().map(vm => [vm.name, vm.state, hostInputOf(vm)])).toEqual([['pr-qa-7-win', 'running', false]])
+      expect(world.files.get('pr-qa-7-win.json')).toEqual(stored(winLease(7, SELF, 1, {...HOST_MIC, mic: 'none'})))
     } finally {
       rmSync(root, {recursive: true, force: true})
     }

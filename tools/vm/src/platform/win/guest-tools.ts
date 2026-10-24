@@ -67,9 +67,10 @@ export function guestToolSourceKey(): string {
 
 export type CompileTool = (name: WinToolName, outFile: string) => void
 
+export const compileArgv = (name: WinToolName, outFile: string): string[] => [process.execPath, 'build', '--compile', `--target=${targetFor(name)}`, toolEntry(name), '--outfile', outFile]
+
 export const compileWinTool: CompileTool = (name, outFile) => {
-  const argv = ['bun', 'build', '--compile', `--target=${targetFor(name)}`, toolEntry(name), '--outfile', outFile]
-  const child = Bun.spawnSync(argv, {stdout: 'pipe', stderr: 'pipe'})
+  const child = Bun.spawnSync(compileArgv(name, outFile), {stdout: 'pipe', stderr: 'pipe'})
   if (child.exitCode !== 0) throw new VmError(`bun build failed for ${name} with exit code ${child.exitCode}: ${(child.stderr.toString() || child.stdout.toString()).trim()}`, EXIT.software)
 }
 

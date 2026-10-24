@@ -4,7 +4,7 @@ import {homedir, tmpdir} from 'node:os'
 import {dirname, join} from 'node:path'
 import {EXIT} from '../../config'
 import {vmErrorFrom} from '../../test-support/vm-error'
-import {buildWinTool, compileWinTool, guestToolSourceKey, sourceGraphHash, subsystemFor, targetFor, WIN_TOOL_NAMES} from './guest-tools'
+import {buildWinTool, compileArgv, compileWinTool, guestToolSourceKey, sourceGraphHash, subsystemFor, targetFor, WIN_TOOL_NAMES} from './guest-tools'
 import {peSubsystem} from './pe'
 
 const bunCacheDir = () => process.env.BUN_INSTALL_CACHE_DIR ?? join(process.env.BUN_INSTALL ?? join(homedir(), '.bun'), 'install', 'cache')
@@ -26,6 +26,12 @@ const skipReason = async (): Promise<string | undefined> => {
   if (!targetsCached() && !(await hasNetwork())) return 'the Bun Windows targets are not cached and the host has no network'
   return undefined
 }
+
+describe('compileArgv', () => {
+  test('compiles with the Bun that runs vm, the one whose version the tool cache key hashes', () => {
+    expect(compileArgv('vm-relay', '/out/vm-relay.exe')[0]).toBe(process.execPath)
+  })
+})
 
 describe('targetFor', () => {
   test('builds the launcher and the session for x64, because only the x64 build has bun:ffi, and the others for aarch64', () => {

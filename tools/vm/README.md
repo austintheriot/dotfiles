@@ -329,7 +329,7 @@ The guest loopback driver is not chosen yet. The guest is Windows 11 on Arm64. A
 | Thesycon TVirtAudio | Not checked | Commercial. The free evaluation stops after 60 days | Windows 11 Arm64 listed | https://thesycon.de/eng/virtual_audiodriver.shtml | Not checked |
 | VirtualDrivers Virtual-Audio-Driver | No release (source only, beta) | MIT | Arm64 built in CI with driver validation and signing turned off | https://github.com/VirtualDrivers/Virtual-Audio-Driver | None. A build from source has no published checksum |
 
-- VB-CABLE is the only candidate with a production-signed Arm64 driver and a true cable (playback `CABLE Input` to recording `CABLE Output`). It needs a paid license for company use.
+- Of the three drivers checked (VB-CABLE, Virtual-Audio-Driver, TVirtAudio), VB-CABLE is the only free-to-try one with a production-signed Arm64 driver and a true cable (playback `CABLE Input` to recording `CABLE Output`). It needs a paid license for company use.
 - Virtual-Audio-Driver is free, but its Arm64 driver is not production signed. It needs `bcdedit /set testsigning on`, which needs Secure Boot off in the base.
 - `LOOPBACK_INPUT_NAME` in `src/platform/win/audio.ts` holds the VB-CABLE recording endpoint name, `CABLE Output (VB-Audio Virtual Cable)`. When the choice is a different driver, change that constant.
 

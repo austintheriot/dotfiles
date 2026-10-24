@@ -18,7 +18,7 @@ const deps = (overrides: Partial<WinDoctorDeps> = {}): WinDoctorDeps => ({
   capacity: {kind: 'unlicensed'},
   parallels: () => ({version: '27.0.3', edition: 'pro'}),
   networkReady: () => true,
-    tools: () => ({built: true, stale: false}),
+  tools: () => ({built: true, stale: false}),
   activation: () => true,
   suspendedDays: () => 3,
   imageState: () => withAudio,

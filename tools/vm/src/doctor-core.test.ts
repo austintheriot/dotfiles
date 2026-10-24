@@ -1,6 +1,7 @@
 import {describe, expect, test} from 'bun:test'
 import {bunTooOld, diagnose as diagnoseAt, ffmpegVersionDecision, parseLocalSnapshots, type DoctorFacts, type MacHostFacts, type WinHostFacts} from './doctor-core'
 import {DISK} from './admission'
+import {EX_USAGE, parseArgs} from './args'
 import {EXIT} from './config'
 import type {ProfileStatus} from './profile-core'
 
@@ -426,10 +427,18 @@ describe('diagnose for Windows', () => {
     ])
   })
 
-  test('every vm image fix names a verb that exists', () => {
-    const broken: WinHostFacts = {...winHealthy, bases: [{...winBase, exists: true, isolation: {ok: false, enabled: ['x']}, loopbackDriver: 'missing'}], tools: {built: false, stale: false}}
-    const verbs = diagnoseWin(broken).filter(check => !check.ok && check.fix.startsWith('vm image')).map(check => check.fix)
-    expect(verbs.every(fix => ['vm image build win', 'vm image audio win'].includes(fix))).toBe(true)
+  test('every vm command in a fix parses as a real command', async () => {
+    const broken: WinHostFacts = {
+      ...winHealthy,
+      parallels: {version: '26.0.0', edition: 'standard'},
+      networkReady: false,
+      tools: {built: false, stale: false},
+      bases: [{...winBase, activated: false, isolation: {ok: false, enabled: ['x']}, loopbackDriver: 'missing'}, {...winBase, slot: 2, exists: false}]
+    }
+    const fixes = diagnoseWin({...broken, capacity: {kind: 'licensed', count: 2}}).flatMap(check => (check.ok ? [] : [check.fix])).filter(fix => fix.startsWith('vm '))
+    expect(fixes.length).toBeGreaterThan(0)
+    const parsed = await Promise.all(fixes.map(async fix => [fix, await parseArgs(fix.split(' ').slice(1), {}, {dropRoot: '/drop'})] as const))
+    expect(parsed.filter(([, result]) => result.kind === 'exit' && result.code === EX_USAGE).map(([fix]) => fix)).toEqual([])
   })
 
   test('gives every failed row an exit code', () => {

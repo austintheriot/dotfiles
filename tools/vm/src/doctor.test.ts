@@ -125,9 +125,9 @@ describe('gatherFacts', () => {
     expect(Object.keys(facts.perPlatform)).toEqual(['mac'])
   })
 
-  test('reports an enabled win platform as unavailable', () => {
+  test('leaves out the facts of an enabled win platform that the registry could not build', () => {
     const registry = buildRegistry(['mac', 'win'], {mac: () => fakeMac(() => [])})
-    expect(gatherFacts(env, registry, undefined, shell()).perPlatform.win).toEqual({platform: 'win', available: false})
+    expect(gatherFacts(env, registry, undefined, shell()).perPlatform.win).toBeUndefined()
   })
 })
 

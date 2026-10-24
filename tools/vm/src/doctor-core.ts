@@ -1,11 +1,13 @@
-import {DISK} from './admission'
+import {DISK, type WinCapacity} from './admission'
 import {EXIT} from './config'
 import {isCurrentAge, markerAgeDays} from './image/plan'
 import {MAC_STEPS, type BaseImageState, type StepPolicy} from './image/steps'
 import {MAC_BASE, notEnabledReason, unavailableReason, type PlatformName} from './naming'
 import type {ProfileStatus} from './profile-core'
+import type {VmState} from './vm-types'
 
 export const MIN_BUN = '1.2.0'
+export const MIN_PARALLELS = '27.0.3'
 
 export type MacHostFacts = {
   arch: string
@@ -23,7 +25,28 @@ export type MacHostFacts = {
   sessionStored: boolean
 }
 
-export type PlatformFacts = {platform: 'mac'; facts: MacHostFacts} | {platform: 'win'; available: false}
+// isolation is the decision the Windows platform made for the base with no microphone allowed, so this core file names its shape.
+// not-pinned means the build pins no loopback driver, so no base can hold one.
+export type WinBaseFacts = {
+  slot: number
+  exists: boolean
+  state: VmState
+  suspendedDays: number | undefined
+  activated: boolean | undefined
+  isolation: {ok: true} | {ok: false; enabled: string[]}
+  loopbackDriver: 'present' | 'missing' | 'not-pinned'
+}
+
+export type WinHostFacts = {
+  parallels: {version: string; edition: 'pro' | 'business' | 'standard' | 'missing'}
+  bases: readonly WinBaseFacts[]
+  capacity: WinCapacity
+  networkReady: boolean
+  freeBytes: number
+  tools: {built: boolean; stale: boolean}
+}
+
+export type PlatformFacts = {platform: 'mac'; facts: MacHostFacts} | {platform: 'win'; facts: WinHostFacts}
 
 export type DoctorFacts = {
   enabled: readonly PlatformName[]
@@ -131,8 +154,55 @@ function macChecks(facts: MacHostFacts, now: Date): Check[] {
   ]
 }
 
+function parallelsChecks(parallels: WinHostFacts['parallels']): Check[] {
+  const missing = parallels.edition === 'missing'
+  const upgrade = `upgrade to Parallels Desktop Pro or Business ${MIN_PARALLELS} or later (the Standard edition has no prlctl automation)`
+  return [
+    check('Parallels version', !missing && !bunTooOld(parallels.version, MIN_PARALLELS), missing ? 'Parallels Desktop not found' : `${parallels.version} (needs ${MIN_PARALLELS} or later)`, `upgrade Parallels Desktop to ${MIN_PARALLELS} or later`, EXIT.unavailable),
+    check('Parallels edition', parallels.edition === 'pro' || parallels.edition === 'business', missing ? 'Parallels Desktop not found' : parallels.edition, upgrade, EXIT.unavailable)
+  ]
+}
+
+function activationCheck(base: WinBaseFacts, capacity: WinCapacity): Check {
+  const name = `activation of win base ${base.slot}`
+  const detail = base.activated === undefined ? 'could not read the activation state' : base.activated ? 'activated' : 'not activated'
+  const fix = 'activate Windows in the base by hand, then run vm doctor again'
+  if (capacity.kind === 'unlicensed') return {name, ok: true, detail: `${detail} (the profile has no Windows licenses, so vm runs unlicensed)`, fix}
+  return check(name, base.activated === true, detail, fix, EXIT.noInput)
+}
+
+function loopbackCheck(base: WinBaseFacts): Check {
+  const name = `loopback driver in win base ${base.slot}`
+  const fix = 'vm image audio win'
+  if (base.loopbackDriver === 'not-pinned') return {name, ok: true, detail: 'no loopback driver is chosen yet, so --mic loopback has no device to use', fix}
+  return check(name, base.loopbackDriver === 'present', base.loopbackDriver === 'present' ? 'installed' : 'the audio step has not installed the driver', fix, EXIT.noInput)
+}
+
+function winBaseChecks(base: WinBaseFacts, capacity: WinCapacity): Check[] {
+  const name = `win base ${base.slot}`
+  if (!base.exists) return [check(name, false, 'not found', 'vm image build win', EXIT.noInput)]
+  const age = base.state === 'suspended' && base.suspendedDays !== undefined ? `, suspended ${base.suspendedDays} days` : ''
+  return [
+    {name, ok: true, detail: `${base.state}${age}`, fix: 'vm image build win'},
+    check(`isolation of ${name}`, base.isolation.ok, base.isolation.ok ? 'no host sharing is on' : `on: ${base.isolation.enabled.join(', ')}`, 'vm image isolate win', EXIT.config),
+    activationCheck(base, capacity),
+    loopbackCheck(base)
+  ]
+}
+
+export function winChecks(facts: WinHostFacts): Check[] {
+  return [
+    ...parallelsChecks(facts.parallels),
+    check('pf anchor', facts.networkReady, facts.networkReady ? 'loaded for this host' : 'the pf anchor is missing or does not hold the rules for this host', 'vm setup network', EXIT.unavailable),
+    check('guest tools', facts.tools.built && !facts.tools.stale, !facts.tools.built ? 'not built' : facts.tools.stale ? 'built from older sources' : 'built', 'vm image build win', EXIT.noInput),
+    ...facts.bases.flatMap(base => winBaseChecks(base, facts.capacity)),
+    check('free disk for win', facts.freeBytes > DISK.thresholdBytes, `${gigabytes(facts.freeBytes)} free (vm up needs more than ${gigabytes(DISK.thresholdBytes)})`, 'free disk space', EXIT.ioErr)
+  ]
+}
+
 function platformChecks(name: PlatformName, facts: PlatformFacts | undefined, now: Date): Check[] {
   if (facts?.platform === 'mac') return macChecks(facts.facts, now)
+  if (facts?.platform === 'win') return winChecks(facts.facts)
   return [check(name, false, unavailableReason(name), `use a vm build that includes ${name}`, EXIT.unavailable)]
 }
 

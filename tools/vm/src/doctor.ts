@@ -34,8 +34,7 @@ function bareVms(registry: Registry): string[] {
 }
 
 function platformFacts(registry: Registry, name: PlatformName): PlatformFacts | undefined {
-  if (name === 'win') return {platform: 'win', available: false}
-  return registry.platforms.mac?.doctorFacts()
+  return registry.platforms[name]?.doctorFacts()
 }
 
 const SNAPSHOT_QUERY_TIMEOUT_MS = 10_000

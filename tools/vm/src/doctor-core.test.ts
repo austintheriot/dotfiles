@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {bunTooOld, diagnose as diagnoseAt, ffmpegVersionDecision, parseLocalSnapshots, type DoctorFacts, type MacHostFacts} from './doctor-core'
+import {bunTooOld, diagnose as diagnoseAt, ffmpegVersionDecision, parseLocalSnapshots, type DoctorFacts, type MacHostFacts, type WinHostFacts} from './doctor-core'
 import {DISK} from './admission'
 import {EXIT} from './config'
 import type {ProfileStatus} from './profile-core'
@@ -210,13 +210,13 @@ describe('diagnose per platform', () => {
   })
 
   test('reports an enabled platform that is unavailable in this build as a failed row with exit 69', () => {
-    const checks = diagnose(healthy, {enabled: ['mac', 'win'], perPlatform: {...factsFor(healthy).perPlatform, win: {platform: 'win', available: false}}})
+    const checks = diagnose(healthy, {enabled: ['mac', 'win']})
     expect(checks.find(check => check.name === 'win')).toMatchObject({ok: false, detail: 'the win platform is not available in this build', exit: EXIT.unavailable})
     expect(names(checks)).toContain('tart')
   })
 
   test('checks only the requested platform when it is enabled', () => {
-    const checks = diagnose(healthy, {enabled: ['mac', 'win'], requested: 'win', perPlatform: {...factsFor(healthy).perPlatform, win: {platform: 'win', available: false}}})
+    const checks = diagnose(healthy, {enabled: ['mac', 'win'], requested: 'win'})
     expect(names(checks)).not.toContain('tart')
     expect(checks.find(check => check.name === 'win')).toMatchObject({ok: false, exit: EXIT.unavailable})
   })
@@ -329,5 +329,99 @@ describe('the ffmpeg 7.0 or later row', () => {
 
   test('fails when ffmpeg or ffprobe gave no version output', () => {
     expect(versionRow({ffprobeVersionOutput: undefined})).toMatchObject({ok: false, detail: 'ffprobe -version printed nothing, or ffprobe is not installed'})
+  })
+})
+
+
+describe('diagnose for Windows', () => {
+  const winBase = {slot: 1, exists: true, state: 'suspended' as const, suspendedDays: 2, activated: true, isolation: {ok: true as const}, loopbackDriver: 'present' as const}
+  const winHealthy: WinHostFacts = {
+    parallels: {version: '27.0.3', edition: 'pro'},
+    bases: [winBase],
+    capacity: {kind: 'licensed', count: 1},
+    networkReady: true,
+    freeBytes: 100 * GB,
+    tools: {built: true, stale: false}
+  }
+  const diagnoseWin = (win: WinHostFacts) =>
+    diagnoseAt({...factsFor(healthy), enabled: ['win'], perPlatform: {win: {platform: 'win', facts: win}}}, now)
+  const row = (win: WinHostFacts, name: string) => diagnoseWin(win).find(check => check.name === name)
+
+  test('passes every row on a ready Windows host', () => {
+    expect(diagnoseWin(winHealthy).filter(check => !check.ok)).toEqual([])
+  })
+
+  test('Parallels 26 fails the version row', () => {
+    expect(row({...winHealthy, parallels: {version: '26.2.1', edition: 'pro'}}, 'Parallels version')).toMatchObject({ok: false, exit: EXIT.unavailable})
+  })
+
+  test('a Standard edition fails with the fix to upgrade', () => {
+    expect(row({...winHealthy, parallels: {version: '27.0.3', edition: 'standard'}}, 'Parallels edition')).toMatchObject({ok: false, fix: expect.stringContaining('upgrade'), exit: EXIT.unavailable})
+  })
+
+  test('a missing Parallels fails both rows', () => {
+    const win = {...winHealthy, parallels: {version: '', edition: 'missing' as const}}
+    expect([row(win, 'Parallels version')?.ok, row(win, 'Parallels edition')?.ok]).toEqual([false, false])
+  })
+
+  test('an unlicensed capacity reports activation as a note', () => {
+    const win: WinHostFacts = {...winHealthy, capacity: {kind: 'unlicensed'}, bases: [{...winBase, activated: false}]}
+    expect(row(win, 'activation of win base 1')).toMatchObject({ok: true, detail: expect.stringContaining('not activated')})
+  })
+
+  test('a licensed capacity fails an unactivated base', () => {
+    expect(row({...winHealthy, bases: [{...winBase, activated: false}]}, 'activation of win base 1')).toMatchObject({ok: false, exit: EXIT.noInput})
+  })
+
+  test('a licensed capacity fails a base whose activation is unknown', () => {
+    expect(row({...winHealthy, bases: [{...winBase, activated: undefined}]}, 'activation of win base 1')?.ok).toBe(false)
+  })
+
+  test('a missing pf anchor fails with the fix vm setup network', () => {
+    expect(row({...winHealthy, networkReady: false}, 'pf anchor')).toMatchObject({ok: false, fix: 'vm setup network', exit: EXIT.unavailable})
+  })
+
+  test('an enabled clipboard on a base fails its isolation row and names the clipboard', () => {
+    const isolation = {ok: false as const, enabled: ['Miscellaneous Sharing/Shared clipboard mode']}
+    expect(row({...winHealthy, bases: [{...winBase, isolation}]}, 'isolation of win base 1')).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining('Shared clipboard mode'),
+      exit: EXIT.config
+    })
+  })
+
+  test('a base without the loopback driver fails its row when a driver is pinned', () => {
+    expect(row({...winHealthy, bases: [{...winBase, loopbackDriver: 'missing'}]}, 'loopback driver in win base 1')).toMatchObject({ok: false, fix: 'vm image audio win', exit: EXIT.noInput})
+  })
+
+  test('with no driver pinned, the loopback row is a note that says none is chosen yet', () => {
+    expect(row({...winHealthy, bases: [{...winBase, loopbackDriver: 'not-pinned'}]}, 'loopback driver in win base 1')).toMatchObject({ok: true, detail: expect.stringContaining('no loopback driver is chosen yet')})
+  })
+
+  test('a missing base fails one row and adds no per-base rows', () => {
+    const checks = diagnoseWin({...winHealthy, bases: [{...winBase, exists: false}]})
+    expect(checks.find(check => check.name === 'win base 1')).toMatchObject({ok: false, fix: 'vm image build win', exit: EXIT.noInput})
+    expect(checks.some(check => check.name.startsWith('isolation of win base'))).toBe(false)
+  })
+
+  test('a stale or unbuilt guest tools set fails its row', () => {
+    expect(row({...winHealthy, tools: {built: true, stale: true}}, 'guest tools')?.ok).toBe(false)
+    expect(row({...winHealthy, tools: {built: false, stale: false}}, 'guest tools')?.ok).toBe(false)
+  })
+
+  test('low free disk fails with exit 74', () => {
+    expect(row({...winHealthy, freeBytes: DISK.thresholdBytes}, 'free disk for win')).toMatchObject({ok: false, exit: EXIT.ioErr})
+  })
+
+  test('gives every failed row an exit code', () => {
+    const broken: WinHostFacts = {
+      ...winHealthy,
+      parallels: {version: '', edition: 'missing'},
+      networkReady: false,
+      freeBytes: 0,
+      tools: {built: false, stale: false},
+      bases: [{...winBase, activated: false, isolation: {ok: false, enabled: ['x']}, loopbackDriver: 'missing'}]
+    }
+    expect(diagnoseWin(broken).filter(check => !check.ok).every(check => 'exit' in check)).toBe(true)
   })
 })

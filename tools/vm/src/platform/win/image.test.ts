@@ -73,6 +73,7 @@ type WorldOptions = {
   failRestore?: boolean
   signalDuringCopy?: boolean
   desktopUser?: string
+  duplicateBase?: boolean
 }
 
 function setup(options: WorldOptions = {}) {
@@ -134,8 +135,9 @@ function setup(options: WorldOptions = {}) {
   const logs: string[] = []
   const time = {nowMs: 0}
   const downloads = options.downloads ?? {pwsh: 'pwsh', git: 'git', node: 'node', chrome: 'chrome', ffmpeg: 'ffmpeg'}
+  const listed = options.duplicateBase === true ? {...prlctl, list: () => [...prlctl.list(), ...prlctl.list().map(vm => ({...vm, uuid: `${vm.uuid}-copy`, home: `${vm.home}-copy`}))]} : prlctl
   const deps: WinImageDeps = {
-    prlctl,
+    prlctl: listed,
     bundles: {
       ...store,
       renameNew: (from, to) => {
@@ -274,6 +276,16 @@ describe('winImage', () => {
     const world = setup({slotHeld: true})
     const error = await failure(() => world.runStep('logon'))
     expect(error.exitCode).toBe(EXIT.inUse)
+    expect(world.scriptsRun()).toEqual([])
+    expect(world.baseState()).toBe('suspended')
+  })
+
+  test('refuses a step when Parallels lists two VMs with the base name, before it copies or boots either', async () => {
+    const world = setup({duplicateBase: true})
+    const error = await failure(() => world.runStep('logon'))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toContain(`Parallels lists 2 VMs named ${BASE}`)
+    expect(world.backups()).toEqual([])
     expect(world.scriptsRun()).toEqual([])
     expect(world.baseState()).toBe('suspended')
   })

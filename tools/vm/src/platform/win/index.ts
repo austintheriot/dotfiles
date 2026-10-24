@@ -31,7 +31,7 @@ import {winHypervisor} from './hypervisor'
 import {winImage} from './image'
 import {networkReady} from './network-check'
 import type {GuestTool} from './prepare'
-import {realPrlctl, type IPrlctl, type PrlVm} from './prlctl'
+import {realPrlctl, vmNamed, type IPrlctl, type PrlVm} from './prlctl'
 import {guestProbe} from './probe'
 import {createProvisionHost, downloadTo} from './provision-host'
 import {winRecorder} from './recorder'
@@ -89,10 +89,8 @@ const isWinCloneOrBase = (vm: string): boolean => isWinClone(vm) || BASE_NAME.te
 function uuidResolver(prlctl: IPrlctl, allowed: (vm: string) => boolean, allowedText: string): (vm: string) => string {
   return vm => {
     if (!allowed(vm)) throw new VmError(`vm runs guest commands only in ${allowedText}, and ${JSON.stringify(vm)} is not one`, EXIT.software)
-    const matches = prlctl.list().filter(entry => entry.name === vm)
-    const [match] = matches
+    const match = vmNamed(prlctl.list(), vm)
     if (match === undefined) throw new VmError(`${vm} is not registered with Parallels`, EXIT.unavailable)
-    if (matches.length > 1) throw new VmError(`Parallels lists ${matches.length} VMs named ${vm}, so vm cannot tell which one to use`, EXIT.unavailable)
     return match.uuid
   }
 }

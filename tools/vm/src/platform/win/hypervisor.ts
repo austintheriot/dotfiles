@@ -6,7 +6,7 @@ import type {HypervisorVm, StopOutcome} from '../../vm-types'
 import type {IHypervisor} from '../types'
 import {partialBundlePath, type IBundleStore} from './bundles'
 import {isolationDecision, LAUNCH_ALLOWANCE} from './isolation'
-import type {IPrlctl, PrlState, PrlStopMode, PrlVm} from './prlctl'
+import {vmNamed, type IPrlctl, type PrlState, type PrlStopMode, type PrlVm} from './prlctl'
 import {withCloneIdentity} from './pvs'
 
 // A throw from any probe method counts as "not ready yet": prlctl exec fails for about 7 s after resume (Task 2).
@@ -111,11 +111,7 @@ export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
   const {prlctl, bundles} = deps
   const bundlePath = (vm: string) => join(deps.cloneDir, `${vm}.pvm`)
 
-  const findVm = (name: string): PrlVm | undefined => {
-    const matches = prlctl.list().filter(vm => vm.name === name)
-    if (matches.length > 1) throw unavailable(`Parallels lists ${matches.length} VMs named ${name}, so vm cannot tell which one to use`)
-    return matches[0]
-  }
+  const findVm = (name: string): PrlVm | undefined => vmNamed(prlctl.list(), name)
 
   const requireRegistered = (name: string): PrlVm => {
     const vm = findVm(name)

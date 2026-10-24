@@ -14,7 +14,7 @@ import type {Pin, ProvisionPins} from './constants'
 import {DISPLAY_CHANGES, DISPLAY_INPUTS, displayStep} from './display'
 import {ISOLATE_INPUTS, isolateStep, isolationChanges, isolationRetry} from './isolate'
 import {logonStep} from './logon'
-import type {IPrlctl, PrlChange, PrlSharing, PrlVm} from './prlctl'
+import {vmNamed, type IPrlctl, type PrlChange, type PrlSharing, type PrlVm} from './prlctl'
 import {PROMPTS_CHANGES, PROMPTS_INPUTS, promptsStep} from './prompts'
 import {provisionChanges, provisionInputs, provisionStep, type ProvisionHost} from './provision'
 import {parseGuestSnapshot, quiescent} from './quiescence'
@@ -129,7 +129,7 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
   }
 
   const findBase = (base: string): PrlVm => {
-    const vm = deps.prlctl.list().find(candidate => candidate.name === base)
+    const vm = vmNamed(deps.prlctl.list(), base)
     if (vm === undefined) throw new VmError(`Parallels has no VM named ${base}`, EXIT.noInput)
     if (vm.state !== 'suspended' && vm.state !== 'stopped') throw new VmError(`${base} is ${vm.state}; an image step starts only from a suspended or stopped base`, EXIT.inUse)
     const left = deps.bundles.backups(vm.home)

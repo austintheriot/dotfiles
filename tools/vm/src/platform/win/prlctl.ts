@@ -182,6 +182,13 @@ const toVm = (entry: PrlEntry): PrlVm => ({
 })
 
 // Expects the output of `prlctl list -a --info --json`.
+// Parallels lets two VMs share a name, so a lookup by name refuses a duplicate and never picks one of them.
+export function vmNamed(vms: readonly PrlVm[], name: string): PrlVm | undefined {
+  const matches = vms.filter(vm => vm.name === name)
+  if (matches.length > 1) throw unavailable(`Parallels lists ${matches.length} VMs named ${name}, so vm cannot tell which one to use`)
+  return matches[0]
+}
+
 export const parsePrlList = (json: string): PrlVm[] => parseEntries(json).map(toVm)
 
 function switchValue(value: unknown): boolean {

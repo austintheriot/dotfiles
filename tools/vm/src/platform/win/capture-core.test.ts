@@ -1,6 +1,13 @@
 import {describe, expect, test} from 'bun:test'
 import {
+  BOUND_MARGIN_MS,
   captureStart,
+  GUEST_TIMEOUTS,
+  recorderBounds,
+  restartDelayMs,
+  restartSummary,
+  RECORD_FPS,
+  stopLogName,
   displayState,
   nextCaptureSource,
   pgmStats,
@@ -139,6 +146,11 @@ describe('progressFrames', () => {
 })
 
 describe('ffmpeg argv', () => {
+  test('the recording asks for 15 frames per second, the rate the spike measured', () => {
+    expect(RECORD_FPS).toBe(15)
+    expect(recordArgv('gdigrab', 'm.mkv').join(' ')).toContain('-framerate 15 -i desktop')
+  })
+
   test('every run is quiet, and the recording writes Matroska to the named file', () => {
     for (const argv of [probeArgv('ddagrab'), recordArgv('gdigrab', 'C:\\v\\segment-1.mkv')]) expect(argv.slice(0, 5)).toEqual(['-nostats', '-hide_banner', '-loglevel', 'warning', '-y'])
     expect(recordArgv('gdigrab', 'C:\\v\\segment-1.mkv').slice(-3)).toEqual(['-f', 'matroska', 'C:\\v\\segment-1.mkv'])
@@ -152,14 +164,74 @@ describe('segmentName', () => {
 })
 
 describe('the request and reply protocol', () => {
-  test('a stopped reply names only kept source files', () => {
+  test('a stopped reply names only kept source files, and a stop log is one', () => {
     const reply = {kind: 'stopped', message: '', guestFiles: [], files: [{name: '../x', bytes: 1}]}
     expect(RecorderReply.safeParse(reply).success).toBe(false)
-    expect(RecorderReply.safeParse({...reply, files: [{name: 'segment-2.mkv', bytes: 1}]}).success).toBe(true)
+    expect(RecorderReply.safeParse({...reply, files: [{name: 'segment-2.mkv', bytes: 1}, {name: stopLogName(1), bytes: 3}]}).success).toBe(true)
+    expect(RecorderReply.safeParse({kind: 'collected', files: [{name: 'stop-0.log', bytes: 3}]}).success).toBe(false)
   })
 
   test('a request names one known command', () => {
-    expect(RecorderRequest.safeParse({command: 'mark', kind: 'note', text: 'Saved'}).success).toBe(true)
+    expect(RecorderRequest.safeParse({command: 'mark', mark: {kind: 'note', text: 'Saved'}}).success).toBe(true)
+    expect(RecorderRequest.safeParse({command: 'probe', clockStamp: '\\\\Mac\\vm-xfer\\vm\\recorder\\clock\\a.stamp'}).success).toBe(true)
     expect(RecorderRequest.safeParse({command: 'format-disk'}).success).toBe(false)
+  })
+
+  test('a mark can carry a timeline event, as the mac logging proxy writes it, and a malformed event is refused', () => {
+    const click = {kind: 'click', label: 'Clicked', text: 'Save', at: 10, endAt: 10.3, point: {x: 40, y: 80}}
+    expect(RecorderRequest.safeParse({command: 'mark', mark: {kind: 'event', event: click}}).success).toBe(true)
+    expect(RecorderRequest.safeParse({command: 'mark', mark: {kind: 'event', event: {...click, kind: 'drag'}}}).success).toBe(false)
+    expect(RecorderRequest.safeParse({command: 'mark', mark: {kind: 'event', event: {...click, endAt: 9}}}).success).toBe(false)
+    expect(RecorderRequest.safeParse({command: 'mark', mark: {kind: 'event', event: {...click, at: Number.NaN}}}).success).toBe(false)
+    expect(RecorderRequest.safeParse({command: 'mark', mark: {kind: 'event', event: {...click, text: 'x'.repeat(201)}}}).success).toBe(false)
+  })
+})
+
+describe('recorderBounds', () => {
+  const launchMs = 70_000
+  const bounds = recorderBounds(GUEST_TIMEOUTS, launchMs)
+  const sources = 2
+
+  test('each guest bound is the sum of the work behind it plus a margin', () => {
+    expect(bounds.probeWorkMs).toBe(sources * (GUEST_TIMEOUTS.probeMs + GUEST_TIMEOUTS.killGraceMs))
+    expect(bounds.beginMs).toBe(sources * (GUEST_TIMEOUTS.firstFrameMs + GUEST_TIMEOUTS.killGraceMs))
+    expect(bounds.endMs).toBe(GUEST_TIMEOUTS.stopMs + GUEST_TIMEOUTS.killGraceMs)
+    expect(bounds.ownerReplyMs).toBe(2 * Math.max(bounds.beginMs, bounds.endMs) + BOUND_MARGIN_MS)
+    expect(bounds.client.stop).toBe(GUEST_TIMEOUTS.ownerConnectMs + bounds.ownerReplyMs + bounds.endMs + BOUND_MARGIN_MS)
+  })
+
+  test('a stop queued behind a restart that tries both sources still gets its reply inside the owner bound', () => {
+    expect(bounds.ownerReplyMs).toBeGreaterThan(bounds.beginMs + bounds.endMs)
+  })
+
+  test('every host bound covers the guest client bound plus the launch, and never equals it', () => {
+    for (const name of ['probe', 'start', 'stop', 'owner', 'discard'] as const) expect(bounds.host[name]).toBe(bounds.client[name] + launchMs + BOUND_MARGIN_MS)
+    expect(bounds.host.collect(50_000_000)).toBe(bounds.client.collect(50_000_000) + launchMs + BOUND_MARGIN_MS)
+    expect(bounds.client.collect(50_000_000)).toBeGreaterThan(bounds.client.collect(0))
+  })
+
+  test('an owner that waits for its start outlasts the start launch and the client connect', () => {
+    expect(bounds.ownerIdleMs).toBe(launchMs + GUEST_TIMEOUTS.ownerConnectMs + BOUND_MARGIN_MS)
+  })
+})
+
+describe('restartDelayMs', () => {
+  test('doubles from the first delay and stops at the cap', () => {
+    const timeouts = {...GUEST_TIMEOUTS, restartFirstMs: 1000, restartMaxMs: 5000}
+    expect([0, 1, 2, 3, 9].map(attempt => restartDelayMs(attempt, timeouts))).toEqual([1000, 2000, 4000, 5000, 5000])
+  })
+})
+
+describe('restartSummary', () => {
+  test('is empty when the capture never stopped without a request', () => {
+    expect(restartSummary([], 100)).toBe('')
+  })
+
+  test('names the stops, the restarts, and each capture gap, including one that lasted until stop', () => {
+    const ends = [
+      {movie: 'segment-1.mkv', endedAt: 10, code: 1, restartedAt: 12.44},
+      {movie: 'segment-2.mkv', endedAt: 30, code: 1}
+    ]
+    expect(restartSummary(ends, 91)).toBe('ffmpeg stopped the capture 2 time(s) without a request; the recorder restarted it 1 time(s). Capture gaps: 2.4 s, 61.0 s until stop')
   })
 })

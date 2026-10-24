@@ -1,8 +1,7 @@
 import {appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync} from 'node:fs'
-import {connect, createServer, type Server, type Socket} from 'node:net'
+import {createServer, Socket, type Server} from 'node:net'
 import {basename, dirname, join, relative} from 'node:path'
 import {z} from 'zod'
-import {EXIT} from '../../src/config'
 import {errorCode, errorText} from '../../src/errors'
 import {
   isLit,
@@ -11,24 +10,37 @@ import {
   probeArgv,
   progressFrames,
   recordArgv,
+  recorderBounds,
   RecorderRequest,
+  restartDelayMs,
+  restartSummary,
   sameSize,
   segmentName,
+  stopLogName,
   type CaptureAttempt,
+  type CaptureEnd,
   type CaptureSource,
   type FrameStats,
-  type RecorderReply
+  type GuestTimeouts,
+  type MarkRequest,
+  type RecorderBounds,
+  type RecorderReply,
+  type SourceFile
 } from '../../src/platform/win/capture-core'
-import {keyLabel, keyParts, NOTE_MAX, textLength, type TimelineEvent} from '../../video/core'
+import type {TimelineEvent} from '../../video/core'
+import {keptSegments, markEvent, pauseEvent, pauseReason, REFUSAL, STEP_PATTERN, type RecordingSegment} from '../../video/recording-state'
 
-// ffmpeg is an argv prefix, so a test can run a fake ffmpeg under Bun. killCapture ends a capture the recorder left behind.
+// ffmpeg is an argv prefix, so a test can run a fake ffmpeg under Bun. killCapture ends a capture an owner left behind.
+// launchMs is how long the host can take to start the client that sends the first request to a new owner.
 export type RecorderPlan = {
   ffmpeg: readonly string[]
   stateDir: string
   pipe: string
   killCapture: (pid: number) => void
   now: () => number
-  timeouts: {probeMs: number; firstFrameMs: number; stopMs: number; ownerReplyMs: number}
+  timeouts: GuestTimeouts
+  limits: {maxSegments: number; quickDeathMs: number}
+  launchMs: number
 }
 
 const Segment = z.object({movie: z.string(), startedAt: z.number(), resumed: z.literal(true).optional()})
@@ -42,35 +54,47 @@ const Recording = z.object({
   stoppedAt: z.number().optional()
 })
 type Recording = z.infer<typeof Recording>
-type Segment = z.infer<typeof Segment>
 const Pause = z.object({at: z.number(), reason: z.string()})
 const CapturePid = z.object({pid: z.number().int().positive()})
+const CaptureEnds = z.array(z.object({movie: z.string(), endedAt: z.number(), code: z.number().nullable(), restartedAt: z.number().optional()}))
+const Stats = z.object({width: z.number(), height: z.number(), litFraction: z.number()})
 
-type OwnerReply = {kind: 'done' | 'refused' | 'failed'; message: string} | {kind: 'stopped'; message: string; segments: string[]}
-const OwnerReplySchema = z.discriminatedUnion('kind', [
+// The owner's answers on its pipe. ended means the owner stopped the recording, and the client lists the sources from disk.
+const OwnerReply = z.discriminatedUnion('kind', [
   z.object({kind: z.literal('done'), message: z.string()}),
   z.object({kind: z.literal('refused'), message: z.string()}),
   z.object({kind: z.literal('failed'), message: z.string()}),
-  z.object({kind: z.literal('stopped'), message: z.string(), segments: z.array(z.string())})
+  z.object({kind: z.literal('unsettled'), stats: Stats}),
+  z.object({kind: z.literal('ended'), message: z.string()}),
+  z.object({kind: z.literal('idle')})
 ])
-type OwnerRequest = Extract<RecorderRequest, {command: 'stop' | 'pause' | 'resume' | 'mark'}>
+type OwnerReply = z.infer<typeof OwnerReply>
+type OwnerRequest = Extract<RecorderRequest, {command: 'start' | 'stop' | 'pause' | 'resume' | 'mark'}>
 
-const MARK_SECONDS = 0.3
-const MAX_SEGMENTS = 50
-const QUICK_DEATH_SECONDS = 2
-const STEP_PATTERN = /^[A-Za-z0-9-]+$/
-const SEGMENT_FILE = /^segment-\d+\.mkv$/
-const STDERR_TAIL_CHARS = 2000
+const SEGMENT_FILE = /^segment-\d+\.(mkv|log)$/
+const SEGMENT_LOG = /^segment-(\d+)\.log$/
+const PROGRESS_TAIL_CHARS = 2000
+const ECHO_MAX_CHARS = 200
+const CONNECT_RETRY_MS = 100
+const DEAD_OWNER = 'the recorder process in the guest is gone. Run stop to keep what it recorded.'
+const DEAD_OWNER_RESUME = 'the recorder process in the guest is gone, so vm-recorder ended the pause without a new segment. Run stop to keep what it recorded.'
+const OWNER_GONE = 'the recorder process in the guest was gone, so the last segment can end early'
+const alreadyStopped = (step: string) => `step ${step} was already stopped, so vm-recorder returns its sources again`
 
 const statePaths = (stateDir: string) => ({
   recording: join(stateDir, 'recording.json'),
   timeline: join(stateDir, 'timeline.jsonl'),
   paused: join(stateDir, 'paused'),
-  capture: join(stateDir, 'capture.json')
+  capture: join(stateDir, 'capture.json'),
+  ends: join(stateDir, 'ends.json')
 })
 
 const seconds = (plan: RecorderPlan) => plan.now() / 1000
 const lastLine = (text: string) => text.trim().split(/\r?\n/).at(-1) ?? ''
+const capped = (text: string) => (text.length > ECHO_MAX_CHARS ? `${text.slice(0, ECHO_MAX_CHARS)}...` : text)
+const logPathOf = (movie: string) => movie.replace(/\.mkv$/, '.log')
+const sizeOf = (path: string): number | undefined => (existsSync(path) ? statSync(path).size : undefined)
+const joinMessages = (...parts: string[]) => parts.filter(part => part !== '').join('. ')
 
 function parseJson<Schema extends z.ZodTypeAny>(text: string, schema: Schema): z.infer<Schema> | undefined {
   try {
@@ -89,13 +113,23 @@ function writeAtomic(path: string, text: string): void {
   renameSync(`${path}.tmp`, path)
 }
 
-const activeRecording = (plan: RecorderPlan): Recording | undefined => {
-  const recording = readJson(statePaths(plan.stateDir).recording, Recording)
-  return recording?.stoppedAt === undefined ? recording : undefined
+type RecordingRead = {kind: 'none'} | {kind: 'active'; recording: Recording} | {kind: 'stopped'; recording: Recording} | {kind: 'malformed'; reason: string}
+
+// A recording.json that does not parse is never read as "no recording": the next start would delete its segments.
+function readRecording(plan: RecorderPlan): RecordingRead {
+  const path = statePaths(plan.stateDir).recording
+  if (!existsSync(path)) return {kind: 'none'}
+  const recording = parseJson(readFileSync(path, 'utf8'), Recording)
+  if (recording === undefined) return {kind: 'malformed', reason: `${path} is not a recording, so vm-recorder keeps it and its segments. Delete it to record again.`}
+  return recording.stoppedAt === undefined ? {kind: 'active', recording} : {kind: 'stopped', recording}
 }
+
 const writeRecording = (plan: RecorderPlan, recording: Recording) => writeAtomic(statePaths(plan.stateDir).recording, JSON.stringify(recording))
 const appendEvent = (plan: RecorderPlan, event: TimelineEvent) => appendFileSync(statePaths(plan.stateDir).timeline, `${JSON.stringify(event)}\n`)
 const isPaused = (plan: RecorderPlan) => existsSync(statePaths(plan.stateDir).paused)
+const readEnds = (plan: RecorderPlan): CaptureEnd[] =>
+  (readJson(statePaths(plan.stateDir).ends, CaptureEnds) ?? []).map(({restartedAt, ...end}): CaptureEnd => (restartedAt === undefined ? end : {...end, restartedAt}))
+const writeEnds = (plan: RecorderPlan, ends: readonly CaptureEnd[]) => writeAtomic(statePaths(plan.stateDir).ends, JSON.stringify(ends))
 
 type FirstFrame = {ok: true; atMs: number} | {ok: false; error: string}
 type Capture = {pid: number; movie: string; firstFrame: Promise<FirstFrame>; exited: Promise<number>; quit(): void; kill(): void}
@@ -105,20 +139,28 @@ async function drainProgress(stdout: ReadableStream<Uint8Array>, onFirstFrame: (
   const seen = {text: '', reported: false}
   for await (const chunk of stdout) {
     if (seen.reported) continue
-    seen.text = `${seen.text}${decoder.decode(chunk, {stream: true})}`.slice(-STDERR_TAIL_CHARS)
+    seen.text = `${seen.text}${decoder.decode(chunk, {stream: true})}`.slice(-PROGRESS_TAIL_CHARS)
     if (progressFrames(seen.text) < 1) continue
     seen.reported = true
     onFirstFrame()
   }
 }
 
+// ffmpeg's stderr goes to the segment's log file, so the reason for a capture that dies mid-step is kept for the stop.
 function startCapture(plan: RecorderPlan, source: CaptureSource, movie: string): Capture {
-  const child = Bun.spawn([...plan.ffmpeg, ...recordArgv(source, movie)], {stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', windowsHide: true})
-  const stderr = new Response(child.stderr).text()
+  const logPath = logPathOf(movie)
+  const log = openSync(logPath, 'a')
+  const child = (() => {
+    try {
+      return Bun.spawn([...plan.ffmpeg, ...recordArgv(source, movie)], {stdin: 'pipe', stdout: 'pipe', stderr: log, windowsHide: true})
+    } finally {
+      closeSync(log)
+    }
+  })()
   const settled = Promise.withResolvers<FirstFrame>()
   const timer = setTimeout(() => settled.resolve({ok: false, error: `no frame within ${plan.timeouts.firstFrameMs / 1000} s`}), plan.timeouts.firstFrameMs)
   void drainProgress(child.stdout, () => settled.resolve({ok: true, atMs: plan.now()}))
-  void child.exited.then(async code => settled.resolve({ok: false, error: `ffmpeg exited ${code}: ${lastLine(await stderr)}`}))
+  void child.exited.then(code => settled.resolve({ok: false, error: `ffmpeg exited ${code}: ${lastLine(readFileSync(logPath, 'utf8'))}`}))
   const firstFrame = settled.promise.finally(() => clearTimeout(timer))
   return {
     pid: child.pid,
@@ -137,12 +179,18 @@ function startCapture(plan: RecorderPlan, source: CaptureSource, movie: string):
   }
 }
 
+function exitedWithin(capture: Capture, ms: number): Promise<boolean> {
+  const timeout = Promise.withResolvers<boolean>()
+  const timer = setTimeout(() => timeout.resolve(false), ms)
+  return Promise.race([capture.exited.then(() => true), timeout.promise]).finally(() => clearTimeout(timer))
+}
+
 // ffmpeg finishes the Matroska file only when it reads q, so a kill is the fallback that leaves an open-ended segment.
-async function endCapture(capture: Capture, stopMs: number): Promise<void> {
+async function endCapture(capture: Capture, timeouts: GuestTimeouts): Promise<void> {
   capture.quit()
-  const timer = setTimeout(() => capture.kill(), stopMs)
-  await capture.exited
-  clearTimeout(timer)
+  if (await exitedWithin(capture, timeouts.stopMs)) return
+  capture.kill()
+  if (!(await exitedWithin(capture, timeouts.killGraceMs))) throw new Error(`ffmpeg ${capture.pid} did not exit within ${(timeouts.stopMs + timeouts.killGraceMs) / 1000} s of the stop`)
 }
 
 type Begun = {ok: true; capture: Capture; source: CaptureSource; startedAt: number} | {ok: false; reason: string}
@@ -160,7 +208,7 @@ async function beginSegment(plan: RecorderPlan, attempts: readonly CaptureAttemp
     return {ok: true, capture, source, startedAt: first.atMs / 1000}
   }
   capture.kill()
-  await capture.exited
+  await exitedWithin(capture, plan.timeouts.killGraceMs)
   return beginSegment(plan, [...attempts, {source, firstFrame: false, error: first.error}], index)
 }
 
@@ -191,29 +239,55 @@ async function probeDisplay(plan: RecorderPlan, attempts: readonly CaptureAttemp
   return probeDisplay(plan, [...attempts, {source, firstFrame: false, error: grabbed.error}])
 }
 
-const finishRecording = (plan: RecorderPlan, recording: Recording, message: string): OwnerReply => {
-  const segments = recording.segments.filter(segment => existsSync(segment.movie) && statSync(segment.movie).size > 0)
-  if (segments.length === 0) return {kind: 'refused', message: `no movie at ${recording.movie}`}
-  writeRecording(plan, {...recording, segments, stoppedAt: seconds(plan)})
+type Finished = {ok: true; message: string} | {ok: false; reason: string}
+
+const finishRecording = (plan: RecorderPlan, recording: Recording): Finished => {
+  const segments = keptSegments(recording.segments, sizeOf)
+  if (segments.length === 0) return {ok: false, reason: REFUSAL.noMovie(recording.movie)}
+  const stoppedAt = seconds(plan)
+  writeRecording(plan, {...recording, segments, stoppedAt})
   rmSync(statePaths(plan.stateDir).capture, {force: true})
-  return {kind: 'stopped', message, segments: segments.map(segment => segment.movie)}
+  return {ok: true, message: restartSummary(readEnds(plan), stoppedAt)}
 }
 
-function markEvent(plan: RecorderPlan, kind: 'key' | 'note', text: string): TimelineEvent | string {
-  const at = seconds(plan)
-  const span = {at, endAt: at + MARK_SECONDS}
-  if (kind === 'key') return {kind: 'key', label: 'Pressed', text: keyLabel(text), keys: keyParts(text), ...span}
-  const note = text.trim()
-  if (textLength(note) > NOTE_MAX) return `the note is ${textLength(note)} characters, and the video chip shows at most ${NOTE_MAX}`
-  return {kind: 'note', label: 'Action', text: note, ...span}
+function resetState(plan: RecorderPlan): void {
+  const paths = statePaths(plan.stateDir)
+  writeFileSync(paths.timeline, '')
+  for (const path of [paths.paused, paths.capture, paths.ends]) rmSync(path, {force: true})
+  for (const name of readdirSync(plan.stateDir).filter(entry => SEGMENT_FILE.test(entry))) rmSync(join(plan.stateDir, name), {force: true})
 }
 
-type OwnerState = {recording: Recording; capture: Capture | undefined; source: CaptureSource; stopping: boolean}
+function markedEvent(plan: RecorderPlan, mark: MarkRequest): {ok: true; event: TimelineEvent} | {ok: false; reason: string} {
+  if (mark.kind === 'event') return {ok: true, event: mark.event}
+  return markEvent(mark.kind === 'key' ? {kind: 'key', key: mark.key} : {kind: 'note', text: mark.text}, seconds(plan))
+}
 
-// The start process owns ffmpeg for the whole step, because only the process holding ffmpeg's stdin can send q.
-// Other vm-recorder processes reach it over the pipe, one request at a time.
-function own(plan: RecorderPlan, server: Server, state: OwnerState): Promise<void> {
-  const finished = Promise.withResolvers<void>()
+function sleepUnless(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false)
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve(true)
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    signal.addEventListener('abort', onAbort, {once: true})
+  })
+}
+
+type OwnerState = {recording: Recording; capture: Capture | undefined; source: CaptureSource; stopping: boolean; stopped: boolean; ends: CaptureEnd[]}
+
+// The owner holds ffmpeg's stdin for the whole step, because only that process can send q. Short-lived vm-recorder clients
+// reach it over the pipe, and it serves one request at a time.
+type Owner = {onConnection: (socket: Socket) => void; attach: (server: Server) => Promise<number>}
+
+// The connection handler exists before the pipe listens, because a client can connect the moment it does.
+function createOwner(plan: RecorderPlan, bounds: RecorderBounds): Owner {
+  const finished = Promise.withResolvers<number>()
+  const halt = new AbortController()
+  const phase: {state: OwnerState | undefined; closing: boolean; server: Server | undefined} = {state: undefined, closing: false, server: undefined}
   const queue: {tail: Promise<unknown>} = {tail: Promise.resolve()}
   const enqueue = <Result>(work: () => Promise<Result>): Promise<Result> => {
     const result = queue.tail.then(work)
@@ -221,107 +295,172 @@ function own(plan: RecorderPlan, server: Server, state: OwnerState): Promise<voi
     return result
   }
 
-  const keep = (recording: Recording) => {
+  const close = () => {
+    if (phase.closing) return
+    phase.closing = true
+    halt.abort()
+    clearTimeout(idle.timer)
+    if (phase.server === undefined) finished.resolve(0)
+    else phase.server.close(() => finished.resolve(0))
+  }
+  const idle: {timer: Timer | undefined} = {timer: undefined}
+
+  const keep = (state: OwnerState, recording: Recording) => {
     state.recording = recording
     writeRecording(plan, recording)
   }
 
-  // A capture that ends on its own gets a new segment, as the mac supervisor does when macOS stops screencapture.
-  const watch = (capture: Capture) =>
-    void capture.exited.then(() => {
-      if (state.capture !== capture || state.stopping || isPaused(plan)) return
-      state.capture = undefined
-      void enqueue(restart)
-    })
-
-  const restart = async (): Promise<void> => {
-    if (state.stopping || isPaused(plan) || state.recording.segments.length >= MAX_SEGMENTS) return
-    const last = state.recording.segments.at(-1)
-    if (last !== undefined && seconds(plan) - last.startedAt < QUICK_DEATH_SECONDS) await Bun.sleep(QUICK_DEATH_SECONDS * 1000)
-    const begun = await beginSegment(plan, [{source: state.source, firstFrame: true}], state.recording.segments.length + 1)
-    if (!begun.ok) return
-    adopt(begun, {movie: begun.capture.movie, startedAt: begun.startedAt})
-  }
-
-  const adopt = (begun: Extract<Begun, {ok: true}>, segment: Segment) => {
+  const adopt = (state: OwnerState, begun: Extract<Begun, {ok: true}>, segment: RecordingSegment) => {
     state.capture = begun.capture
     state.source = begun.source
-    keep({...state.recording, segments: [...state.recording.segments, segment]})
-    watch(begun.capture)
+    keep(state, {...state.recording, segments: [...state.recording.segments, segment]})
+    watch(state, begun.capture)
   }
 
-  const endCurrent = async () => {
+  // A capture that ends on its own gets a new segment, as the mac supervisor does when macOS stops screencapture.
+  const watch = (state: OwnerState, capture: Capture) =>
+    void capture.exited.then(code => {
+      if (state.capture !== capture || state.stopping || isPaused(plan)) return
+      state.capture = undefined
+      state.ends = [...state.ends, {movie: capture.movie, endedAt: seconds(plan), code}]
+      writeEnds(plan, state.ends)
+      void restartLoop(state)
+    })
+
+  const restartOnce = async (state: OwnerState): Promise<'done' | 'failed'> => {
+    if (state.stopping || isPaused(plan) || state.capture !== undefined || state.recording.segments.length >= plan.limits.maxSegments) return 'done'
+    const begun = await beginSegment(plan, [{source: state.source, firstFrame: true}], state.recording.segments.length + 1)
+    if (!begun.ok) return 'failed'
+    adopt(state, begun, {movie: begun.capture.movie, startedAt: begun.startedAt})
+    state.ends = state.ends.map((end, index) => (index === state.ends.length - 1 ? {...end, restartedAt: begun.startedAt} : end))
+    writeEnds(plan, state.ends)
+    return 'done'
+  }
+
+  // The waits run outside the queue, so a stop never waits behind a backoff delay, only behind one restart attempt.
+  const restartLoop = async (state: OwnerState): Promise<void> => {
+    for (let attempt = 0; ; attempt += 1) {
+      const last = state.recording.segments.at(-1)
+      const sinceStartMs = last === undefined ? plan.limits.quickDeathMs : plan.now() - last.startedAt * 1000
+      const waitMs = attempt === 0 ? Math.max(0, plan.limits.quickDeathMs - sinceStartMs) : restartDelayMs(attempt - 1, plan.timeouts)
+      if (!(await sleepUnless(waitMs, halt.signal))) return
+      if ((await enqueue(() => restartOnce(state))) === 'done') return
+    }
+  }
+
+  const endCurrent = async (state: OwnerState) => {
     const capture = state.capture
     state.capture = undefined
-    if (capture !== undefined) await endCapture(capture, plan.timeouts.stopMs)
+    if (capture !== undefined) await endCapture(capture, plan.timeouts)
+  }
+
+  const start = async (request: Extract<RecorderRequest, {command: 'start'}>): Promise<OwnerReply> => {
+    if (!STEP_PATTERN.test(request.step)) return {kind: 'refused', message: REFUSAL.badStep(request.step)}
+    const read = readRecording(plan)
+    if (read.kind === 'malformed') return {kind: 'failed', message: read.reason}
+    if (read.kind === 'active') return {kind: 'refused', message: REFUSAL.stillRecording(read.recording.step)}
+    const probe = await probeDisplay(plan)
+    if (!probe.ok) return {kind: 'refused', message: probe.reason}
+    if (!sameSize(probe.stats, request.expected) || !isLit(probe.stats)) return {kind: 'unsettled', stats: probe.stats}
+    resetState(plan)
+    const begun = await beginSegment(plan, probe.attempts, 1)
+    if (!begun.ok) return {kind: 'refused', message: `ffmpeg did not start: ${begun.reason}`}
+    const movie = begun.capture.movie
+    const recording: Recording = {step: request.step, caption: request.caption.trim(), startedAt: begun.startedAt, movie, segments: [{movie, startedAt: begun.startedAt}], screen: request.expected}
+    writeRecording(plan, recording)
+    const state: OwnerState = {recording, capture: begun.capture, source: begun.source, stopping: false, stopped: false, ends: []}
+    phase.state = state
+    watch(state, begun.capture)
+    return {kind: 'done', message: `recording step ${request.step}`}
   }
 
   const handlers = {
-    mark: async (kind: 'key' | 'note', text: string): Promise<OwnerReply> => {
-      if (isPaused(plan)) return {kind: 'refused', message: 'the recording is paused, so the mark was not logged'}
-      const event = markEvent(plan, kind, text)
-      if (typeof event === 'string') return {kind: 'refused', message: event}
-      appendEvent(plan, event)
-      return {kind: 'done', message: `marked ${event.label}: ${event.text ?? ''}`}
+    mark: async (mark: MarkRequest): Promise<OwnerReply> => {
+      if (isPaused(plan)) return {kind: 'refused', message: REFUSAL.markWhilePaused}
+      const marked = markedEvent(plan, mark)
+      if (!marked.ok) return {kind: 'refused', message: marked.reason}
+      appendEvent(plan, marked.event)
+      return {kind: 'done', message: `marked ${marked.event.label}: ${marked.event.text ?? ''}`}
     },
-    pause: async (reasonText: string): Promise<OwnerReply> => {
-      const reason = reasonText.trim() || 'human sign-in'
-      if (textLength(reason) > NOTE_MAX) return {kind: 'refused', message: `the reason is ${textLength(reason)} characters, and the video chip shows at most ${NOTE_MAX}`}
-      if (!isPaused(plan)) writeAtomic(statePaths(plan.stateDir).paused, JSON.stringify({at: seconds(plan), reason}))
-      await endCurrent()
-      return {kind: 'done', message: `paused step ${state.recording.step}: ${reason}`}
+    pause: async (state: OwnerState, text: string): Promise<OwnerReply> => {
+      const checked = pauseReason(text)
+      if (!checked.ok) return {kind: 'refused', message: checked.reason}
+      if (!isPaused(plan)) writeAtomic(statePaths(plan.stateDir).paused, JSON.stringify({at: seconds(plan), reason: checked.reason}))
+      await endCurrent(state)
+      return {kind: 'done', message: `paused step ${state.recording.step}: ${checked.reason}`}
     },
-    resume: async (): Promise<OwnerReply> => {
+    resume: async (state: OwnerState): Promise<OwnerReply> => {
       const pending = readJson(statePaths(plan.stateDir).paused, Pause)
-      if (pending === undefined) return {kind: 'refused', message: `step ${state.recording.step} is not paused`}
+      if (pending === undefined) return {kind: 'refused', message: REFUSAL.notPaused(state.recording.step)}
       const begun = await beginSegment(plan, [{source: state.source, firstFrame: true}], state.recording.segments.length + 1)
       if (!begun.ok) return {kind: 'refused', message: `ffmpeg did not start, so the step stays paused: ${begun.reason}`}
-      adopt(begun, {movie: begun.capture.movie, startedAt: begun.startedAt, resumed: true})
-      appendEvent(plan, {kind: 'pause', label: 'Paused', text: pending.reason, at: pending.at, endAt: begun.startedAt})
+      adopt(state, begun, {movie: begun.capture.movie, startedAt: begun.startedAt, resumed: true})
+      appendEvent(plan, pauseEvent(pending, begun.startedAt))
       rmSync(statePaths(plan.stateDir).paused, {force: true})
       return {kind: 'done', message: `resumed step ${state.recording.step}`}
     },
-    stop: async (): Promise<OwnerReply> => {
-      if (isPaused(plan)) return {kind: 'refused', message: 'the step is paused. Run resume first, so the video ends on the outcome.'}
+    stop: async (state: OwnerState): Promise<OwnerReply> => {
+      if (state.stopped) return {kind: 'ended', message: alreadyStopped(state.recording.step)}
+      if (isPaused(plan)) return {kind: 'refused', message: REFUSAL.stopWhilePaused}
       state.stopping = true
-      await endCurrent()
-      const reply = finishRecording(plan, state.recording, '')
-      if (reply.kind !== 'stopped') state.stopping = false
-      return reply
+      halt.abort()
+      await endCurrent(state)
+      const finishedRecording = finishRecording(plan, state.recording)
+      if (!finishedRecording.ok) {
+        state.stopping = false
+        return {kind: 'refused', message: finishedRecording.reason}
+      }
+      state.stopped = true
+      return {kind: 'ended', message: finishedRecording.message}
     }
   }
 
-  const handle = (request: OwnerRequest): Promise<OwnerReply> => {
+  const serve = async (request: OwnerRequest): Promise<OwnerReply> => {
+    const state = phase.state
+    if (request.command === 'start') {
+      if (state !== undefined) return {kind: 'refused', message: REFUSAL.stillRecording(state.recording.step)}
+      clearTimeout(idle.timer)
+      return start(request)
+    }
+    if (state === undefined) return {kind: 'idle'}
     switch (request.command) {
       case 'mark':
-        return handlers.mark(request.kind, request.text)
+        return handlers.mark(request.mark)
       case 'pause':
-        return handlers.pause(request.reason)
+        return handlers.pause(state, request.reason)
       case 'resume':
-        return handlers.resume()
+        return handlers.resume(state)
       case 'stop':
-        return handlers.stop()
+        return handlers.stop(state)
     }
   }
 
-  server.on('connection', socket => {
+  // A start that records nothing leaves the owner with nothing to own, and a stopped step needs no owner.
+  const closesAfter = (request: OwnerRequest, reply: OwnerReply) => (request.command === 'start' && phase.state === undefined) || reply.kind === 'ended'
+
+  const onConnection = (socket: Socket) => {
     socket.on('error', () => socket.destroy())
     void readLine(socket).then(async line => {
       if (line === undefined) return void socket.destroy()
       const request = parseJson(line, RecorderRequest)
-      const reply: OwnerReply = isOwnerRequest(request)
-        ? await enqueue(() => handle(request)).catch((error: unknown): OwnerReply => ({kind: 'failed', message: `vm-recorder: ${errorText(error)}`}))
-        : {kind: 'refused', message: 'vm-recorder got a request it does not know'}
+      if (!isOwnerRequest(request)) return void socket.end(`${JSON.stringify({kind: 'refused', message: 'vm-recorder got a request it does not know'} satisfies OwnerReply)}\n`)
+      const reply = await enqueue(() => serve(request)).catch((error: unknown): OwnerReply => ({kind: 'failed', message: `vm-recorder: ${errorText(error)}`}))
       socket.end(`${JSON.stringify(reply)}\n`)
-      if (reply.kind === 'stopped') server.close(() => finished.resolve())
+      if (closesAfter(request, reply)) close()
     })
-  })
-  if (state.capture !== undefined) watch(state.capture)
-  return finished.promise
+  }
+
+  const attach = (server: Server): Promise<number> => {
+    phase.server = server
+    if (phase.closing) server.close()
+    else if (phase.state === undefined) idle.timer = setTimeout(close, bounds.ownerIdleMs)
+    return finished.promise
+  }
+  return {onConnection, attach}
 }
 
 const isOwnerRequest = (request: RecorderRequest | undefined): request is OwnerRequest =>
-  request?.command === 'stop' || request?.command === 'pause' || request?.command === 'resume' || request?.command === 'mark'
+  request?.command === 'start' || request?.command === 'stop' || request?.command === 'pause' || request?.command === 'resume' || request?.command === 'mark'
 
 function readLine(socket: Socket): Promise<string | undefined> {
   return new Promise(resolve => {
@@ -339,13 +478,14 @@ function readLine(socket: Socket): Promise<string | undefined> {
 
 type OwnerAnswer = {kind: 'answered'; reply: OwnerReply} | {kind: 'unreachable'}
 
-function askOwner(plan: RecorderPlan, request: OwnerRequest): Promise<OwnerAnswer> {
+// Bun can report a failed pipe connect inside connect(), so every listener is in place before the connect call.
+function askOnce(plan: RecorderPlan, request: OwnerRequest, replyMs: number): Promise<OwnerAnswer> {
   return new Promise((resolve, reject) => {
-    const socket = connect(plan.pipe)
+    const socket = new Socket()
     const timer = setTimeout(() => {
       socket.destroy()
-      reject(new Error(`the recorder process gave no answer within ${plan.timeouts.ownerReplyMs / 1000} s`))
-    }, plan.timeouts.ownerReplyMs)
+      reject(new Error(`the recorder process gave no answer to ${request.command} within ${replyMs / 1000} s`))
+    }, replyMs)
     socket.once('error', error => {
       clearTimeout(timer)
       const code = errorCode(error)
@@ -357,29 +497,41 @@ function askOwner(plan: RecorderPlan, request: OwnerRequest): Promise<OwnerAnswe
       void readLine(socket).then(line => {
         clearTimeout(timer)
         socket.destroy()
-        const reply = line === undefined ? undefined : parseJson(line, OwnerReplySchema)
+        const reply = line === undefined ? undefined : parseJson(line, OwnerReply)
         if (reply !== undefined) resolve({kind: 'answered', reply})
-        else reject(new Error(`the recorder process answered ${JSON.stringify(line)}`))
+        else reject(new Error(`the recorder process answered ${capped(JSON.stringify(line))}`))
       })
     })
+    socket.connect(plan.pipe)
   })
+}
+
+// Only a start waits for the owner to come up: the host starts the owner just before it starts the client that sends start.
+async function askOwner(plan: RecorderPlan, request: OwnerRequest, waits: {connectMs: number; replyMs: number}): Promise<OwnerAnswer> {
+  const deadline = plan.now() + waits.connectMs
+  for (;;) {
+    const answer = await askOnce(plan, request, waits.replyMs)
+    if (answer.kind === 'answered' || plan.now() >= deadline) return answer
+    await Bun.sleep(CONNECT_RETRY_MS)
+  }
 }
 
 type Listening = {ok: true; server: Server} | {ok: false; reason: string}
 
 const ownerAnswers = (path: string): Promise<boolean> =>
   new Promise(resolve => {
-    const socket = connect(path)
+    const socket = new Socket()
     socket.once('connect', () => {
       socket.destroy()
       resolve(true)
     })
     socket.once('error', () => resolve(false))
+    socket.connect(path)
   })
 
-function listenOnce(path: string): Promise<{ok: true; server: Server} | {ok: false; code: string | undefined; reason: string}> {
+function listenOnce(path: string, onConnection: (socket: Socket) => void): Promise<{ok: true; server: Server} | {ok: false; code: string | undefined; reason: string}> {
   return new Promise(resolve => {
-    const server = createServer()
+    const server = createServer(onConnection)
     server.once('error', error => resolve({ok: false, code: errorCode(error), reason: errorText(error)}))
     server.listen(path, () => resolve({ok: true, server}))
   })
@@ -387,96 +539,153 @@ function listenOnce(path: string): Promise<{ok: true; server: Server} | {ok: fal
 
 // A Windows named pipe goes away with its owner. The Unix socket that stands in for it in tests stays as a file, so a socket
 // that nothing answers is removed once.
-async function listenOwner(plan: RecorderPlan): Promise<Listening> {
-  const first = await listenOnce(plan.pipe)
+async function listenOwner(plan: RecorderPlan, onConnection: (socket: Socket) => void): Promise<Listening> {
+  const first = await listenOnce(plan.pipe, onConnection)
   if (first.ok) return first
   if (first.code !== 'EADDRINUSE' || process.platform === 'win32') return {ok: false, reason: `vm-recorder cannot own ${plan.pipe}: ${first.reason}`}
   if (await ownerAnswers(plan.pipe)) return {ok: false, reason: `another vm-recorder owns ${plan.pipe}`}
   unlinkSync(plan.pipe)
-  const second = await listenOnce(plan.pipe)
+  const second = await listenOnce(plan.pipe, onConnection)
   return second.ok ? second : {ok: false, reason: `vm-recorder cannot own ${plan.pipe}: ${second.reason}`}
 }
 
-function resetState(plan: RecorderPlan): void {
-  const paths = statePaths(plan.stateDir)
-  writeFileSync(paths.timeline, '')
-  rmSync(paths.paused, {force: true})
-  rmSync(paths.capture, {force: true})
-  for (const name of readdirSync(plan.stateDir).filter(entry => SEGMENT_FILE.test(entry))) rmSync(join(plan.stateDir, name), {force: true})
-}
-
-function writeReply(requestDir: string, reply: RecorderReply): void {
-  writeAtomic(join(requestDir, 'reply.json'), JSON.stringify(reply))
-}
-
-const replied = (requestDir: string, reply: RecorderReply): number => {
-  writeReply(requestDir, reply)
-  return 0
-}
-
-async function startAndOwn(requestDir: string, request: Extract<RecorderRequest, {command: 'start'}>, plan: RecorderPlan): Promise<number> {
-  if (!STEP_PATTERN.test(request.step)) return replied(requestDir, {kind: 'refused', message: `step must be letters, digits, or dashes, got '${request.step}'`})
+// A second owner for a pipe that is already owned leaves at once: the client reaches the first owner.
+export async function runOwner(plan: RecorderPlan): Promise<number> {
   mkdirSync(plan.stateDir, {recursive: true})
-  const running = activeRecording(plan)
-  if (running !== undefined) return replied(requestDir, {kind: 'refused', message: `step ${running.step} is still recording. Run stop first.`})
-  const probe = await probeDisplay(plan)
-  if (!probe.ok) return replied(requestDir, {kind: 'refused', message: probe.reason})
-  if (!sameSize(probe.stats, request.expected) || !isLit(probe.stats)) return replied(requestDir, {kind: 'unsettled', guestMs: plan.now(), stats: probe.stats})
-  const listening = await listenOwner(plan)
-  if (!listening.ok) return replied(requestDir, {kind: 'refused', message: listening.reason})
-  resetState(plan)
-  const begun = await beginSegment(plan, probe.attempts, 1)
-  if (!begun.ok) {
-    listening.server.close()
-    return replied(requestDir, {kind: 'refused', message: `ffmpeg did not start: ${begun.reason}`})
-  }
-  const movie = begun.capture.movie
-  const recording: Recording = {step: request.step, caption: request.caption.trim(), startedAt: begun.startedAt, movie, segments: [{movie, startedAt: begun.startedAt}], screen: request.expected}
-  writeRecording(plan, recording)
-  writeReply(requestDir, {kind: 'done', message: `recording step ${request.step}`})
-  await own(plan, listening.server, {recording, capture: begun.capture, source: begun.source, stopping: false})
-  return 0
+  const owner = createOwner(plan, recorderBounds(plan.timeouts, plan.launchMs))
+  const listening = await listenOwner(plan, owner.onConnection)
+  if (!listening.ok) return 0
+  return owner.attach(listening.server)
 }
 
-function recoverStop(plan: RecorderPlan): OwnerReply {
-  const recording = activeRecording(plan)
-  if (recording === undefined) return {kind: 'refused', message: 'no recording is running'}
-  const capture = readJson(statePaths(plan.stateDir).capture, CapturePid)
-  if (capture !== undefined) plan.killCapture(capture.pid)
-  rmSync(statePaths(plan.stateDir).paused, {force: true})
-  return finishRecording(plan, recording, 'the recorder process in the guest was gone, so the last segment can end early')
-}
+type Source = {name: string; from: string}
 
-function copyOut(requestDir: string, plan: RecorderPlan, stopped: Extract<OwnerReply, {kind: 'stopped'}>): RecorderReply {
+// Stop logs are numbered in the order the captures ended, as the mac recorder numbers stop-N.log.
+function sourcesOf(plan: RecorderPlan, recording: Recording): Source[] {
   const paths = statePaths(plan.stateDir)
-  if (!existsSync(paths.timeline)) writeFileSync(paths.timeline, '')
-  const outDir = join(requestDir, 'out')
-  mkdirSync(outDir, {recursive: true})
-  const sources: [string, string][] = [['recording.json', paths.recording], ['timeline.jsonl', paths.timeline], ...stopped.segments.map((movie, index): [string, string] => [segmentName(index + 1), movie])]
-  const files = sources.map(([name, from]) => {
-    copyFileSync(from, join(outDir, name))
-    return {name, bytes: statSync(join(outDir, name)).size}
-  })
-  return {kind: 'stopped', message: stopped.message, files, guestFiles: stopped.segments}
+  const logs = readEnds(plan)
+    .map(end => logPathOf(end.movie))
+    .filter(path => existsSync(path))
+    .map((from, index): Source => ({name: stopLogName(index + 1), from}))
+  return [
+    {name: 'recording.json', from: paths.recording},
+    {name: 'timeline.jsonl', from: paths.timeline},
+    ...recording.segments.map((segment, index): Source => ({name: segmentName(index + 1), from: segment.movie})),
+    ...logs
+  ]
 }
 
-async function stopReply(requestDir: string, plan: RecorderPlan): Promise<RecorderReply> {
-  const answer = await askOwner(plan, {command: 'stop'})
-  const stopped = answer.kind === 'unreachable' ? recoverStop(plan) : answer.reply
-  return stopped.kind === 'stopped' ? copyOut(requestDir, plan, stopped) : stopped
+const segmentLogs = (plan: RecorderPlan): string[] =>
+  readdirSync(plan.stateDir)
+    .flatMap(name => {
+      const number = SEGMENT_LOG.exec(name)?.[1]
+      return number === undefined ? [] : [{name, number: Number(number)}]
+    })
+    .sort((left, right) => left.number - right.number)
+    .map(entry => join(plan.stateDir, entry.name))
+
+const uncollected = (recording: Recording) => recording.segments.length > 0 && keptSegments(recording.segments, sizeOf).length === recording.segments.length
+
+function listing(plan: RecorderPlan, message: string): RecorderReply {
+  const read = readRecording(plan)
+  if (read.kind === 'malformed') return {kind: 'failed', message: read.reason}
+  if (read.kind !== 'stopped') return {kind: 'failed', message: 'vm-recorder found no stopped recording to list'}
+  const timeline = statePaths(plan.stateDir).timeline
+  if (!existsSync(timeline)) writeFileSync(timeline, '')
+  const files = sourcesOf(plan, read.recording).map((source): SourceFile => ({name: source.name, bytes: statSync(source.from).size}))
+  return {kind: 'stopped', message, files, guestFiles: [...read.recording.segments.map(segment => segment.movie), ...segmentLogs(plan)]}
+}
+
+function recoverStop(plan: RecorderPlan): RecorderReply {
+  const read = readRecording(plan)
+  switch (read.kind) {
+    case 'malformed':
+      return {kind: 'failed', message: read.reason}
+    case 'none':
+      return {kind: 'refused', message: REFUSAL.noRecording}
+    case 'stopped':
+      if (!uncollected(read.recording)) return {kind: 'refused', message: REFUSAL.noRecording}
+      return listing(plan, joinMessages(alreadyStopped(read.recording.step), restartSummary(readEnds(plan), read.recording.stoppedAt ?? seconds(plan))))
+    case 'active': {
+      if (isPaused(plan)) return {kind: 'refused', message: REFUSAL.stopWhilePaused}
+      const capture = readJson(statePaths(plan.stateDir).capture, CapturePid)
+      if (capture !== undefined) plan.killCapture(capture.pid)
+      const finishedRecording = finishRecording(plan, read.recording)
+      if (!finishedRecording.ok) return {kind: 'refused', message: finishedRecording.reason}
+      return listing(plan, joinMessages(OWNER_GONE, finishedRecording.message))
+    }
+  }
+}
+
+async function stopReply(plan: RecorderPlan, bounds: RecorderBounds): Promise<RecorderReply> {
+  const read = readRecording(plan)
+  if (read.kind === 'malformed') return {kind: 'failed', message: read.reason}
+  const answer = await askOwner(plan, {command: 'stop'}, {connectMs: 0, replyMs: bounds.ownerReplyMs})
+  if (answer.kind === 'unreachable' || answer.reply.kind === 'idle') return recoverStop(plan)
+  switch (answer.reply.kind) {
+    case 'ended':
+      return listing(plan, answer.reply.message)
+    case 'refused':
+    case 'failed':
+      return answer.reply
+    default:
+      return {kind: 'failed', message: `the recorder process answered ${answer.reply.kind} to stop`}
+  }
+}
+
+// collect copies the sources of a stopped step into a share folder the host chose. A step stays collectable until discard.
+function collectReply(plan: RecorderPlan, outDir: string): RecorderReply {
+  const read = readRecording(plan)
+  if (read.kind === 'malformed') return {kind: 'failed', message: read.reason}
+  if (read.kind !== 'stopped' || !uncollected(read.recording)) return {kind: 'refused', message: 'vm-recorder has no stopped step to collect. Run stop first.'}
+  mkdirSync(outDir, {recursive: true})
+  const files = sourcesOf(plan, read.recording).map((source): SourceFile => {
+    const target = join(outDir, source.name)
+    copyFileSync(source.from, target)
+    return {name: source.name, bytes: statSync(target).size}
+  })
+  return {kind: 'collected', files}
 }
 
 const NO_RECORDING: Readonly<Record<'pause' | 'resume' | 'mark', string>> = {
-  pause: 'no recording is running, so there is nothing to pause',
-  resume: 'no recording is running, so there is nothing to resume',
-  mark: 'no recording is running, so the mark was not logged'
+  pause: REFUSAL.pauseNoRecording,
+  resume: REFUSAL.resumeNoRecording,
+  mark: REFUSAL.markNoRecording
 }
 
-async function ownerReply(plan: RecorderPlan, request: Extract<OwnerRequest, {command: 'pause' | 'resume' | 'mark'}>): Promise<RecorderReply> {
-  const answer = await askOwner(plan, request)
-  if (answer.kind === 'answered') return answer.reply.kind === 'stopped' ? {kind: 'failed', message: 'the recorder process stopped the recording'} : answer.reply
-  if (activeRecording(plan) === undefined) return {kind: 'refused', message: NO_RECORDING[request.command]}
-  return {kind: 'refused', message: 'the recorder process in the guest is gone. Run stop to keep what it recorded.'}
+// With the owner gone, a paused step could never be stopped, because stop refuses while paused. So resume ends the pause
+// with its span in the timeline, and the step is then ready for stop.
+function deadOwnerReply(plan: RecorderPlan, command: 'pause' | 'resume' | 'mark'): RecorderReply {
+  const read = readRecording(plan)
+  if (read.kind === 'malformed') return {kind: 'failed', message: read.reason}
+  if (read.kind !== 'active') return {kind: 'refused', message: NO_RECORDING[command]}
+  const pending = readJson(statePaths(plan.stateDir).paused, Pause)
+  if (command !== 'resume' || pending === undefined) return {kind: 'refused', message: DEAD_OWNER}
+  appendEvent(plan, pauseEvent(pending, seconds(plan)))
+  rmSync(statePaths(plan.stateDir).paused, {force: true})
+  return {kind: 'refused', message: DEAD_OWNER_RESUME}
+}
+
+async function ownerReply(plan: RecorderPlan, request: Extract<OwnerRequest, {command: 'pause' | 'resume' | 'mark'}>, bounds: RecorderBounds): Promise<RecorderReply> {
+  const answer = await askOwner(plan, request, {connectMs: 0, replyMs: bounds.ownerReplyMs})
+  if (answer.kind === 'unreachable' || answer.reply.kind === 'idle') return deadOwnerReply(plan, request.command)
+  const reply = answer.reply
+  return reply.kind === 'done' || reply.kind === 'refused' || reply.kind === 'failed' ? reply : {kind: 'failed', message: `the recorder process answered ${reply.kind} to ${request.command}`}
+}
+
+async function startReply(plan: RecorderPlan, request: Extract<RecorderRequest, {command: 'start'}>, bounds: RecorderBounds): Promise<RecorderReply> {
+  const answer = await askOwner(plan, request, {connectMs: plan.timeouts.ownerConnectMs, replyMs: bounds.startWorkMs})
+  if (answer.kind === 'unreachable') return {kind: 'failed', message: `no recorder process answered on ${plan.pipe} within ${plan.timeouts.ownerConnectMs / 1000} s`}
+  const reply = answer.reply
+  switch (reply.kind) {
+    case 'done':
+    case 'refused':
+    case 'failed':
+    case 'unsettled':
+      return reply
+    default:
+      return {kind: 'failed', message: `the recorder process answered ${reply.kind} to start`}
+  }
 }
 
 const insideFolder = (folder: string, path: string): boolean => dirname(path) === folder && relative(folder, path) === basename(path)
@@ -488,62 +697,55 @@ function discardReply(plan: RecorderPlan, files: readonly string[]): RecorderRep
   return {kind: 'done', message: `deleted ${files.length} segment files`}
 }
 
-async function probeReply(plan: RecorderPlan): Promise<RecorderReply> {
+async function probeReply(plan: RecorderPlan, clockStamp: string): Promise<RecorderReply> {
   const probe = await probeDisplay(plan)
   if (!probe.ok) return {kind: 'refused', message: probe.reason}
-  return {kind: 'probed', guestMs: plan.now(), stats: probe.stats, source: probe.source}
+  const guestMs = plan.now()
+  writeFileSync(clockStamp, `${guestMs}\n`)
+  return {kind: 'probed', guestMs, stats: probe.stats, source: probe.source}
 }
 
-function claim(requestDir: string): boolean {
-  try {
-    closeSync(openSync(join(requestDir, 'claimed'), 'wx'))
-    return true
-  } catch (error) {
-    // A retried exec can arrive after the host has read the reply and removed the folder.
-    if (errorCode(error) === 'EEXIST' || errorCode(error) === 'ENOENT') return false
-    throw error
-  }
-}
-
-function readRequest(requestDir: string): {ok: true; request: RecorderRequest} | {ok: false; reason: string} {
-  try {
-    const parsed = RecorderRequest.safeParse(JSON.parse(readFileSync(join(requestDir, 'request.json'), 'utf8')))
-    return parsed.success ? {ok: true, request: parsed.data} : {ok: false, reason: `request.json is not a recorder request: ${parsed.error.issues[0]?.message ?? ''}`}
-  } catch (error) {
-    return {ok: false, reason: `cannot read request.json: ${errorText(error)}`}
-  }
-}
-
-async function dispatch(requestDir: string, request: RecorderRequest, plan: RecorderPlan): Promise<number> {
+async function dispatch(request: RecorderRequest, plan: RecorderPlan): Promise<RecorderReply> {
+  mkdirSync(plan.stateDir, {recursive: true})
+  const bounds = recorderBounds(plan.timeouts, plan.launchMs)
   switch (request.command) {
     case 'probe':
-      return replied(requestDir, await probeReply(plan))
+      return probeReply(plan, request.clockStamp)
     case 'start':
-      return startAndOwn(requestDir, request, plan)
+      return startReply(plan, request, bounds)
     case 'stop':
-      return replied(requestDir, await stopReply(requestDir, plan))
+      return stopReply(plan, bounds)
+    case 'collect':
+      return collectReply(plan, request.outDir)
     case 'pause':
     case 'resume':
     case 'mark':
-      return replied(requestDir, await ownerReply(plan, request))
+      return ownerReply(plan, request, bounds)
     case 'discard':
-      return replied(requestDir, discardReply(plan, request.files))
+      return discardReply(plan, request.files)
   }
 }
 
-// The host writes request.json into a fresh share folder and waits for reply.json there. The claim file makes a second
-// process for the same folder, from a retried prlctl exec, run nothing.
-export async function handleRequest(requestDir: string, plan: RecorderPlan): Promise<number> {
-  if (!claim(requestDir)) return 0
-  const parsed = readRequest(requestDir)
-  if (!parsed.ok) {
-    writeReply(requestDir, {kind: 'failed', message: parsed.reason})
-    return EXIT.dataErr
-  }
+function parseRequest(text: string): {ok: true; request: RecorderRequest} | {ok: false; reason: string} {
+  const json = (() => {
+    try {
+      return {ok: true as const, value: JSON.parse(text) as unknown}
+    } catch {
+      return {ok: false as const}
+    }
+  })()
+  if (!json.ok) return {ok: false, reason: `vm-recorder got a request that is not JSON: ${capped(text)}`}
+  const parsed = RecorderRequest.safeParse(json.value)
+  return parsed.success ? {ok: true, request: parsed.data} : {ok: false, reason: `vm-recorder got a request it does not know: ${capped(parsed.error.issues[0]?.message ?? '')}`}
+}
+
+// One request in, one reply out. The client never throws, so the host always gets a reply line to parse.
+export async function handleClient(text: string, plan: RecorderPlan): Promise<RecorderReply> {
+  const parsed = parseRequest(text)
+  if (!parsed.ok) return {kind: 'failed', message: parsed.reason}
   try {
-    return await dispatch(requestDir, parsed.request, plan)
+    return await dispatch(parsed.request, plan)
   } catch (error) {
-    if (!existsSync(join(requestDir, 'reply.json'))) writeReply(requestDir, {kind: 'failed', message: `vm-recorder: ${errorText(error)}`})
-    return EXIT.software
+    return {kind: 'failed', message: `vm-recorder: ${capped(errorText(error))}`}
   }
 }

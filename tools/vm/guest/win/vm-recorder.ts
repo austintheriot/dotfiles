@@ -1,7 +1,9 @@
 import {join} from 'node:path'
 import {EXIT} from '../../src/config'
-import {GUEST_FFMPEG_PATH} from '../../src/platform/win/capture-core'
-import {handleRequest, type RecorderPlan} from './recorder-service'
+import {GUEST_FFMPEG_PATH, GUEST_TIMEOUTS} from '../../src/platform/win/capture-core'
+import {LAUNCH_MS} from '../../src/platform/win/exec-core'
+import {MAX_SEGMENTS, QUICK_DEATH_SECONDS} from '../../video/recording-state'
+import {handleClient, runOwner, type RecorderPlan} from './recorder-service'
 
 const RECORDER_PIPE = '\\\\.\\pipe\\vm-recorder'
 
@@ -9,22 +11,29 @@ const RECORDER_PIPE = '\\\\.\\pipe\\vm-recorder'
 const killCapture = (pid: number): void =>
   void Bun.spawnSync(['taskkill', '/F', '/FI', 'IMAGENAME eq ffmpeg.exe', '/FI', `PID eq ${pid}`], {stdout: 'ignore', stderr: 'ignore', windowsHide: true})
 
-// firstFrameMs matches the mac recorder's FIRST_FRAME_TIMEOUT_MS. stopMs gives ffmpeg time to finish the Matroska file after q.
 export const windowsPlan = (localAppData: string): RecorderPlan => ({
   ffmpeg: [GUEST_FFMPEG_PATH],
   stateDir: join(localAppData, 'vm', 'recorder'),
   pipe: RECORDER_PIPE,
   killCapture,
   now: Date.now,
-  timeouts: {probeMs: 10_000, firstFrameMs: 20_000, stopMs: 30_000, ownerReplyMs: 60_000}
+  timeouts: GUEST_TIMEOUTS,
+  limits: {maxSegments: MAX_SEGMENTS, quickDeathMs: QUICK_DEATH_SECONDS * 1000},
+  launchMs: LAUNCH_MS
 })
 
+// vm-recorder own: the long-lived owner, started by the host with prlctl exec, outside any vm-launcher job.
+// vm-recorder request: a short-lived client, run through vm-launcher, that reads one request on stdin and prints one reply line.
 async function main(argv: readonly string[]): Promise<number> {
-  const [requestDir] = argv
+  const [verb] = argv
   const localAppData = process.env['LOCALAPPDATA']
-  if (requestDir === undefined || argv.length !== 1) return EXIT.usage
+  if (argv.length !== 1 || (verb !== 'own' && verb !== 'request')) return EXIT.usage
   if (localAppData === undefined) return EXIT.config
-  return handleRequest(requestDir, windowsPlan(localAppData))
+  const plan = windowsPlan(localAppData)
+  if (verb === 'own') return runOwner(plan)
+  const reply = await handleClient(await Bun.stdin.text(), plan)
+  process.stdout.write(`${JSON.stringify(reply)}\n`)
+  return 0
 }
 
 if (import.meta.main) process.exit(await main(process.argv.slice(2)))

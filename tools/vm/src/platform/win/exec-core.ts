@@ -92,6 +92,8 @@ export const PRLCTL_EXEC_TIMEOUT_MS = 30_000
 export const VISIBILITY_DELAY_MS = 71
 const START_LATENCY_MS = 1062
 export const START_DEADLINE_MS = Math.max(5000, 3 * START_LATENCY_MS)
+// Two vm-launcher calls, each to the prlctl exec bound and the start deadline.
+export const LAUNCH_MS = 2 * (PRLCTL_EXEC_TIMEOUT_MS + START_DEADLINE_MS)
 export const HEARTBEAT_MS = 2000
 export const SWEEP_HEARTBEAT_AGE_MS = 5 * HEARTBEAT_MS + VISIBILITY_DELAY_MS
 

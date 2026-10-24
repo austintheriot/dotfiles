@@ -6,38 +6,44 @@ import type {StepName} from '../../naming'
 import {RECORDER_REFUSED_EXIT} from '../../../video/recording-state'
 import {COPY_COMPLETE} from '../../vm-types'
 import type {IRecorder, SaveSource, StoppedRecording} from '../types'
-import {RecorderReply, startStep, START_POLICY, type FrameSample, type RecorderRequest, type StartPolicy} from './capture-core'
-import {newRunId} from './exec-core'
-import type {IPrlctl} from './prlctl'
-import type {IShareFiles, Share} from './share'
+import {
+  GUEST_TIMEOUTS,
+  RecorderReply,
+  recorderBounds,
+  startStep,
+  START_POLICY,
+  type FrameSample,
+  type GuestTimeouts,
+  type RecorderBounds,
+  type RecorderRequest,
+  type SourceFile,
+  type StartPolicy
+} from './capture-core'
+import {LAUNCH_MS, newRunId} from './exec-core'
+import {runToExit, type RunDeps} from './exec'
+import type {Share} from './share'
 
 export const RECORDER_TOOL_PATH = 'C:\\ProgramData\\vm\\vm-recorder.exe'
 const RECORDER_SHARE_DIR = 'recorder'
+const CLOCK_DIR = 'clock'
+const OUT_DIR = 'out'
 const DISMISS_REMINDER = 'vm: dismiss any toast, notification, or prompt on screen before the first action'
+const OWNER_LAUNCH_ATTEMPTS = 2
+const ECHO_MAX_CHARS = 200
+const STOP_LOG = /^stop-\d+\.log$/
 
-// Each reply bound covers the guest work behind it: a probe tries two sources for up to 10 s each, a start probes and then
-// waits up to 20 s per source for a first frame, and a stop waits up to 30 s for ffmpeg to finish the file before the copy.
-export type RecorderTiming = {
-  policy: StartPolicy
-  probeGapMs: number
-  pollMs: number
-  visibleMs: number
-  replyMs: {probe: number; start: number; stop: number; owner: number; discard: number}
-}
-export const RECORDER_TIMING: RecorderTiming = {
-  policy: START_POLICY,
-  probeGapMs: 1000,
-  pollMs: 50,
-  visibleMs: 5000,
-  replyMs: {probe: 30_000, start: 90_000, stop: 120_000, owner: 90_000, discard: 30_000}
-}
+// pwsh waits for a GUI-subsystem program, and passes on its stdout, only when the program's output goes down a pipeline.
+// The request reaches vm-recorder on stdin, so the script text is fixed and no step, caption, or mark text is in it.
+export const RECORDER_SCRIPT = [
+  '$vmRequest = [Console]::In.ReadToEnd()',
+  `$vmRequest | & '${RECORDER_TOOL_PATH}' request | ForEach-Object { [Console]::Out.WriteLine($_) }`
+].join('\n')
 
-export type WinRecorderDeps = {
-  prlctl: IPrlctl
-  files: IShareFiles
-  clock: () => number
+export type RecorderTiming = {policy: StartPolicy; probeGapMs: number; pollMs: number; visibleMs: number; guest: GuestTimeouts; launchMs: number}
+export const RECORDER_TIMING: RecorderTiming = {policy: START_POLICY, probeGapMs: 1000, pollMs: 50, visibleMs: 5000, guest: GUEST_TIMEOUTS, launchMs: LAUNCH_MS}
+
+export type WinRecorderDeps = RunDeps & {
   sleepSync: (ms: number) => void
-  randomBytes: (count: number) => Uint8Array
   uuidOf: (vm: string) => string
   shareFor: (vm: string) => Share
   stdout: (line: string) => void
@@ -56,10 +62,9 @@ function segmentIndex(file: string): number | undefined {
   return Number(suffix)
 }
 
-type Exchange = {reply: RecorderReply; repliedAtMs: number; dir: string}
-
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
+const capped = (text: string) => (text.length > ECHO_MAX_CHARS ? `${text.slice(0, ECHO_MAX_CHARS)}...` : text)
 
 // A failed reply is a guest error, such as a share write that failed. Any other kind here breaks the protocol.
 const unexpected = (vm: string, request: RecorderRequest, reply: RecorderReply) =>
@@ -67,63 +72,51 @@ const unexpected = (vm: string, request: RecorderRequest, reply: RecorderReply) 
     ? new VmError(`vm-recorder in ${vm} failed to ${request.command}: ${reply.message}`, EXIT.software)
     : new VmError(`vm-recorder in ${vm} replied ${reply.kind} to ${request.command}, which vm does not expect`, EXIT.software)
 
+const sameFiles = (left: readonly SourceFile[], right: readonly SourceFile[]) =>
+  left.length === right.length && left.every((file, index) => file.name === right[index]?.name && file.bytes === right[index]?.bytes)
+
 export function winRecorder(deps: WinRecorderDeps): IRecorder {
   const timing = deps.timing ?? RECORDER_TIMING
+  const bounds: RecorderBounds = recorderBounds(timing.guest, timing.launchMs)
 
-  const cleanUp = (dir: string): void => {
-    const outcome = deps.files.removeIfContained(dir)
-    if (!outcome.removed) deps.warn(`vm: left ${dir} in the share: ${outcome.reason}`)
+  const cleanUp = (path: string): void => {
+    const outcome = deps.files.removeIfContained(path)
+    if (!outcome.removed) deps.warn(`vm: left ${path} in the share: ${outcome.reason}`)
   }
 
-  // vm-recorder is a GUI program, so prlctl exec returns once it starts. A retried exec is safe: the guest claims the folder.
-  const launch = (vm: string, guestDir: string): string | undefined => {
-    const attempt = (): string | undefined => {
+  // Every request is one short vm-recorder client run through vm-launcher, which owns the claim, the retry, and the sweep.
+  const request = (vm: string, body: RecorderRequest, timeoutMs: number): RecorderReply => {
+    const output = (() => {
       try {
-        const result = deps.prlctl.execSync(deps.uuidOf(vm), 'desktop', [RECORDER_TOOL_PATH, guestDir])
-        return result.hostCode === 0 ? undefined : `exit ${result.hostCode}: ${result.stderr.trim()}`
+        return runToExit(deps, deps.uuidOf(vm), {share: deps.shareFor(vm), body: {kind: 'text', text: RECORDER_SCRIPT}, token: 'standard', stdin: encoder.encode(JSON.stringify(body)), timeoutMs})
       } catch (error) {
-        return errorText(error)
+        if (!(error instanceof VmError)) throw error
+        throw new VmError(`vm-recorder in ${vm} gave no reply to ${body.command}: ${error.message}`, error.exitCode, {cause: error})
       }
-    }
-    const first = attempt()
-    return first === undefined ? undefined : attempt()
+    })()
+    const line = decoder.decode(output.stdout).trim().split(/\r?\n/).at(-1) ?? ''
+    const parsed = JsonText.pipe(RecorderReply).safeParse(line)
+    if (parsed.success) return parsed.data
+    const stderr = decoder.decode(output.stderr).trim()
+    throw new VmError(`vm-recorder in ${vm} gave no reply to ${body.command} (exit ${output.code}): ${capped(line || stderr)}`, EXIT.software)
   }
 
-  const parseReply = (vm: string, bytes: Uint8Array): RecorderReply => {
-    const parsed = JsonText.pipe(RecorderReply).safeParse(decoder.decode(bytes))
-    if (!parsed.success) throw new VmError(`vm-recorder in ${vm} wrote an unexpected reply: ${decoder.decode(bytes).trim()}`, EXIT.software)
-    return parsed.data
-  }
-
-  const awaitReply = (vm: string, request: RecorderRequest, dir: string, launchFailure: string | undefined, replyMs: number): Exchange => {
-    const replyPath = join(dir, 'reply.json')
-    const deadlineAt = deps.clock() + replyMs
-    for (;;) {
-      const bytes = deps.files.read(replyPath)
-      if (bytes !== undefined) return {reply: parseReply(vm, bytes), repliedAtMs: deps.files.modifiedMs(replyPath) ?? deps.clock(), dir}
-      if (deps.clock() >= deadlineAt) {
-        const claimed = deps.files.read(join(dir, 'claimed')) !== undefined
-        if (!claimed && launchFailure !== undefined) throw new VmError(`vm-recorder did not start in ${vm}: ${launchFailure}`, EXIT.unavailable)
-        throw new VmError(`vm-recorder in ${vm} gave no reply to ${request.command} within ${replyMs / 1000} s`, EXIT.unavailable)
-      }
-      deps.sleepSync(timing.pollMs)
+  // vm-recorder own is a GUI program, so prlctl exec returns once it starts, and the owner lives outside any launcher job.
+  // Two non-zero codes in a row mean the owner cannot start, so vm says so at once instead of waiting out the start bound.
+  const launchFailure = (vm: string): string | undefined => {
+    try {
+      const result = deps.prlctl.execSync(deps.uuidOf(vm), 'desktop', [RECORDER_TOOL_PATH, 'own'])
+      return result.hostCode === 0 ? undefined : `exit ${result.hostCode}: ${result.stderr.trim()}`
+    } catch (error) {
+      return errorText(error)
     }
   }
-
-  // Every request travels as a file in a fresh share folder, so no step, caption, or mark text reaches prlctl argv.
-  const exchange = (vm: string, request: RecorderRequest, replyMs: number): Exchange => {
-    const share = deps.shareFor(vm)
-    const id = newRunId(deps.randomBytes)
-    const dir = join(share.hostDir, RECORDER_SHARE_DIR, id)
-    deps.files.write(join(dir, 'request.json'), encoder.encode(JSON.stringify(request)))
-    const launchFailure = launch(vm, `${share.guestUnc}\\${RECORDER_SHARE_DIR}\\${id}`)
-    return awaitReply(vm, request, dir, launchFailure, replyMs)
-  }
-
-  const exchangeAndClean = (vm: string, request: RecorderRequest, replyMs: number): RecorderReply => {
-    const {reply, dir} = exchange(vm, request, replyMs)
-    cleanUp(dir)
-    return reply
+  const launchOwner = (vm: string): void => {
+    for (let attempt = 1; attempt <= OWNER_LAUNCH_ATTEMPTS; attempt++) {
+      const failure = launchFailure(vm)
+      if (failure === undefined) return
+      if (attempt === OWNER_LAUNCH_ATTEMPTS) throw new VmError(`vm-recorder did not start in ${vm} after ${attempt} prlctl exec calls: ${failure}`, EXIT.unavailable)
+    }
   }
 
   const refuseStart = (vm: string, step: StepName, reason: string): number => {
@@ -131,17 +124,37 @@ export function winRecorder(deps: WinRecorderDeps): IRecorder {
     return RECORDER_REFUSED_EXIT
   }
 
+  const sweepClockStamps = (dir: string): void => {
+    const now = deps.clock()
+    for (const name of deps.files.list(dir)) {
+      const modified = deps.files.modifiedMs(join(dir, name))
+      if (modified !== undefined && now - modified > bounds.host.probe) cleanUp(join(dir, name))
+    }
+  }
+
+  // The clock offset is the guest clock read just before vm-recorder writes the stamp, less the host clock the share puts on it.
   const probe = (vm: string): {kind: 'sample'; sample: FrameSample; clockOffsetMs: number} | {kind: 'refused'; message: string} => {
-    const request: RecorderRequest = {command: 'probe'}
-    const {reply, repliedAtMs, dir} = exchange(vm, request, timing.replyMs.probe)
-    cleanUp(dir)
-    if (reply.kind === 'refused') return {kind: 'refused', message: reply.message}
-    if (reply.kind !== 'probed') throw unexpected(vm, request, reply)
-    return {kind: 'sample', sample: {...reply.stats, atMs: deps.clock()}, clockOffsetMs: reply.guestMs - repliedAtMs}
+    const share = deps.shareFor(vm)
+    const clockDir = join(share.hostDir, RECORDER_SHARE_DIR, CLOCK_DIR)
+    sweepClockStamps(clockDir)
+    const stampName = `${newRunId(deps.randomBytes)}.stamp`
+    const stampPath = join(clockDir, stampName)
+    deps.files.write(join(clockDir, '.keep'), new Uint8Array())
+    try {
+      const body: RecorderRequest = {command: 'probe', clockStamp: `${share.guestUnc}\\${RECORDER_SHARE_DIR}\\${CLOCK_DIR}\\${stampName}`}
+      const reply = request(vm, body, bounds.host.probe)
+      if (reply.kind === 'refused') return {kind: 'refused', message: reply.message}
+      if (reply.kind !== 'probed') throw unexpected(vm, body, reply)
+      const stampMs = deps.files.modifiedMs(stampPath)
+      if (stampMs === undefined) throw new VmError(`vm-recorder in ${vm} wrote no clock stamp at ${stampPath}`, EXIT.software)
+      return {kind: 'sample', sample: {...reply.stats, atMs: deps.clock()}, clockOffsetMs: reply.guestMs - stampMs}
+    } finally {
+      if (deps.files.modifiedMs(stampPath) !== undefined) cleanUp(stampPath)
+    }
   }
 
   // Task 2 saw the display change mode and go black about 21 s after a resume, so vm probes until the capture size holds
-  // on lit frames, and the guest checks the frame once more right before ffmpeg starts.
+  // on lit frames, and the owner checks the frame once more right before ffmpeg starts.
   const start = (vm: string, step: StepName, caption: string): number => {
     const startedAtMs = deps.clock()
     const attempt = (samples: readonly FrameSample[], wakesAtMs: readonly number[]): number => {
@@ -164,8 +177,9 @@ export function winRecorder(deps: WinRecorderDeps): IRecorder {
       }
     }
     const begin = (samples: readonly FrameSample[], wakesAtMs: readonly number[], expected: {width: number; height: number}): number => {
-      const request: RecorderRequest = {command: 'start', step, caption, expected}
-      const reply = exchangeAndClean(vm, request, timing.replyMs.start)
+      const body: RecorderRequest = {command: 'start', step, caption, expected}
+      launchOwner(vm)
+      const reply = request(vm, body, bounds.host.start)
       switch (reply.kind) {
         case 'done':
           deps.stdout(reply.message)
@@ -176,7 +190,7 @@ export function winRecorder(deps: WinRecorderDeps): IRecorder {
         case 'refused':
           return refuseStart(vm, step, reply.message)
         default:
-          throw unexpected(vm, request, reply)
+          throw unexpected(vm, body, reply)
       }
     }
     return attempt([], [])
@@ -192,8 +206,8 @@ export function winRecorder(deps: WinRecorderDeps): IRecorder {
     }
   }
 
-  const saveSource = (dir: string, save: SaveSource, file: {name: string; bytes: number}): void => {
-    const path = join(dir, 'out', file.name)
+  const saveSource = (dir: string, save: SaveSource, file: SourceFile): void => {
+    const path = join(dir, file.name)
     waitForBytes(path, file.bytes)
     save(file.name, fd => {
       const written = deps.files.readInto(path, fd)
@@ -202,39 +216,56 @@ export function winRecorder(deps: WinRecorderDeps): IRecorder {
     })
   }
 
-  // The guest has finished the recording once it replies, so a failed copy keeps the share folder: the sources stay on the host.
+  const stoppedReply = (vm: string): Extract<RecorderReply, {kind: 'stopped'}> => {
+    const body: RecorderRequest = {command: 'stop'}
+    const reply = (() => {
+      try {
+        return request(vm, body, bounds.host.stop)
+      } catch (error) {
+        if (!(error instanceof VmError)) throw error
+        throw new VmError(`${error.message}. The step can still be stopping in ${vm}; run vm record stop again to collect its sources`, error.exitCode, {cause: error})
+      }
+    })()
+    if (reply.kind === 'stopped') return reply
+    if (reply.kind === 'refused') throw new VmError(reply.message, RECORDER_REFUSED_EXIT)
+    if (reply.kind === 'failed') throw new VmError(`the recorder in ${vm} did not stop cleanly: ${reply.message}`, EXIT.software)
+    throw unexpected(vm, body, reply)
+  }
+
+  // The guest keeps a stopped step until discard, so a stop that fails here can run again and collect the same sources.
+  // A failed collect or copy keeps the share folder, so the copies the guest made stay on the host.
   const stop = (vm: string, save: SaveSource): StoppedRecording => {
-    const request: RecorderRequest = {command: 'stop'}
-    const {reply, dir} = exchange(vm, request, timing.replyMs.stop)
-    if (reply.kind !== 'stopped') {
-      cleanUp(dir)
-      if (reply.kind === 'refused') throw new VmError(reply.message, RECORDER_REFUSED_EXIT)
-      if (reply.kind === 'failed') throw new VmError(`the recorder in ${vm} did not stop cleanly: ${reply.message}`, EXIT.software)
-      throw unexpected(vm, request, reply)
-    }
+    const stopped = stoppedReply(vm)
+    const share = deps.shareFor(vm)
+    const id = newRunId(deps.randomBytes)
+    const outDir = join(share.hostDir, RECORDER_SHARE_DIR, OUT_DIR, id)
+    const kept = (error: VmError) => new VmError(`${error.message}. The copies so far stay in ${outDir}; run vm record stop again to collect the sources`, error.exitCode, {cause: error})
+    const body: RecorderRequest = {command: 'collect', outDir: `${share.guestUnc}\\${RECORDER_SHARE_DIR}\\${OUT_DIR}\\${id}`}
     try {
-      for (const file of reply.files) saveSource(dir, save, file)
+      const collected = request(vm, body, bounds.host.collect(stopped.files.reduce((sum, file) => sum + file.bytes, 0)))
+      if (collected.kind !== 'collected') throw unexpected(vm, body, collected)
+      if (!sameFiles(collected.files, stopped.files)) throw new VmError(`vm-recorder in ${vm} collected other files than it stopped`, EXIT.software)
+      for (const file of collected.files) saveSource(outDir, save, file)
     } catch (error) {
-      if (!(error instanceof VmError)) throw error
-      throw new VmError(`${error.message}. The stopped step's sources stay in ${join(dir, 'out')}`, error.exitCode, {cause: error})
+      throw error instanceof VmError ? kept(error) : error
     }
-    if (reply.message !== '') deps.stderr(reply.message)
-    cleanUp(dir)
-    return {guestFiles: reply.guestFiles, logCount: 0}
+    if (stopped.message !== '') deps.stderr(stopped.message)
+    cleanUp(outDir)
+    return {guestFiles: stopped.guestFiles, logCount: stopped.files.filter(file => STOP_LOG.test(file.name)).length}
   }
 
   const discard = (vm: string, guestFiles: readonly string[]): void => {
     if (guestFiles.length === 0) return
     try {
-      const reply = exchangeAndClean(vm, {command: 'discard', files: [...guestFiles]}, timing.replyMs.discard)
+      const reply = request(vm, {command: 'discard', files: [...guestFiles]}, bounds.host.discard)
       if (reply.kind !== 'done') deps.warn(`could not delete the segment files in ${vm}: ${'message' in reply ? reply.message : reply.kind}`)
     } catch (error) {
       deps.warn(`could not delete the segment files in ${vm}: ${errorText(error)}`)
     }
   }
 
-  const ownerCommand = (vm: string, request: RecorderRequest): number => {
-    const reply = exchangeAndClean(vm, request, timing.replyMs.owner)
+  const ownerCommand = (vm: string, body: RecorderRequest): number => {
+    const reply = request(vm, body, bounds.host.owner)
     switch (reply.kind) {
       case 'done':
         deps.stdout(reply.message)
@@ -243,7 +274,7 @@ export function winRecorder(deps: WinRecorderDeps): IRecorder {
         deps.stderr(reply.message)
         return RECORDER_REFUSED_EXIT
       default:
-        throw unexpected(vm, request, reply)
+        throw unexpected(vm, body, reply)
     }
   }
 
@@ -253,7 +284,7 @@ export function winRecorder(deps: WinRecorderDeps): IRecorder {
     discard,
     pause: (vm, reason) => ownerCommand(vm, {command: 'pause', reason}),
     resume: vm => ownerCommand(vm, {command: 'resume'}),
-    mark: (vm, kind, text) => ownerCommand(vm, {command: 'mark', kind, text}),
+    mark: (vm, kind, text) => ownerCommand(vm, {command: 'mark', mark: kind === 'key' ? {kind: 'key', key: text} : {kind: 'note', text}}),
     segmentIndex
   }
 }

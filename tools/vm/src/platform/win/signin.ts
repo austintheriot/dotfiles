@@ -1,5 +1,8 @@
+import {EXIT} from '../../config'
+import {VmError} from '../../errors'
 import type {ImageProfile} from '../types'
 import {CHROME_ARGS, CHROME_EXE} from './chrome-policy'
+import {psLiteral} from './exec-core'
 import {runChecked, type IStepGuest} from './step-guest'
 
 const GOOGLE_SIGN_IN = 'https://accounts.google.com'
@@ -8,11 +11,12 @@ const SIGNIN_TASK = 'vm-signin-chrome'
 const SIGNIN_TIMEOUT_MS = 2 * 60_000
 const CLOSE_GRACE_SECONDS = 30
 
-const psLiteral = (text: string): string => `'${text.replaceAll("'", "''")}'`
-
 export type SigninGuide = {tabs: string[]; lines: string[]; prompt: string}
 
+// Each Chrome argument goes inside double quotes on one command line, so a tab with a double quote would split into more arguments.
 export function signinGuide(signin: ImageProfile['signin']): SigninGuide {
+  const quoted = signin.tabs.find(tab => tab.includes('"'))
+  if (quoted !== undefined) throw new VmError(`the signin tab ${quoted} holds a double quote, which Chrome on Windows cannot take as one argument; percent-encode it as %22 in the vm profile`, EXIT.config)
   const steps = ['Sign in to Google with your account in the accounts.google.com tab.', ...signin.steps]
   return {
     tabs: [GOOGLE_SIGN_IN, ...signin.tabs],
@@ -49,8 +53,7 @@ export const CLOSE_CHROME_SCRIPT = [
 
 export type SigninDeps = {log: (line: string) => void; waitForEnter: (prompt: string) => Promise<void>}
 
-export async function signinStep(deps: SigninDeps, guest: IStepGuest, signin: ImageProfile['signin']): Promise<void> {
-  const guide = signinGuide(signin)
+export async function signinStep(deps: SigninDeps, guest: IStepGuest, guide: SigninGuide): Promise<void> {
   runChecked(guest, {body: startChromeScript(guide.tabs), token: 'standard', cwd: 'home', timeoutMs: SIGNIN_TIMEOUT_MS}, 'starting Chrome for the sign-in')
   guide.lines.forEach(deps.log)
   await deps.waitForEnter(guide.prompt)

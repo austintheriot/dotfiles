@@ -78,6 +78,9 @@ export type FakePrlctlOptions = {
   bundles?: readonly FakeBundle[]
   disk?: IFakeDisk
   registerFault?: RegisterFault
+  // The real prlctl left the gamepads switch on after the first change of a full isolate pass (Task 11). The fake ignores
+  // the first set of each named switch, so a caller must read back and set it again.
+  ignoreFirstSwitchSet?: readonly string[]
 }
 
 const NOTHING = new Uint8Array()
@@ -205,6 +208,7 @@ export function fakePrlctl(seed: readonly FakeVm[], options: FakePrlctlOptions =
   const bundles = new Map<string, FakeBundle>()
   const guest = options.guest ?? memoryGuest({})
   const counters = {exec: 0, registered: 0}
+  const stickySwitches = new Set(options.ignoreFirstSwitchSet ?? [])
 
   for (const vm of seed) {
     if (vms.has(vm.uuid) || [...vms.values()].some(other => other.name === vm.name)) throw new Error(`the fake prlctl seed repeats ${vm.uuid} or ${vm.name}`)
@@ -242,6 +246,7 @@ export function fakePrlctl(seed: readonly FakeVm[], options: FakePrlctlOptions =
   const set = (uuid: string, change: PrlChange) => {
     const vm = vmFor(uuid)
     if (vm.state === 'suspended') throw refuse(`Failed to apply settings: ${SUSPENDED_TEXT}`)
+    if (change.kind === 'switch' && stickySwitches.delete(change.switch)) return
     vms.set(uuid, changed(vm, change, others(uuid)))
   }
 

@@ -1,3 +1,5 @@
+import {psLiteral as audioPsLiteral} from './audio'
+import {psLiteral} from './exec-core'
 import {describe, expect, test} from 'bun:test'
 import type {Audio} from '../../lease'
 import {loopbackDeviceScript, LOOPBACK_INPUT_NAME, MIC_CONSENT_KEYS, micAccessScript, micChanges, HOST_SOUND_DEVICE} from './audio'
@@ -85,5 +87,12 @@ describe('micAccessScript', () => {
       expect(text).toContain(`'${key}'`)
     }
     expect(text).toContain("'Allow'")
+  })
+})
+
+describe('the psLiteral copy in audio.ts', () => {
+  test('matches the exec-core psLiteral on every PowerShell quote character', () => {
+    const text = "a'b‘c’d‚e‛f $x"
+    expect(audioPsLiteral(text)).toBe(psLiteral(text))
   })
 })

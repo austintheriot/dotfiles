@@ -14,6 +14,7 @@ import {
   SWEEP_HEARTBEAT_AGE_MS,
   VISIBILITY_DELAY_MS,
   commandScript,
+  psLiteral,
   scriptPrelude,
   confirmedStaleRuns,
   elevatedMayRegister,
@@ -526,5 +527,16 @@ describe('confirmedStaleRuns', () => {
   test('a run that wrote an exit file or lost its status since the first look is not confirmed', () => {
     expect(confirmedStaleRuns({at: 0, runs: looks(5, 5)}, {at: 10 * HEARTBEAT_MS, runs: looks(undefined, 5), vmRunning: true})).toEqual([second])
     expect(confirmedStaleRuns({at: 0, runs: looks(5, 5)}, {at: 10 * HEARTBEAT_MS, runs: [], vmRunning: true})).toEqual([])
+  })
+})
+
+describe('psLiteral', () => {
+  test('wraps text in single quotes and doubles every quote character PowerShell ends a literal at', () => {
+    expect(psLiteral("it's")).toBe("'it''s'")
+    expect(psLiteral('a\u2018b\u2019c\u201Ad\u201Be')).toBe("'a\u2018\u2018b\u2019\u2019c\u201A\u201Ad\u201B\u201Be'")
+  })
+
+  test('leaves dollar signs, backticks, and double quotes as text', () => {
+    expect(psLiteral('$env:NPM_TOKEN `n "x" $(whoami)')).toBe("'$env:NPM_TOKEN `n \"x\" $(whoami)'")
   })
 })

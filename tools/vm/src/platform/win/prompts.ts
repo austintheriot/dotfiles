@@ -1,6 +1,7 @@
 import {EXIT} from '../../config'
 import type {PrlChange} from './prlctl'
-import {runChecked, type IStepGuest} from './step-guest'
+import {psLiteral} from './exec-core'
+import {contentInputs, runChecked, type IStepGuest} from './step-guest'
 
 const PROMPTS_TIMEOUT_MS = 5 * 60_000
 
@@ -61,8 +62,6 @@ const SCHEDULED_TASKS: readonly {path: string; name: string}[] = [
 
 const SERVICES: readonly string[] = ['wuauserv', 'SysMain']
 
-const psLiteral = (text: string): string => `'${text.replaceAll("'", "''")}'`
-
 const setValue = ({key, name, value}: RegistryValue): string =>
   [
     `if (-not (Test-Path -LiteralPath ${psLiteral(key)})) { New-Item -Path ${psLiteral(key)} -Force | Out-Null }`,
@@ -90,6 +89,8 @@ export const MACHINE_PROMPTS_SCRIPT = guarded(
 // Not set here, because no value is known to control them: the Settings activation banner and the Parallels Tools
 // notices other than its update notice. The Task 20 contract check looks for a toast in the first screenshot of a fresh clone.
 export const USER_PROMPTS_SCRIPT = guarded(USER_VALUES.map(setValue), 'turning off the prompts of the desktop user')
+
+export const PROMPTS_INPUTS = contentInputs(MACHINE_PROMPTS_SCRIPT, USER_PROMPTS_SCRIPT, PROMPTS_CHANGES)
 
 export function promptsStep(guest: IStepGuest): void {
   runChecked(guest, {body: MACHINE_PROMPTS_SCRIPT, token: 'elevated', cwd: 'home', timeoutMs: PROMPTS_TIMEOUT_MS}, 'turning off the machine prompts')

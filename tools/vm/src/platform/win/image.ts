@@ -1,29 +1,26 @@
-import {createHash} from 'node:crypto'
-import {mkdirSync, rmSync} from 'node:fs'
-import {join} from 'node:path'
 import type {Slot} from '../../admission'
 import type {AdmissionLock} from '../../admission-lock'
 import {EXIT} from '../../config'
 import {errorText, VmError} from '../../errors'
 import {readBaseImageState, recordMarker} from '../../image/host-state'
 import type {StepInputs} from '../../image/steps'
-import {DEFAULT_AUDIO, type Owner} from '../../lease'
+import type {Owner} from '../../lease'
 import {onTeardownSignal, type ISignalHost} from '../../signals'
 import type {ISlotStore} from '../../slots'
 import type {IGuest, IImageBuilder, IImageSession, ImageRequest} from '../types'
-import {loopbackDeviceScript, micChanges} from './audio'
-import type {IBundleStore} from './bundles'
+import {audioStep} from './audio-step'
+import {backupBundlePath, type IBundleStore} from './bundles'
 import type {Pin, ProvisionPins} from './constants'
-import {DISPLAY_CHANGES, displayStep} from './display'
-import {isolationDecision, ISOLATION_CHANGES, LAUNCH_ALLOWANCE} from './isolation'
+import {DISPLAY_CHANGES, DISPLAY_INPUTS, displayStep} from './display'
+import {ISOLATE_INPUTS, isolateStep, isolationChanges, isolationRetry} from './isolate'
 import {logonStep} from './logon'
-import {switchFlag, type IPrlctl, type PrlChange, type PrlSharing, type PrlVm} from './prlctl'
-import {PROMPTS_CHANGES, promptsStep} from './prompts'
+import type {IPrlctl, PrlChange, PrlSharing, PrlVm} from './prlctl'
+import {PROMPTS_CHANGES, PROMPTS_INPUTS, promptsStep} from './prompts'
 import {provisionChanges, provisionInputs, provisionStep, type ProvisionHost} from './provision'
 import {parseGuestSnapshot, quiescent} from './quiescence'
 import {XFER_SHARE_NAME, type Share} from './share'
-import {signinStep} from './signin'
-import {runChecked, type IStepGuest} from './step-guest'
+import {signinGuide, signinStep} from './signin'
+import {runChecked, type IStepGuest, type StepOutcome} from './step-guest'
 import {parseWinStep, WIN_STEP_NAMES, WIN_STEPS, type WinStep} from './steps'
 import {planWarm, warmInputs, warmStep, type WarmPlan} from './warm'
 
@@ -33,7 +30,8 @@ export type WinImageDeps = {
   slots: ISlotStore
   // The exclusive lock of one base: one step at a time, and no clone of the base while a step runs.
   lockBase: (base: string) => AdmissionLock
-  owner: Owner | undefined
+  // Required: admission reclaims a base slot only by its owner, so a slot taken without one could never be freed.
+  owner: Owner
   signals: ISignalHost
   stateFile: string
   probe: (uuid: string) => {agentReady(): boolean}
@@ -53,13 +51,14 @@ export type WinImageDeps = {
   readSecrets: (names: readonly string[]) => string[]
 }
 
-type StepOutcome = {kind: 'done'; inputs: StepInputs} | {kind: 'skipped'; reason: string}
 type StepContext = {base: string; uuid: string; share: Share; guest: IStepGuest}
 type StepDefinition = {
   person: boolean
   window: boolean
   // prlctl set refuses a suspended VM, so a step with changes stops the base, applies them, and starts it cold.
   changes: (sharing: PrlSharing) => readonly PrlChange[]
+  // Read back after the first pass, still stopped: the changes that did not take, applied once more.
+  retry: (sharing: PrlSharing) => readonly PrlChange[]
   run: (context: StepContext) => Promise<StepOutcome>
 }
 
@@ -68,7 +67,6 @@ const BASE_PATTERN = /^pr-qa-base-win-([1-9]\d*)$/
 const AGENT_DEADLINE_MS = 5 * 60_000
 const AGENT_POLL_MS = 1000
 const SNAPSHOT_TIMEOUT_MS = 60_000
-const AUDIO_TIMEOUT_MS = 5 * 60_000
 const XFER_SHARE_ROOT = `\\\\Mac\\${XFER_SHARE_NAME}`
 const NO_CHANGES = (): readonly PrlChange[] => []
 
@@ -82,53 +80,6 @@ export const SNAPSHOT_SCRIPT = [
   "$vmOffered = @(net view '\\\\Mac' 2>$null | Select-String -Pattern '^(\\S+)\\s+Disk' | ForEach-Object { '\\\\Mac\\' + $_.Matches[0].Groups[1].Value })",
   '[Console]::Out.Write((@{tasks = $vmTasks; processes = $vmProcesses; shares = @($vmMapped + $vmOffered)} | ConvertTo-Json -Compress))'
 ].join('\n')
-
-const MIC_ALLOW_KEY = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone'
-// The machine switch must be Allow, or no clone can grant Chrome the microphone. Each clone sets its own per-user switches.
-export const MIC_ALLOW_SCRIPT = [
-  "$ErrorActionPreference = 'Stop'",
-  `if (-not (Test-Path -LiteralPath '${MIC_ALLOW_KEY}')) { New-Item -Path '${MIC_ALLOW_KEY}' -Force | Out-Null }`,
-  `Set-ItemProperty -LiteralPath '${MIC_ALLOW_KEY}' -Name 'Value' -Value 'Allow' -Type String`
-].join('\n')
-
-const driverInstallScript = (dir: string, driver: Pin): string =>
-  [
-    "$ErrorActionPreference = 'Stop'",
-    "$vmDriverDir = Join-Path $env:TEMP 'vm-loopback-driver'",
-    'Remove-Item -LiteralPath $vmDriverDir -Recurse -Force -ErrorAction SilentlyContinue',
-    `Expand-Archive -LiteralPath '${dir}\\${driver.file}' -DestinationPath $vmDriverDir -Force`,
-    "pnputil /add-driver (Join-Path $vmDriverDir '*.inf') /subdirs /install",
-    `if (@(0, 3010) -notcontains $LASTEXITCODE) { [Console]::Error.WriteLine("vm: pnputil exited $LASTEXITCODE"); exit ${EXIT.unavailable} }`,
-    'Remove-Item -LiteralPath $vmDriverDir -Recurse -Force'
-  ].join('\n')
-
-const hasSwitchFlag = (name: string): boolean => {
-  try {
-    switchFlag(name, false)
-    return true
-  } catch {
-    return false
-  }
-}
-
-// Shared Applications/enabled has no prlctl set flag, and no config.pvs key for it was found (see the Task 17 report).
-// A switch like it stays an open finding in the log, and anything else left on fails the step.
-export function isolationFindings(sharing: PrlSharing): {open: string[]; refused: string[]} {
-  const decision = isolationDecision(sharing, LAUNCH_ALLOWANCE)
-  const enabled = decision.ok ? [] : decision.enabled
-  const unsettable = (entry: string) => Object.hasOwn(sharing.switches, entry) && !hasSwitchFlag(entry)
-  return {open: enabled.filter(unsettable), refused: enabled.filter(entry => !unsettable(entry))}
-}
-
-export const isolationChanges = (sharing: PrlSharing): PrlChange[] => [
-  ...sharing.hostShares.filter(share => share.name !== XFER_SHARE_NAME).map((share): PrlChange => ({kind: 'share-remove', name: share.name})),
-  ...ISOLATION_CHANGES,
-  ...micChanges(DEFAULT_AUDIO)
-]
-
-const shortHash = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 16)
-// A switch added to the list changes this input, so the planner runs isolate again on every base.
-export const ISOLATE_INPUTS: StepInputs = {switches: shortHash(JSON.stringify(ISOLATION_CHANGES))}
 
 const done = (inputs: StepInputs = {}): StepOutcome => ({kind: 'done', inputs})
 
@@ -145,50 +96,30 @@ function slotOf(base: string): number {
 }
 
 export function winImage(deps: WinImageDeps): IImageBuilder {
-  const audio = async ({share, guest}: StepContext): Promise<StepOutcome> => {
-    runChecked(guest, {body: MIC_ALLOW_SCRIPT, token: 'elevated', cwd: 'home', timeoutMs: AUDIO_TIMEOUT_MS}, 'allowing the microphone in the base')
-    const driver = deps.loopbackDriver
-    if (driver === undefined) return {kind: 'skipped', reason: 'no loopback driver pinned'}
-    const dir = join(share.hostDir, 'audio')
-    try {
-      mkdirSync(dir, {recursive: true})
-      const sum = await deps.provisionHost.download(driver.url, join(dir, driver.file))
-      if (sum !== driver.sha256) throw new VmError(`the download ${driver.url} has SHA-256 ${sum}, not the pinned ${driver.sha256}, so vm installs nothing`, EXIT.dataErr)
-      runChecked(guest, {body: driverInstallScript(`${share.guestUnc}\\audio`, driver), token: 'elevated', cwd: 'home', timeoutMs: AUDIO_TIMEOUT_MS}, 'installing the loopback driver')
-      runChecked(guest, {body: loopbackDeviceScript(DEFAULT_AUDIO).text, token: 'elevated', cwd: 'home', timeoutMs: AUDIO_TIMEOUT_MS}, 'disabling the loopback input')
-      return done({driver: driver.version})
-    } finally {
-      rmSync(dir, {recursive: true, force: true})
-    }
-  }
-
-  const isolate = async ({uuid}: StepContext): Promise<StepOutcome> => {
-    const findings = isolationFindings(deps.prlctl.sharing(uuid))
-    if (findings.refused.length > 0) throw new VmError(`the base still shares ${findings.refused.join(', ')} after the isolate changes`, EXIT.unavailable)
-    findings.open.forEach(entry => deps.log(`open finding: ${entry} is on, and prlctl has no flag to turn it off`))
-    return done(ISOLATE_INPUTS)
-  }
-
   const definitionFor = (step: WinStep, request: ImageRequest, warm: WarmPlan | undefined): StepDefinition => {
-    const plain = (run: StepDefinition['run'], changes: StepDefinition['changes'] = NO_CHANGES): StepDefinition => ({person: false, window: false, changes, run})
+    const plain = (run: StepDefinition['run'], changes: StepDefinition['changes'] = NO_CHANGES): StepDefinition => ({person: false, window: false, changes, retry: NO_CHANGES, run})
     switch (step) {
       case 'provision':
+        if (request.profile.provisionFiles.length > 0)
+          throw new VmError('vm does not copy provision files into a win base yet; remove the provision files that apply to win from the vm profile', EXIT.config)
         return plain(
           async ({uuid, share, guest}) => done(await provisionStep({prlctl: deps.prlctl, host: deps.provisionHost, clock: deps.clock, sleep: deps.sleep, log: deps.log, pins: deps.pins}, uuid, share, guest)),
           sharing => provisionChanges(sharing, deps.xferRoot)
         )
       case 'isolate':
-        return plain(isolate, isolationChanges)
+        return {...plain(async ({uuid}) => done(isolateStep(deps.prlctl, uuid)), isolationChanges), retry: isolationRetry}
       case 'display':
-        return plain(async ({guest}) => (displayStep(guest), done()), () => DISPLAY_CHANGES)
+        return plain(async ({guest}) => (displayStep(guest), done(DISPLAY_INPUTS)), () => DISPLAY_CHANGES)
       case 'logon':
         return plain(async ({guest}) => (logonStep(guest), done()))
       case 'prompts':
-        return plain(async ({guest}) => (promptsStep(guest), done()), () => PROMPTS_CHANGES)
+        return plain(async ({guest}) => (promptsStep(guest), done(PROMPTS_INPUTS)), () => PROMPTS_CHANGES)
       case 'audio':
-        return plain(audio)
-      case 'signin':
-        return {person: true, window: true, changes: NO_CHANGES, run: async ({guest}) => (await signinStep(deps, guest, request.profile.signin), done())}
+        return plain(async ({share, guest}) => audioStep({download: deps.provisionHost.download, driver: deps.loopbackDriver}, share, guest))
+      case 'signin': {
+        const guide = signinGuide(request.profile.signin)
+        return {person: true, window: true, changes: NO_CHANGES, retry: NO_CHANGES, run: async ({guest}) => (await signinStep(deps, guest, guide), done())}
+      }
       case 'warm':
         if (warm === undefined) throw new VmError('the warm step needs a checkout and a warm step in the vm profile', EXIT.usage)
         return plain(async ({base, uuid, guest}) => done(warmStep(deps, base, uuid, guest, warm, request.profile.worktreePaths)))
@@ -201,6 +132,9 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
     const vm = deps.prlctl.list().find(candidate => candidate.name === base)
     if (vm === undefined) throw new VmError(`Parallels has no VM named ${base}`, EXIT.noInput)
     if (vm.state !== 'suspended' && vm.state !== 'stopped') throw new VmError(`${base} is ${vm.state}; an image step starts only from a suspended or stopped base`, EXIT.inUse)
+    const left = deps.bundles.backups(vm.home)
+    if (left.length > 0)
+      throw new VmError(`an earlier image step left a copy of ${base} at ${left.join(', ')}; check which bundle to keep, remove the other, then run the step again`, EXIT.inUse)
     return vm
   }
 
@@ -213,19 +147,23 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
     }
   }
 
-  const boot = async (vm: PrlVm, changes: readonly PrlChange[], window: boolean): Promise<void> => {
-    if (changes.length === 0) {
-      if (vm.state === 'suspended') deps.prlctl.resume(vm.uuid, window)
-      else deps.prlctl.start(vm.uuid, window)
-    } else {
-      if (vm.state === 'suspended') {
-        deps.prlctl.resume(vm.uuid, false)
-        await waitForAgent(vm.uuid)
-        deps.prlctl.stop(vm.uuid, 'graceful')
-      }
-      changes.forEach(change => deps.prlctl.set(vm.uuid, change))
-      deps.prlctl.start(vm.uuid, window)
+  const configure = async (vm: PrlVm, definition: StepDefinition, changes: readonly PrlChange[]): Promise<void> => {
+    if (vm.state === 'suspended') {
+      deps.prlctl.resume(vm.uuid, false)
+      await waitForAgent(vm.uuid)
+      deps.prlctl.stop(vm.uuid, 'graceful')
     }
+    changes.forEach(change => deps.prlctl.set(vm.uuid, change))
+    definition.retry(deps.prlctl.sharing(vm.uuid)).forEach(change => deps.prlctl.set(vm.uuid, change))
+  }
+
+  const boot = async (vm: PrlVm, definition: StepDefinition): Promise<void> => {
+    const changes = definition.changes(deps.prlctl.sharing(vm.uuid))
+    if (changes.length > 0) {
+      await configure(vm, definition, changes)
+      deps.prlctl.start(vm.uuid, definition.window)
+    } else if (vm.state === 'suspended') deps.prlctl.resume(vm.uuid, definition.window)
+    else deps.prlctl.start(vm.uuid, definition.window)
     await waitForAgent(vm.uuid)
   }
 
@@ -246,24 +184,38 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
     deps.prlctl.register(vm.home)
   }
 
+  const restoreFailure = (base: string, backup: string, restoreError: unknown): string =>
+    `restoring ${base} failed: ${errorText(restoreError)}. The copy from before the step is at ${backup}`
+
   const restoreAfter = (base: string, vm: PrlVm, backup: string, failure: unknown): VmError => {
     try {
       restore(vm, backup)
     } catch (restoreError) {
-      return new VmError(`${errorText(failure)}. Restoring ${base} also failed: ${errorText(restoreError)}. The copy from before the step is at ${backup}`, EXIT.software, {
-        cause: failure
-      })
+      return new VmError(`${errorText(failure)}. ${restoreFailure(base, backup, restoreError)}`, EXIT.software, {cause: failure})
     }
     return failure instanceof VmError ? failure : new VmError(errorText(failure), EXIT.software, {cause: failure})
   }
 
-  const steppedBase = async (base: string, step: WinStep, definition: StepDefinition): Promise<void> => {
+  // The process ends inside the signal listener, so no finally below it runs: the listener restores the base and frees
+  // the slot itself. The flock ends with the process.
+  const steppedBase = async (base: string, step: WinStep, definition: StepDefinition, releaseSlot: () => void): Promise<void> => {
     const vm = findBase(base)
-    const backup = `${vm.home}.backup-${process.pid}`
+    const backup = backupBundlePath(vm.home, process.pid)
     deps.bundles.copyOnWrite(vm.home, backup)
-    const stopListening = onTeardownSignal(deps.signals, () => restore(vm, backup))
+    const interrupted = {restored: false}
+    const stopListening = onTeardownSignal(deps.signals, () => {
+      interrupted.restored = true
+      try {
+        restore(vm, backup)
+      } catch (restoreError) {
+        deps.log(restoreFailure(base, backup, restoreError))
+      } finally {
+        releaseSlot()
+      }
+    })
     try {
-      await boot(vm, definition.changes(deps.prlctl.sharing(vm.uuid)), definition.window)
+      await boot(vm, definition)
+      await deps.signals.checkpoint()
       const share = deps.share(base)
       const guest = deps.guest(vm.uuid, share)
       const outcome = await definition.run({base, uuid: vm.uuid, share, guest})
@@ -273,6 +225,7 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
       if (outcome.kind === 'done') recordMarker(base, step, {at: deps.now().toISOString(), inputs: outcome.inputs}, deps.stateFile)
       else deps.log(`skipping ${step}: ${outcome.reason}`)
     } catch (error) {
+      if (interrupted.restored) throw error
       throw restoreAfter(base, vm, backup, error)
     } finally {
       stopListening()
@@ -280,13 +233,14 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
     deps.bundles.remove(backup)
   }
 
-  const withSlot = async (base: string, step: WinStep, body: () => Promise<void>): Promise<void> => {
-    const record: Slot = deps.owner === undefined ? {slot: slotOf(base), vm: base} : {slot: slotOf(base), vm: base, owner: deps.owner}
+  const withSlot = async (base: string, step: WinStep, body: (releaseSlot: () => void) => Promise<void>): Promise<void> => {
+    const record: Slot = {slot: slotOf(base), vm: base, owner: deps.owner}
     if (!deps.slots.take(record)) throw new VmError(`slot ${record.slot} is in use, so ${base} cannot run the ${step} step; stop the clone that holds the slot first`, EXIT.inUse)
+    const releaseSlot = () => deps.slots.release(record)
     try {
-      await body()
+      await body(releaseSlot)
     } finally {
-      deps.slots.release(record)
+      releaseSlot()
     }
   }
 
@@ -298,15 +252,15 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
     slotOf(base)
     const definition = definitionFor(step, request, warmPlanFor(step, request))
     if (definition.person && !deps.isTerminal()) throw new VmError(`the ${step} step needs a person at the VM window; run vm image ${step} win from a terminal`, EXIT.unavailable)
-    await deps.lockBase(base)(() => withSlot(base, step, () => steppedBase(base, step, definition)))
+    await deps.lockBase(base)(() => withSlot(base, step, releaseSlot => steppedBase(base, step, definition, releaseSlot)))
   }
 
   const currentInputs = ({checkout, profile}: ImageRequest): Partial<Record<WinStep, StepInputs>> => ({
     provision: provisionInputs(deps.pins),
     isolate: ISOLATE_INPUTS,
-    display: {},
+    display: DISPLAY_INPUTS,
     logon: {},
-    prompts: {},
+    prompts: PROMPTS_INPUTS,
     ...(deps.loopbackDriver === undefined ? {} : {audio: {driver: deps.loopbackDriver.version}}),
     ...(checkout === undefined || profile.warm === undefined ? {} : {warm: warmInputs(checkout, profile.warm)})
   })

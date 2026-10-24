@@ -12,6 +12,8 @@ export interface IBundleStore {
   // Removes the path and everything under it. A missing path is not an error.
   remove(path: string): void
   partials(dir: string): string[]
+  // The copies an image step made of bundle, named <bundle>.backup-<pid>. A missing directory lists nothing.
+  backups(bundle: string): string[]
   readConfig(bundle: string): string
   writeConfig(bundle: string, configXml: string): void
 }
@@ -20,6 +22,13 @@ const PARTIAL_PATTERN = /\.pvm\.partial-\d+$/
 const CONFIG_FILE = 'config.pvs'
 // Not measured: cp -c clones the files on APFS, so the copy time grows with the file count, not the disk size.
 export const BUNDLE_COPY_TIMEOUT_MS = 120_000
+
+export const backupBundlePath = (bundle: string, pid: number) => `${bundle}.backup-${pid}`
+const isBackupOf = (bundle: string, path: string): boolean => {
+  const prefix = basename(backupBundlePath(bundle, 0)).slice(0, -1)
+  const name = basename(path)
+  return dirname(path) === dirname(bundle) && name.startsWith(prefix) && /^\d+$/.test(name.slice(prefix.length))
+}
 
 export const partialBundlePath = (cloneDir: string, vm: string, pid: number) => join(cloneDir, `${vm}.pvm.partial-${pid}`)
 
@@ -77,6 +86,17 @@ function listPartials(dir: string): string[] {
   }
 }
 
+function listBackups(bundle: string): string[] {
+  try {
+    return readdirSync(dirname(bundle))
+      .map(name => join(dirname(bundle), name))
+      .filter(path => isBackupOf(bundle, path))
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return []
+    throw ioFailure('list', dirname(bundle), error)
+  }
+}
+
 function readConfigFile(bundle: string): string {
   const path = join(bundle, CONFIG_FILE)
   try {
@@ -101,6 +121,7 @@ export function createFileBundleStore(runner: Runner = run): IBundleStore {
     renameNew: renameExclusive,
     remove: removeTree,
     partials: listPartials,
+    backups: listBackups,
     readConfig: readConfigFile,
     writeConfig: writeConfigFile
   }
@@ -143,6 +164,7 @@ export function memoryBundleStore(): MemoryBundleStore {
     },
     remove: path => [...tree.keys()].filter(entry => isUnder(entry, path)).forEach(entry => tree.delete(entry)),
     partials: dir => [...tree.keys()].filter(path => dirname(path) === dir && PARTIAL_PATTERN.test(basename(path))),
+    backups: bundle => [...tree.keys()].filter(path => isBackupOf(bundle, path)),
     readConfig: configOf,
     writeConfig: (bundle, configXml) => void tree.set(bundle, {...filesOf(bundle), [CONFIG_FILE]: configXml}),
     seed: (path, files) => void tree.set(path, {...files}),

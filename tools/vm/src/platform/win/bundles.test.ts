@@ -121,6 +121,17 @@ for (const [label, makeWorld] of WORLDS) {
       expect(world.store.partials(world.root).sort()).toEqual([join(world.root, 'pr-qa-7-win.pvm.partial-41'), join(world.root, 'pr-qa-8-win.pvm.partial-9')])
     })
 
+    test('backups lists only the step copies of the one bundle', () => {
+      const world = makeWorld()
+      const bundle = join(world.root, 'pr-qa-base-win-1.pvm')
+      world.seedBundle(bundle, '<base/>')
+      world.seedBundle(`${bundle}.backup-41`, '<a/>')
+      world.seedBundle(join(world.root, 'pr-qa-base-win-2.pvm.backup-9'), '<b/>')
+      world.seedBundle(`${bundle}.backup-x`, '<c/>')
+      expect(world.store.backups(bundle)).toEqual([`${bundle}.backup-41`])
+      expect(world.store.backups(join(world.root, 'missing', 'x.pvm'))).toEqual([])
+    })
+
     test('partials of a missing directory is empty', () => {
       const world = makeWorld()
       expect(world.store.partials(join(world.root, 'missing'))).toEqual([])

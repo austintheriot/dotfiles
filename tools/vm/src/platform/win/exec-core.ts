@@ -3,6 +3,12 @@ import {z} from 'zod'
 import {EXIT, GUEST_CODE_OUT_OF_RANGE} from '../../config'
 import {VmError} from '../../errors'
 
+// PowerShell ends a single-quoted string at any of these five quote characters, and reads each one doubled as a literal quote.
+const PS_SINGLE_QUOTES = /['\u2018\u2019\u201A\u201B]/g
+
+// The one way vm puts host text into PowerShell code: a single-quoted literal, in which nothing expands.
+export const psLiteral = (text: string): string => `'${text.replace(PS_SINGLE_QUOTES, quote => quote + quote)}'`
+
 export type RunId = string & {readonly __runId: unique symbol}
 
 const RUN_ID_BYTES = 16

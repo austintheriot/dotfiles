@@ -1,5 +1,6 @@
 import type {PrlChange} from './prlctl'
-import {runChecked, type IStepGuest} from './step-guest'
+import {EXIT} from '../../config'
+import {contentInputs, runChecked, type IStepGuest} from './step-guest'
 
 export const SCREEN_WIDTH = 1680
 export const SCREEN_HEIGHT = 1050
@@ -35,19 +36,21 @@ public static class VmDisplay {
 '@
 $vmMode = New-Object VmDisplay+DEVMODE
 $vmMode.dmSize = [System.Runtime.InteropServices.Marshal]::SizeOf($vmMode)
-if (-not [VmDisplay]::EnumDisplaySettings($null, -1, [ref]$vmMode)) { [Console]::Error.WriteLine('vm: could not read the current display mode'); exit 69 }
+if (-not [VmDisplay]::EnumDisplaySettings($null, -1, [ref]$vmMode)) { [Console]::Error.WriteLine('vm: could not read the current display mode'); exit ${EXIT.unavailable} }
 $vmMode.dmPelsWidth = ${SCREEN_WIDTH}
 $vmMode.dmPelsHeight = ${SCREEN_HEIGHT}
 $vmMode.dmFields = 0x00180000
 $vmResult = [VmDisplay]::ChangeDisplaySettingsEx($null, [ref]$vmMode, [IntPtr]::Zero, 0x00000001, [IntPtr]::Zero)
-if ($vmResult -ne 0) { [Console]::Error.WriteLine("vm: Windows refused the ${SCREEN_WIDTH}x${SCREEN_HEIGHT} display mode (ChangeDisplaySettingsEx returned $vmResult)"); exit 69 }
+if ($vmResult -ne 0) { [Console]::Error.WriteLine("vm: Windows refused the ${SCREEN_WIDTH}x${SCREEN_HEIGHT} display mode (ChangeDisplaySettingsEx returned $vmResult)"); exit ${EXIT.unavailable} }
 $vmDesktop = 'HKCU:\\Control Panel\\Desktop'
 Set-ItemProperty -LiteralPath $vmDesktop -Name 'LogPixels' -Value ${LOGICAL_DPI_100_PERCENT} -Type DWord
 Set-ItemProperty -LiteralPath $vmDesktop -Name 'Win8DpiScaling' -Value 1 -Type DWord
 $vmCheck = New-Object VmDisplay+DEVMODE
 $vmCheck.dmSize = [System.Runtime.InteropServices.Marshal]::SizeOf($vmCheck)
 $null = [VmDisplay]::EnumDisplaySettings($null, -1, [ref]$vmCheck)
-if ($vmCheck.dmPelsWidth -ne ${SCREEN_WIDTH} -or $vmCheck.dmPelsHeight -ne ${SCREEN_HEIGHT}) { [Console]::Error.WriteLine("vm: the display is $($vmCheck.dmPelsWidth)x$($vmCheck.dmPelsHeight) after the change"); exit 69 }`
+if ($vmCheck.dmPelsWidth -ne ${SCREEN_WIDTH} -or $vmCheck.dmPelsHeight -ne ${SCREEN_HEIGHT}) { [Console]::Error.WriteLine("vm: the display is $($vmCheck.dmPelsWidth)x$($vmCheck.dmPelsHeight) after the change"); exit ${EXIT.unavailable} }`
+
+export const DISPLAY_INPUTS = contentInputs(DISPLAY_SCRIPT, DISPLAY_CHANGES)
 
 export function displayStep(guest: IStepGuest): void {
   runChecked(guest, {body: DISPLAY_SCRIPT, token: 'standard', cwd: 'home', timeoutMs: DISPLAY_TIMEOUT_MS}, `setting the ${SCREEN_WIDTH}x${SCREEN_HEIGHT} display`)

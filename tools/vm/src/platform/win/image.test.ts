@@ -8,13 +8,15 @@ import {EXIT} from '../../config'
 import {VmError} from '../../errors'
 import {readBaseImageState} from '../../image/host-state'
 import {createMemorySlots} from '../../test-support/memory-leases'
-import {createFakeSignals} from '../../test-support/signal-host'
+import {createFakeSignals, SignalExit} from '../../test-support/signal-host'
 import type {ImageProfile, ImageRequest} from '../types'
 import {memoryBundleStore, type MemoryBundleStore} from './bundles'
 import type {Pin, ProvisionPins} from './constants'
 import type {RunOutput} from './exec'
 import {fakePrlctl, fakeVm, memoryGuest, type FakeBundle, type GuestProgram, type IFakeDisk} from './fake-prlctl'
+import {DISPLAY_INPUTS} from './display'
 import {winImage, SNAPSHOT_SCRIPT, type WinImageDeps} from './image'
+import {PROMPTS_INPUTS} from './prompts'
 import {LOGON_READ_SCRIPT} from './logon'
 import {PWSH_EXIT_FILE, provisionInputs} from './provision'
 import type {PrlSharing} from './prlctl'
@@ -65,6 +67,8 @@ type WorldOptions = {
   slotHeld?: boolean
   programs?: Readonly<Record<string, GuestProgram>>
   switches?: Readonly<Record<string, boolean>>
+  stickySwitches?: readonly string[]
+  failRestore?: boolean
 }
 
 function setup(options: WorldOptions = {}) {
@@ -79,7 +83,7 @@ function setup(options: WorldOptions = {}) {
   const base = fakeVm({name: BASE, state: 'suspended', home: BASE_HOME, sharing})
   const share: Share = {hostDir: join(xferRoot, BASE), guestUnc: `\\\\Mac\\${XFER_SHARE_NAME}\\${BASE}`}
   mkdirSync(share.hostDir, {recursive: true})
-  const prlctl = fakePrlctl([base], {disk: diskOver(store, sharing), guest: memoryGuest({programs: options.programs ?? {}})})
+  const prlctl = fakePrlctl([base], {disk: diskOver(store, sharing), guest: memoryGuest({programs: options.programs ?? {}}), ignoreFirstSwitchSet: options.stickySwitches ?? []})
   const guestState: GuestState = {
     registry: new Map([
       ['AutoAdminLogon', '1'],
@@ -119,7 +123,9 @@ function setup(options: WorldOptions = {}) {
   const downloads = options.downloads ?? {pwsh: 'pwsh', git: 'git', node: 'node', chrome: 'chrome', ffmpeg: 'ffmpeg'}
   const deps: WinImageDeps = {
     prlctl,
-    bundles: store,
+    bundles: options.failRestore === true ? {...store, renameNew: () => {
+        throw new VmError('the rename was refused', EXIT.ioErr)
+      }} : store,
     slots: slots.store,
     lockBase,
     owner: {pid: 4242, started: 'Sat Oct 24 08:00:00 2026'},
@@ -165,6 +171,7 @@ function setup(options: WorldOptions = {}) {
     share,
     guestState,
     slots,
+    signals,
     locks,
     logs,
     runStep: (step: string, request: ImageRequest = REQUEST) => image.runStep(BASE, step, request),
@@ -279,14 +286,32 @@ describe('winImage', () => {
     expect(world.markers().audio?.inputs).toEqual({driver: 'cable-1'})
   })
 
-  test('isolate turns off every switch prlctl can set and names the one it cannot as an open finding', async () => {
-    const world = setup({switches: {'Shared Applications/enabled': true, 'Shared Profile/enabled': true, 'USB and Bluetooth/Automatic sharing gamepads': true}})
+  test('isolate turns off every switch it can set and records its marker', async () => {
+    const world = setup({switches: {'Shared Profile/enabled': true, 'USB and Bluetooth/Automatic sharing gamepads': true}})
     await world.runStep('isolate')
     const uuid = world.prlctl.list()[0]?.uuid ?? ''
-    expect(world.prlctl.sharing(uuid).switches).toMatchObject({'Shared Applications/enabled': true, 'Shared Profile/enabled': false, 'USB and Bluetooth/Automatic sharing gamepads': false})
-    expect(world.logs.some(line => line.includes('open finding') && line.includes('Shared Applications/enabled'))).toBe(true)
+    expect(world.prlctl.sharing(uuid).switches).toMatchObject({'Shared Profile/enabled': false, 'USB and Bluetooth/Automatic sharing gamepads': false})
     expect(world.baseState()).toBe('suspended')
     expect(world.markers().isolate).toBeDefined()
+  })
+
+  test('isolate sets a switch again when the first change left it on, as measured for gamepads', async () => {
+    const gamepads = 'USB and Bluetooth/Automatic sharing gamepads'
+    const world = setup({switches: {[gamepads]: true}, stickySwitches: [gamepads]})
+    await world.runStep('isolate')
+    const uuid = world.prlctl.list()[0]?.uuid ?? ''
+    expect(world.prlctl.sharing(uuid).switches[gamepads]).toBe(false)
+    expect(world.markers().isolate).toBeDefined()
+  })
+
+  test('isolate fails with exit 78 and names Shared Applications/enabled while it is on, and restores the base', async () => {
+    const world = setup({switches: {'Shared Applications/enabled': true, 'Shared Profile/enabled': true}})
+    const error = await failure(() => world.runStep('isolate'))
+    expect(error.exitCode).toBe(EXIT.config)
+    expect(error.message).toContain('Shared Applications/enabled is on, prlctl has no flag for it, and vm up refuses a base with it on')
+    expect(world.baseState()).toBe('suspended')
+    expect(world.backups()).toEqual([])
+    expect(world.markers().isolate).toBeUndefined()
   })
 
   test('provision refuses a download whose SHA-256 differs from the pin and restores the base', async () => {
@@ -333,5 +358,67 @@ describe('winImage', () => {
     expect(execs.some(exec => exec.stdin.includes('NPM_TOKEN-value'))).toBe(true)
     expect(world.scriptsRun().some(body => body.includes('NPM_TOKEN-value'))).toBe(false)
     expect(execs.every(exec => !exec.argv.join(' ').includes('NPM_TOKEN-value'))).toBe(true)
+  })
+
+  test('display and prompts record a hash of their scripts and settings, so an edit runs them again', async () => {
+    const world = setup()
+    await world.runStep('display')
+    await world.runStep('prompts')
+    expect(world.markers().display?.inputs).toEqual(DISPLAY_INPUTS)
+    expect(world.markers().prompts?.inputs).toEqual(PROMPTS_INPUTS)
+    expect(Object.keys(DISPLAY_INPUTS).length).toBeGreaterThan(0)
+    expect(Object.keys(PROMPTS_INPUTS).length).toBeGreaterThan(0)
+  })
+
+  test('a signal during a step restores the base, releases the slot, and exits 130', async () => {
+    const world = setup({handlers: [run => void (run.body.includes('ChangeDisplaySettingsEx') && world.signals.pending.push('SIGINT'))]})
+    const thrown = await world.runStep('display').then(
+      () => undefined,
+      (error: unknown) => error
+    )
+    expect(thrown).toBeInstanceOf(SignalExit)
+    expect(world.signals.exits).toEqual([130])
+    expect(world.baseState()).toBe('suspended')
+    expect(world.baseDisk()).toBe('original')
+    expect(world.backups()).toEqual([])
+    expect(world.slots.files.size).toBe(0)
+    expect(world.markers().display).toBeUndefined()
+  })
+
+  test('refuses a step while a copy from an earlier run exists, and names its path', async () => {
+    const world = setup()
+    world.store.seed(`${BASE_HOME}.backup-77`, {'config.pvs': FIXTURE})
+    const error = await failure(() => world.runStep('logon'))
+    expect(error.exitCode).toBe(EXIT.inUse)
+    expect(error.message).toContain(`${BASE_HOME}.backup-77`)
+    expect(world.scriptsRun()).toEqual([])
+  })
+
+  test('provision refuses a profile with provision files for win, before it touches the base', async () => {
+    const world = setup()
+    const error = await failure(() => world.runStep('provision', {checkout: undefined, profile: {...PROFILE, provisionFiles: [{host: '/tmp/a', guest: 'C:\\a'}]}}))
+    expect(error.exitCode).toBe(EXIT.config)
+    expect(world.scriptsRun()).toEqual([])
+    expect(world.backups()).toEqual([])
+  })
+
+  test('signin refuses a tab that holds a double quote, before it touches the base', async () => {
+    const world = setup({terminal: true})
+    const error = await failure(() => world.runStep('signin', {checkout: undefined, profile: {...PROFILE, signin: {tabs: ['https://example.com/"x'], steps: []}}}))
+    expect(error.exitCode).toBe(EXIT.config)
+    expect(world.scriptsRun()).toEqual([])
+    expect(world.backups()).toEqual([])
+  })
+
+  test('a signal whose restore fails prints the path of the copy, releases the slot, and still exits 130', async () => {
+    const world = setup({failRestore: true, handlers: [run => void (run.body.includes('ChangeDisplaySettingsEx') && world.signals.pending.push('SIGINT'))]})
+    const thrown = await world.runStep('display').then(
+      () => undefined,
+      (error: unknown) => error
+    )
+    expect(thrown).toBeInstanceOf(SignalExit)
+    expect(world.signals.exits).toEqual([130])
+    expect(world.logs.some(line => line.includes('the rename was refused') && line.includes(`${BASE_HOME}.backup-${process.pid}`))).toBe(true)
+    expect(world.slots.files.size).toBe(0)
   })
 })

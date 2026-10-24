@@ -4,17 +4,19 @@ import {EXIT} from '../../config'
 import {VmError} from '../../errors'
 import type {StepInputs} from '../../image/steps'
 import {GUEST_FFMPEG_PATH} from './capture-core'
-import {NODE_EXE, PLAYWRIGHT_MCP_CLI} from './chrome-policy'
+import {BROWSER_OUTPUT_DIR, CHROME_PROFILE_DIR, NODE_EXE, PLAYWRIGHT_MCP_CLI} from './chrome-policy'
 import {PLAYWRIGHT_MCP_VERSION, type Pin, type ProvisionPins, type UnverifiedPin} from './constants'
 import {LAUNCHER_PATH} from './exec'
 import type {BuiltWinTool, WinToolName} from './guest-tools'
 import type {IPrlctl, PrlChange, PrlSharing} from './prlctl'
 import {XFER_SHARE_NAME, type Share} from './share'
+import {psLiteral} from './exec-core'
 import {runChecked, type IStepGuest} from './step-guest'
 
 export const PWSH_EXIT_FILE = 'pwsh-exit'
 const PROVISION_DIR = 'provision'
 const BOOTSTRAP_FILE = 'bootstrap.ps1'
+export const PWSH_INSTALL_FILE = 'install-pwsh.ps1'
 const GUEST_TOOLS_DIR = 'C:\\ProgramData\\vm'
 const PLAYWRIGHT_PREFIX = 'C:\\ProgramData\\vm\\playwright-mcp'
 const NPM_CMD = 'C:\\Program Files\\nodejs\\npm.cmd'
@@ -54,8 +56,6 @@ export const provisionInputs = (pins: ProvisionPins): StepInputs => ({
 export const provisionChanges = (sharing: PrlSharing, xferRoot: string): PrlChange[] =>
   sharing.hostShares.some(share => share.name === XFER_SHARE_NAME) ? [] : [{kind: 'share-add', name: XFER_SHARE_NAME, path: xferRoot}]
 
-const psLiteral = (text: string): string => `'${text.replaceAll("'", "''")}'`
-
 async function fetchPin(deps: ProvisionDeps, pin: Pin | UnverifiedPin, dir: string): Promise<void> {
   const sum = await deps.host.download(pin.url, join(dir, pin.file))
   if (pin.sha256 === undefined) {
@@ -65,17 +65,41 @@ async function fetchPin(deps: ProvisionDeps, pin: Pin | UnverifiedPin, dir: stri
   if (sum !== pin.sha256) throw new VmError(`the download ${pin.url} has SHA-256 ${sum}, not the pinned ${pin.sha256}, so vm installs nothing`, EXIT.dataErr)
 }
 
+// The elevated launcher runs from this folder, so Users may read and run here but not write: a warm install runs npm
+// lifecycle scripts with the standard token. Chrome, run by the desktop user, writes only its own two folders.
+const lockDownToolsDir = (): string[] => [
+  `icacls ${psLiteral(GUEST_TOOLS_DIR)} /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' 'Users:(OI)(CI)RX' | Out-Null`,
+  `if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('vm: icacls could not limit ${GUEST_TOOLS_DIR}'); exit ${EXIT.unavailable} }`,
+  '$vmUser = (Get-CimInstance Win32_ComputerSystem).UserName',
+  `if (-not $vmUser) { [Console]::Error.WriteLine('vm: no desktop user is signed in to own the Chrome folders'); exit ${EXIT.unavailable} }`,
+  `foreach ($vmFolder in @(${psLiteral(CHROME_PROFILE_DIR)}, ${psLiteral(BROWSER_OUTPUT_DIR)})) {`,
+  '  New-Item -ItemType Directory -Force -Path $vmFolder | Out-Null',
+  "  icacls $vmFolder /grant:r ($vmUser + ':(OI)(CI)M') | Out-Null",
+  `  if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('vm: icacls could not give the desktop user ' + $vmFolder); exit ${EXIT.unavailable} }`,
+  '}'
+]
+
 // Runs in Windows PowerShell 5.1 as SYSTEM through prlctl exec, the one path into a guest without pwsh 7 and the launcher.
-// prlctl exec is bounded to 30 s, so the pwsh MSI install runs detached and writes its exit code to the share for the host to poll.
-const bootstrapScript = (unc: string, pwsh: Pin): string => {
+// prlctl exec is bounded to 30 s, so the pwsh MSI install runs detached from its own script file and writes its exit code
+// to the share for the host to poll. Every path in both scripts is a single-quoted literal, so nothing expands early.
+export const bootstrapScript = (unc: string, pwsh: Pin): string => {
   const dir = `${unc}\\${PROVISION_DIR}`
   return [
     "$ErrorActionPreference = 'Stop'",
     `New-Item -ItemType Directory -Force -Path ${psLiteral(GUEST_TOOLS_DIR)} | Out-Null`,
+    ...lockDownToolsDir(),
     `Get-ChildItem -LiteralPath ${psLiteral(dir)} -Filter 'vm-*.exe' | Copy-Item -Destination ${psLiteral(GUEST_TOOLS_DIR)} -Force`,
     `if (-not (Test-Path -LiteralPath ${psLiteral(LAUNCHER_PATH)})) { [Console]::Error.WriteLine('vm: the launcher did not reach ${GUEST_TOOLS_DIR}'); exit ${EXIT.unavailable} }`,
-    `$vmInstall = "$process = Start-Process -FilePath msiexec.exe -ArgumentList @('/i', '${dir}\\${pwsh.file}', '/qn', '/norestart') -Wait -PassThru; Set-Content -LiteralPath '${dir}\\${PWSH_EXIT_FILE}' -Value $process.ExitCode"`,
-    "Start-Process -FilePath powershell.exe -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-Command', $vmInstall) -WindowStyle Hidden"
+    `if (-not (Test-Path -LiteralPath ${psLiteral(`${dir}\\${pwsh.file}`)})) { [Console]::Error.WriteLine('vm: the PowerShell 7 package is not in the share'); exit ${EXIT.unavailable} }`,
+    `Start-Process -FilePath powershell.exe -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ${psLiteral(`${dir}\\${PWSH_INSTALL_FILE}`)}) -WindowStyle Hidden`
+  ].join('\n')
+}
+
+export const pwshInstallScript = (unc: string, pwsh: Pin): string => {
+  const dir = `${unc}\\${PROVISION_DIR}`
+  return [
+    `$vmProcess = Start-Process -FilePath msiexec.exe -ArgumentList @('/i', ${psLiteral(`${dir}\\${pwsh.file}`)}, '/qn', '/norestart') -Wait -PassThru`,
+    `Set-Content -LiteralPath ${psLiteral(`${dir}\\${PWSH_EXIT_FILE}`)} -Value $vmProcess.ExitCode`
   ].join('\n')
 }
 
@@ -151,6 +175,7 @@ export async function provisionStep(deps: ProvisionDeps, uuid: string, share: Sh
     mkdirSync(dir, {recursive: true})
     await deps.host.buildTools(dir)
     for (const pin of [deps.pins.pwsh, deps.pins.git, deps.pins.node, deps.pins.chrome, deps.pins.ffmpeg]) await fetchPin(deps, pin, dir)
+    writeFileSync(join(dir, PWSH_INSTALL_FILE), pwshInstallScript(share.guestUnc, deps.pins.pwsh))
     writeFileSync(join(dir, BOOTSTRAP_FILE), bootstrapScript(share.guestUnc, deps.pins.pwsh))
     bootstrap(deps, uuid, share)
     await waitForPwsh(deps, join(dir, PWSH_EXIT_FILE))

@@ -8,6 +8,7 @@ import type {WarmConfig} from '../../profile-core'
 import type {IGuest} from '../types'
 import type {IPrlctl} from './prlctl'
 import {WORKTREE_SCRIPT} from './provision'
+import {psLiteral} from './exec-core'
 import {runChecked, type IStepGuest} from './step-guest'
 
 type Install = WarmConfig['installs'][number]
@@ -22,8 +23,6 @@ const INSTALL_TIMEOUT_MS = 30 * 60_000
 const CLEAN_TIMEOUT_MS = 5 * 60_000
 
 const sha256 = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex')
-const psLiteral = (text: string): string => `'${text.replaceAll("'", "''")}'`
-
 function dueInstalls(checkout: string, warm: WarmConfig): Install[] {
   const missing = warm.installs.find(install => install.required && !existsSync(join(checkout, install.lockfile)))
   if (missing !== undefined) throw new VmError(`no ${missing.lockfile} in ${checkout}`, EXIT.noInput)
@@ -53,6 +52,7 @@ const REMOVE_SECRETS = `Remove-Item -LiteralPath ${psLiteral(SECRETS_PATH)} -For
 
 const pwshArgv = (command: string): string[] => [GUEST_PWSH, '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command]
 
+// The message quotes the profile command as a single-quoted literal: a $env:NAME in it must not expand to a secret.
 export const installsScript = (installs: readonly Install[], secretNames: readonly string[]): string =>
   [
     "$ErrorActionPreference = 'Stop'",
@@ -66,7 +66,7 @@ export const installsScript = (installs: readonly Install[], secretNames: readon
     ...installs.flatMap(install => [
       `Set-Location -LiteralPath (Join-Path $vmRoot ${psLiteral(install.dir)})`,
       install.command,
-      `if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine("vm: ${install.command.replaceAll('"', '`"')} exited $LASTEXITCODE"); exit ${EXIT.unavailable} }`
+      `if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine(${psLiteral(`vm: ${install.command} exited `)} + $LASTEXITCODE); exit ${EXIT.unavailable} }`
     ])
   ].join('\n')
 

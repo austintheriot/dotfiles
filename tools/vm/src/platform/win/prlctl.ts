@@ -70,10 +70,7 @@ const PrlEntry = z
 type PrlEntry = z.infer<typeof PrlEntry>
 
 const HostShare = z.object({path: z.string(), mode: z.string()}).passthrough()
-const HardwareDevice = z
-  .object({enabled: z.boolean().optional(), state: z.string().optional(), mac: z.string().optional(), mixer: z.string().optional(), type: z.string().optional()})
-  .passthrough()
-
+const DeviceFields = z.record(z.unknown())
 const PRL_STATES = new Map<string, PrlState>([
   ['stopped', 'stopped'],
   ['running', 'running'],
@@ -81,31 +78,78 @@ const PRL_STATES = new Map<string, PrlState>([
   ['paused', 'paused']
 ])
 
-// Deny by default: the parser walks every field of the read-back, so a switch that a later Parallels adds in any section, at
-// any depth, or as a number, is reported. Only these fields stay out: identity fields, the sections parsed on their own, and
-// the settings measured in Task 11 that are on in the base and share nothing with the host.
-const IDENTITY_FIELDS = new Set(['ID', 'Name', 'Description', 'Type', 'State', 'OS', 'Template', 'Uptime', 'Home path', 'Home', 'Hardware'])
-const NOT_SHARING = new Set([
-  'Coherence/Auto-switch to full screen',
-  'EFI Secure boot',
-  'Fullscreen/Activate spaces on click',
-  'Fullscreen/Gamma control',
-  'Fullscreen/Scale view mode',
-  'GuestTools/state',
-  'Modality/Capture mouse clicks',
-  'Modality/Show on all spaces ',
-  'Modality/Stay on top',
-  'Mouse and Keyboard/Smooth scrolling',
-  'Optimization/Adaptive hypervisor',
-  'Optimization/Disabled Windows logo',
-  'Optimization/Faster virtual machine',
-  'Optimization/Show battery status',
-  'Security/TPM enabled',
-  'Time Synchronization/enabled'
-])
-const OFF_WORDS = new Set(['off', 'no', 'false', '0', 'disabled', 'disconnected', 'none'])
-const ON_WORDS = new Set(['on', 'yes', 'true', '1', 'enabled', 'connected', 'unknown'])
-const STATE_FIELD = /enabled|connected|state|shar|sync/i
+// Deny by default: the parser walks every field of the read-back, Hardware included, so a switch that a later Parallels adds
+// in any section, at any depth, or with any value is reported. A leaf is off only when its value is an explicit off value.
+// Only these fields stay out: scalar identity fields, the fields the share and device checks read, and the excluded paths.
+const IDENTITY_FIELDS = new Set(['ID', 'Name', 'Description', 'Type', 'State', 'OS', 'Template', 'Uptime', 'Home path', 'Home'])
+const OFF_VALUES = new Set(['off', 'false', '0', 'disabled', 'none', 'no', ''])
+// Each path names a setting measured in Task 11 that shares nothing with the host. In a path, # stands for any index.
+export const NOT_SHARING: Readonly<Record<string, string>> = {
+  'BIOS type': 'the guest firmware type, read only',
+  'Boot order': 'the guest boot device order',
+  'Coherence/Auto-switch to full screen': 'a window mode on the host screen, no data crosses',
+  'EFI Secure boot': 'guest firmware signature checks',
+  'Fullscreen/Activate spaces on click': 'a host window behavior, no data crosses',
+  'Fullscreen/Gamma control': 'lets the guest set the display gamma of its own window, no data crosses',
+  'Fullscreen/Scale view mode': 'how the guest window scales on the host screen',
+  'GuestTools/state': 'reports whether the guest tools are installed, read only',
+  'GuestTools/version': 'reports the guest tools version, read only',
+  'Modality/Capture mouse clicks': 'a host window behavior, no data crosses',
+  'Modality/Opacity (percentage)': 'the guest window opacity on the host screen',
+  'Modality/Show on all spaces ': 'a host window behavior, no data crosses (the trailing space is in the Parallels key)',
+  'Modality/Stay on top': 'a host window behavior, no data crosses',
+  'Mouse and Keyboard/Keyboard optimization mode': 'how host key presses reach the guest window, which they do anyway',
+  'Mouse and Keyboard/Smart mouse optimized for games': 'how host pointer moves reach the guest window, which they do anyway',
+  'Mouse and Keyboard/Smooth scrolling': 'how host scroll events reach the guest window, which they do anyway',
+  'Network/ipAddresses/#/ip': 'reports a guest IP address, read only',
+  'Network/ipAddresses/#/type': 'reports a guest IP address family, read only',
+  'Optimization/Adaptive hypervisor': 'host CPU scheduling for the VM',
+  'Optimization/Disabled Windows logo': 'hides the Windows logo at guest boot',
+  'Optimization/Faster virtual machine': 'host resource priority for the VM',
+  'Optimization/Hypervisor type': 'reports the hypervisor in use, read only',
+  'Optimization/Show battery status': 'shows the host battery level in the guest, which tells the guest nothing about the user',
+  'Security/TPM enabled': 'a virtual TPM inside the VM bundle, no host TPM access',
+  'Security/TPM type': 'the virtual TPM interface type',
+  'Startup and Shutdown/Autostop': 'what the VM does when the host shuts down',
+  'Startup and Shutdown/On shutdown': 'what the window does when the guest shuts down',
+  'Startup and Shutdown/On window close': 'what the VM does when its window closes',
+  'Startup and Shutdown/Startup view': 'the window mode at start, vm sets it on every start',
+  'Time Synchronization/enabled': 'the guest clock needs it, and Task 8 steps the clock through it',
+  'Time Synchronization/Interval (in seconds)': 'how often the guest clock syncs',
+  'Time Synchronization/Timezone synchronization disabled':
+    'inverted polarity: off means the host timezone IS synced to the guest, which tells the guest the host timezone only',
+  'Hardware/cdrom#/image': 'the VM disk image the virtual drive reads, the cdrom device check covers the drive',
+  'Hardware/cdrom#/port': 'the virtual bus port of the drive',
+  'Hardware/cpu/VT-x': 'nested virtualization inside the VM',
+  'Hardware/cpu/accl': 'the CPU acceleration level for the VM',
+  'Hardware/cpu/auto': 'automatic CPU count for the VM',
+  'Hardware/cpu/cpus': 'the virtual CPU count',
+  'Hardware/cpu/mode': 'the virtual CPU architecture',
+  'Hardware/cpu/type': 'the virtual CPU type',
+  'Hardware/hdd#/image': 'the VM disk image inside the bundle',
+  'Hardware/hdd#/online-compact': 'host-side compaction of the VM disk image',
+  'Hardware/hdd#/port': 'the virtual bus port of the disk',
+  'Hardware/hdd#/size': 'the virtual disk size',
+  'Hardware/hdd#/type': 'the virtual disk allocation type',
+  'Hardware/memory/auto': 'automatic memory size for the VM',
+  'Hardware/memory/size': 'the guest memory size',
+  'Hardware/memory_quota/auto': 'automatic host memory quota for the VM',
+  'Hardware/net#/card': 'the virtual network card model',
+  'Hardware/net#/mac': 'the guest MAC address, vm sets it',
+  'Hardware/net#/type': 'read by the device check, which refuses every type but shared',
+  'Hardware/sound#/mixer': 'read by the device check as the host microphone entry <kind>/input',
+  'Hardware/sound#/output': 'guest audio plays on the host speakers, output only, no host data enters the guest',
+  'Hardware/video/3d-acceleration': 'guest GPU acceleration',
+  'Hardware/video/adapter-type': 'the virtual display adapter model',
+  'Hardware/video/automatic-video-memory': 'automatic video memory size',
+  'Hardware/video/high-resolution': 'Retina resolution for the guest window',
+  'Hardware/video/high-resolution-in-guest': 'Retina resolution inside the guest',
+  'Hardware/video/native-scaling-in-guest': 'display scaling inside the guest',
+  'Hardware/video/size': 'the video memory size',
+  'Hardware/video/vertical-sync': 'display vertical sync'
+}
+// The device check reads enabled and state for every device kind, so they are not switches.
+const DEVICE_STATE_FIELDS = new Set(['enabled', 'state'])
 
 const parseJson = (text: string): unknown => {
   try {
@@ -135,13 +179,24 @@ const toVm = (entry: PrlEntry): PrlVm => ({
 // Expects the output of `prlctl list -a --info --json`.
 export const parsePrlList = (json: string): PrlVm[] => parseEntries(json).map(toVm)
 
-function switchValue(field: string, value: unknown): boolean | undefined {
+function switchValue(value: unknown): boolean {
+  if (value === null) return false
   if (typeof value === 'boolean') return value
-  if (typeof value === 'number') return value === 1 ? true : value === 0 ? false : undefined
-  if (typeof value !== 'string') return undefined
-  const word = value.trim().toLowerCase()
-  if (OFF_WORDS.has(word) || word === '') return false
-  return ON_WORDS.has(word) || STATE_FIELD.test(field) ? true : undefined
+  if (typeof value === 'number') return value !== 0
+  if (typeof value === 'string') return !OFF_VALUES.has(value.trim().toLowerCase())
+  return true
+}
+
+function exclusionKey(path: string): string {
+  const segments = path.split('/')
+  const device = (segment: string, index: number) => (segments[0] === 'Hardware' && index === 1 ? segment.replace(/\d+$/, '#') : segment)
+  return segments.map((segment, index) => (/^\d+$/.test(segment) ? '#' : device(segment, index))).join('/')
+}
+
+function isExcluded(path: string): boolean {
+  const segments = path.split('/')
+  const deviceState = segments[0] === 'Hardware' && segments.length === 3 && DEVICE_STATE_FIELDS.has(segments[2] ?? '')
+  return deviceState || Object.hasOwn(NOT_SHARING, exclusionKey(path))
 }
 
 const isShare = (path: string, value: unknown) => path.startsWith('Host Shared Folders/') && HostShare.safeParse(value).success
@@ -150,15 +205,13 @@ function fieldSwitches(path: string, value: unknown): [string, boolean][] {
   if (isShare(path, value)) return []
   if (Array.isArray(value)) return value.flatMap((item, index) => fieldSwitches(`${path}/${index}`, item))
   if (typeof value === 'object' && value !== null) return Object.entries(value).flatMap(([key, item]) => fieldSwitches(`${path}/${key}`, item))
-  if (NOT_SHARING.has(path)) return []
-  const on = switchValue(path.split('/').at(-1) ?? path, value)
-  return on === undefined ? [] : [[path, on]]
+  return isExcluded(path) ? [] : [[path, switchValue(value)]]
 }
 
 const parseSwitches = (entry: PrlEntry): Record<string, boolean> =>
   Object.fromEntries(
     Object.entries(entry)
-      .filter(([key]) => !IDENTITY_FIELDS.has(key))
+      .filter(([key, value]) => !(IDENTITY_FIELDS.has(key) && (typeof value !== 'object' || value === null)))
       .flatMap(([key, value]) => fieldSwitches(key, value))
   )
 
@@ -170,22 +223,37 @@ const parseHostShares = (entry: PrlEntry): PrlSharing['hostShares'] =>
 
 const hardwareDevices = (entry: PrlEntry) =>
   Object.entries(entry.Hardware ?? {}).map(([kind, value]) => {
-    const parsed = HardwareDevice.safeParse(value)
-    return {kind, device: parsed.success ? parsed.data : {}}
+    const parsed = DeviceFields.safeParse(value)
+    return {kind, fields: parsed.success ? parsed.data : undefined}
   })
 
-// An entry with no enabled field counts as connected, so a device kind a later Parallels adds is checked, not dropped.
+type DeviceFields = z.infer<typeof DeviceFields>
+
+// A device field that cannot be read counts as connected, so a shape a later Parallels changes is checked, not dropped.
+function deviceConnected(fields: DeviceFields | undefined): boolean {
+  if (fields === undefined) return true
+  const {enabled, state} = fields
+  const unreadable = (enabled !== undefined && typeof enabled !== 'boolean') || (state !== undefined && typeof state !== 'string')
+  return unreadable || (enabled !== false && state !== 'disconnected')
+}
+
 // A sound device's mixer is the host input it records from, so it shows as its own entry: <kind>/input is the host microphone.
+function hostInput(kind: string, mixer: unknown, connected: boolean): PrlSharing['devices'] {
+  if (mixer === undefined || mixer === '') return []
+  return [{kind: `${kind}/input`, connected: typeof mixer === 'string' ? connected : true}]
+}
+
 const parseDevices = (entry: PrlEntry): PrlSharing['devices'] =>
-  hardwareDevices(entry).flatMap(({kind, device}) => {
-    const connected = device.enabled !== false && device.state !== 'disconnected'
-    const type = /^net\d+$/.test(kind) && device.type !== undefined ? {type: device.type} : {}
-    const input = device.mixer === undefined || device.mixer === '' ? [] : [{kind: `${kind}/input`, connected}]
-    return [{kind, connected, ...type}, ...input]
+  hardwareDevices(entry).flatMap(({kind, fields}) => {
+    const connected = deviceConnected(fields)
+    const type = /^net\d+$/.test(kind) && typeof fields?.type === 'string' ? {type: fields.type} : {}
+    return [{kind, connected, ...type}, ...hostInput(kind, fields?.mixer, connected)]
   })
 
-const parseMacAddress = (entry: PrlEntry): string =>
-  hardwareDevices(entry).find(({kind, device}) => /^net\d+$/.test(kind) && device.mac !== undefined)?.device.mac ?? ''
+function parseMacAddress(entry: PrlEntry): string {
+  const macs = hardwareDevices(entry).flatMap(({kind, fields}) => (/^net\d+$/.test(kind) && typeof fields?.mac === 'string' ? [fields.mac] : []))
+  return macs[0] ?? ''
+}
 
 // prlctl list does not show the guest SMBIOS UUID. Task 2 Step 7 measured that it equals <SourceVmUuid> in config.pvs.
 function parseSmbiosUuid(configPvs: string): string {

@@ -93,6 +93,12 @@ describe('isolationDecision', () => {
     expect(decision.ok ? [] : decision.enabled).toContain('Host Bridge 2027/Share host keychain')
   })
 
+  test('a new section with a non-boolean string value fails, read through the parser', () => {
+    const json = JSON.stringify([{...JSON.parse(fixture('prlctl-list-info-stopped-copy-one-pass.json'))[0], Clipboard: {mode: 'bidirectional'}, 'Shared Camera': {Camera: 'host'}}])
+    const decision = isolationDecision(parsePrlSharing(json, fixture('config-stopped.pvs')), {shareName: 'vm-xfer', mic: 'host'})
+    expect(decision.ok ? [] : decision.enabled).toEqual(expect.arrayContaining(['Clipboard/mode', 'Shared Camera/Camera']))
+  })
+
   test('a hardware entry with no enabled field fails as a connected device', () => {
     expect(isolationDecision(sharing({devices: [...sharing().devices, {kind: 'camera0', connected: true}]}), NO_MIC)).toEqual({ok: false, enabled: ['device camera0']})
   })

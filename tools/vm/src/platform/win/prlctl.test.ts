@@ -6,7 +6,7 @@ import {vmErrorFrom} from '../../test-support/vm-error'
 import type {RunOptions, RunResult, Runner} from '../../proc'
 import {PRLCTL_TIMEOUT_MS} from '../time-bounds'
 import {PRLCTL_EXEC_TIMEOUT_MS} from './exec-core'
-import {createRealPrlctl, parsePrlList, parsePrlSharing} from './prlctl'
+import {createRealPrlctl, NOT_SHARING, parsePrlList, parsePrlSharing} from './prlctl'
 
 const fixture = (name: string) => readFileSync(join(import.meta.dir, 'fixtures', name), 'utf8')
 
@@ -141,6 +141,77 @@ describe('parsePrlSharing', () => {
     expect(on).not.toContain('Security/TPM enabled')
     expect(on).not.toContain('Time Synchronization/enabled')
     expect(on).not.toContain('State')
+  })
+
+  test('a string value in a new section is reported whatever the field name', () => {
+    const json = withEntry(fixture('prlctl-list-info-suspended.json'), entry => {
+      entry['Clipboard'] = {mode: 'bidirectional'}
+      entry['Shared Camera'] = {Camera: 'host'}
+    })
+    const switches = parsePrlSharing(json, fixture('config-suspended.pvs')).switches
+    expect([switches['Clipboard/mode'], switches['Shared Camera/Camera']]).toEqual([true, true])
+  })
+
+  test('a number other than 0 is on', () => {
+    const json = withEntry(fixture('prlctl-list-info-suspended.json'), entry => (entry['Miscellaneous Sharing'] = {'Shared clipboard mode': 2, 'Shared cloud': 0}))
+    const switches = parsePrlSharing(json, fixture('config-suspended.pvs')).switches
+    expect([switches['Miscellaneous Sharing/Shared clipboard mode'], switches['Miscellaneous Sharing/Shared cloud']]).toEqual([true, false])
+  })
+
+  test('an unknown string value is on, and each explicit off value is off', () => {
+    const json = withEntry(fixture('prlctl-list-info-suspended.json'), entry => {
+      entry['Advanced'] = {'Drag and drop': 'both', a: 'off', b: 'false', c: '0', d: 'disabled', e: 'none', f: 'no', g: '', h: null}
+    })
+    const switches = parsePrlSharing(json, fixture('config-suspended.pvs')).switches
+    expect(Object.entries(switches).filter(([name]) => name.startsWith('Advanced/'))).toEqual([
+      ['Advanced/Drag and drop', true],
+      ['Advanced/a', false],
+      ['Advanced/b', false],
+      ['Advanced/c', false],
+      ['Advanced/d', false],
+      ['Advanced/e', false],
+      ['Advanced/f', false],
+      ['Advanced/g', false],
+      ['Advanced/h', false]
+    ])
+  })
+
+  test('a field inside a device entry that the parser does not know is reported', () => {
+    const json = withEntry(fixture('prlctl-list-info-suspended.json'), entry => (entry['Hardware'] = {usb: {enabled: true, autoconnect: 'host'}}))
+    expect(parsePrlSharing(json, fixture('config-suspended.pvs')).switches['Hardware/usb/autoconnect']).toBe(true)
+  })
+
+  test('the known fields of the measured devices are not reported', () => {
+    const switches = parsePrlSharing(fixture('prlctl-list-info-suspended.json'), fixture('config-suspended.pvs')).switches
+    expect(Object.entries(switches).filter(([name, on]) => name.startsWith('Hardware/') && on)).toEqual([])
+  })
+
+  test('a mixer that is not a string still gives a connected host microphone', () => {
+    const json = withEntry(fixture('prlctl-list-info-suspended.json'), entry => (entry['Hardware'] = {sound0: {enabled: true, output: 'Default', mixer: 7}}))
+    expect(parsePrlSharing(json, fixture('config-suspended.pvs')).devices).toEqual([
+      {kind: 'sound0', connected: true},
+      {kind: 'sound0/input', connected: true}
+    ])
+  })
+
+  test('an enabled value that is not a boolean counts as connected', () => {
+    const json = withEntry(fixture('prlctl-list-info-suspended.json'), entry => (entry['Hardware'] = {serial0: {enabled: 'no'}}))
+    expect(parsePrlSharing(json, fixture('config-suspended.pvs')).devices).toEqual([{kind: 'serial0', connected: true}])
+  })
+
+  test('an identity key that becomes an object is walked', () => {
+    const json = withEntry(fixture('prlctl-list-info-suspended.json'), entry => (entry['Template'] = {'Share host drives': 'on'}))
+    expect(parsePrlSharing(json, fixture('config-suspended.pvs')).switches['Template/Share host drives']).toBe(true)
+  })
+
+  test('the timezone field is excluded in both polarities', () => {
+    const timezone = (value: string) =>
+      withEntry(fixture('prlctl-list-info-suspended.json'), entry => (entry['Time Synchronization'] = {enabled: true, 'Timezone synchronization disabled': value}))
+    for (const value of ['on', 'off']) expect(parsePrlSharing(timezone(value), fixture('config-suspended.pvs')).switches['Time Synchronization/Timezone synchronization disabled']).toBeUndefined()
+  })
+
+  test('every excluded path carries a reason', () => {
+    expect(Object.entries(NOT_SHARING).filter(([, reason]) => reason.trim().length < 10)).toEqual([])
   })
 
   test('a sound device with no mixer has no host microphone entry', () => {

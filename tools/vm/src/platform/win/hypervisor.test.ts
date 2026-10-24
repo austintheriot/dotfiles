@@ -5,8 +5,9 @@ import {EXIT} from '../../config'
 import {VmError} from '../../errors'
 import {vmErrorFrom} from '../../test-support/vm-error'
 import {memoryBundleStore, type IBundleStore, type MemoryBundleStore} from './bundles'
-import {fakePrlctl, fakeVm, type FakeBundle, type FakeVm, type IFakeDisk} from './fake-prlctl'
-import {winHypervisor, type IGuestProbe} from './hypervisor'
+import {DESKTOP_USER_QUERY} from './desktop-user'
+import {fakePrlctl, fakeVm, memoryGuest, type FakeBundle, type FakeVm, type GuestProgram, type IFakeDisk} from './fake-prlctl'
+import {AGENT_WAIT_MS, winHypervisor, type IGuestProbe} from './hypervisor'
 import {pvsElement} from './pvs'
 
 const BASE = 'pr-qa-base-win-1'
@@ -47,6 +48,8 @@ type WorldOptions = {
   networkReady?: boolean
   bundleSwitches?: Readonly<Record<string, boolean>>
   registered?: readonly FakeVm[]
+  signInAfterMs?: number
+  userQueryFails?: boolean
 }
 
 const FOREIGN = 'Windows 11'
@@ -58,8 +61,17 @@ function setup(options: WorldOptions = {}) {
   const template = fakeVm({name: BASE})
   const base = fakeVm({name: BASE, state: 'suspended', home: BASE_HOME, sharing: {...template.sharing, macAddress: BASE_MAC, smbiosUuid: BASE_SMBIOS}})
   const foreign = fakeVm({name: FOREIGN, state: 'running', home: '/owner/Windows 11.pvm'})
-  const prlctl = fakePrlctl([base, foreign, ...(options.registered ?? [])], {disk: diskOver(store, options.regenerateMac ?? false, options.bundleSwitches ?? {}), ...(options.registerFault === undefined ? {} : {registerFault: options.registerFault})})
   const time = {nowMs: 0}
+  const powershell: GuestProgram = call => {
+    if (!call.argv.includes(DESKTOP_USER_QUERY)) return {code: 1, stderr: 'not the desktop user query'}
+    if (options.userQueryFails === true) return {code: 255, stderr: 'Failed to execute the command: PrlJob_GetRetCode: Invalid argument'}
+    return {code: 0, stdout: new TextEncoder().encode(time.nowMs >= (options.signInAfterMs ?? 0) ? 'PC\\qa\r\n' : '\r\n')}
+  }
+  const prlctl = fakePrlctl([base, foreign, ...(options.registered ?? [])], {
+    disk: diskOver(store, options.regenerateMac ?? false, options.bundleSwitches ?? {}),
+    guest: memoryGuest({programs: {'powershell.exe': powershell}}),
+    ...(options.registerFault === undefined ? {} : {registerFault: options.registerFault})
+  })
   const script = options.probe ?? SETTLING_CLOCK
   const guestClock = {offsetMs: script.offsetMs}
   const execFlake = () => {
@@ -402,7 +414,7 @@ describe('waitForAgent', () => {
     expect(world.time.nowMs).toBeGreaterThanOrEqual(7_000)
   })
 
-  test('waitForAgent fails with EXIT.unavailable and keeps the last probe error when the probe throws past 60 s', async () => {
+  test('waitForAgent fails with EXIT.unavailable and keeps the last probe error when the probe throws past the agent bound', async () => {
     const world = setup({probe: {readyAfterMs: 0, offsetMs: 0, offsetAfterStepMs: 0, throwsBeforeMs: Number.POSITIVE_INFINITY}})
     world.hypervisor.clone(BASE, CLONE)
     world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})
@@ -412,7 +424,7 @@ describe('waitForAgent', () => {
     )
     expect(error instanceof VmError && error.exitCode).toBe(EXIT.unavailable)
     expect(error instanceof VmError && error.cause instanceof VmError && error.cause.message).toBe('prlctl exec failed: PrlJob_GetRetCode: Invalid argument')
-    expect(world.time.nowMs).toBeGreaterThanOrEqual(60_000)
+    expect(world.time.nowMs).toBeGreaterThanOrEqual(AGENT_WAIT_MS)
   })
 
   test('waitForAgent fails with EXIT.unavailable when the offset stays over 1000 ms', async () => {
@@ -437,6 +449,39 @@ describe('waitForAgent', () => {
       (failure: unknown) => failure
     )
     expect(error instanceof VmError && error.exitCode).toBe(EXIT.unavailable)
+  })
+})
+
+describe('waitForAgent after a cold start', () => {
+  const coldClone = (options: Parameters<typeof setup>[0] = {}) => {
+    const world = setup(options)
+    world.hypervisor.clone(BASE, CLONE)
+    world.hypervisor.stop(CLONE)
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})
+    return world
+  }
+
+  test('waits for an agent that answers only after 60 s, as a cold boot can', async () => {
+    const world = coldClone({probe: {readyAfterMs: 120_000, offsetMs: 0, offsetAfterStepMs: 0}})
+    await world.hypervisor.waitForAgent(CLONE)
+    expect(world.time.nowMs).toBeGreaterThanOrEqual(120_000)
+  })
+
+  test('waits for the automatic sign-in before it returns, so prepare runs as the desktop user', async () => {
+    const world = coldClone({signInAfterMs: 30_000})
+    await world.hypervisor.waitForAgent(CLONE)
+    expect(world.time.nowMs).toBeGreaterThanOrEqual(30_000)
+  })
+
+  test('a failed prlctl exec during the sign-in wait ends the wait at once with exit 69 and its own error', async () => {
+    const world = coldClone({userQueryFails: true})
+    const error = await world.hypervisor.waitForAgent(CLONE).then(
+      () => undefined,
+      (failure: unknown) => failure
+    )
+    expect(error instanceof VmError && error.exitCode).toBe(EXIT.unavailable)
+    expect(error instanceof VmError && error.message).toContain('PrlJob_GetRetCode: Invalid argument')
+    expect(world.time.nowMs).toBeLessThan(60_000)
   })
 })
 

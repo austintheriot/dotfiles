@@ -74,6 +74,8 @@ type WorldOptions = {
   signalDuringCopy?: boolean
   desktopUser?: string
   duplicateBase?: boolean
+  signInAfterMs?: number
+  userQueryFails?: boolean
 }
 
 function setup(options: WorldOptions = {}) {
@@ -88,16 +90,19 @@ function setup(options: WorldOptions = {}) {
   const base = fakeVm({name: BASE, state: 'suspended', home: BASE_HOME, sharing})
   const share: Share = {hostDir: join(xferRoot, BASE), guestUnc: `\\\\Mac\\${XFER_SHARE_NAME}\\${BASE}`}
   mkdirSync(share.hostDir, {recursive: true})
+  const time = {nowMs: 0}
   // Windows PowerShell answers the signed-in user query, and any other powershell.exe call goes to the test's own program.
+  const signedIn = () => (time.nowMs >= (options.signInAfterMs ?? 0) ? (options.desktopUser ?? `PC\\${DESKTOP_USER}`) : '')
+  const desktopUser = (): ReturnType<GuestProgram> =>
+    options.userQueryFails === true ? {code: 255, stderr: 'Failed to execute the command: PrlJob_GetRetCode: Invalid argument'} : {code: 0, stdout: encoder.encode(`${signedIn()}\r\n`)}
   const powershell: GuestProgram = call =>
-    call.argv.includes(DESKTOP_USER_QUERY)
-      ? {code: 0, stdout: encoder.encode(`${options.desktopUser ?? `PC\\${DESKTOP_USER}`}\r\n`)}
-      : (options.programs?.['powershell.exe']?.(call) ?? {code: 1, stderr: 'no powershell.exe program in this test'})
+    call.argv.includes(DESKTOP_USER_QUERY) ? desktopUser() : (options.programs?.['powershell.exe']?.(call) ?? {code: 1, stderr: 'no powershell.exe program in this test'})
   const prlctl = fakePrlctl([base], {
     disk: diskOver(store, sharing),
     guest: memoryGuest({programs: {...options.programs, 'powershell.exe': powershell}}),
     ignoreFirstSwitchSet: options.stickySwitches ?? []
   })
+  const firstScriptAtMs: {value: number | undefined} = {value: undefined}
   const guestState: GuestState = {
     registry: new Map([
       ['AutoAdminLogon', '1'],
@@ -117,6 +122,7 @@ function setup(options: WorldOptions = {}) {
   ]
   const stepGuest: IStepGuest = {
     run: run => {
+      firstScriptAtMs.value = firstScriptAtMs.value ?? time.nowMs
       guestState.scripts.push(run)
       store.seed(BASE_HOME, {...store.files(BASE_HOME), 'disk.hdd': 'changed by a step'})
       const handled = [...(options.handlers ?? []), ...defaults].map(handler => handler(run, guestState)).find(result => result !== undefined)
@@ -133,7 +139,6 @@ function setup(options: WorldOptions = {}) {
     }
   const signals = createFakeSignals()
   const logs: string[] = []
-  const time = {nowMs: 0}
   const downloads = options.downloads ?? {pwsh: 'pwsh', git: 'git', node: 'node', chrome: 'chrome', ffmpeg: 'ffmpeg'}
   const listed = options.duplicateBase === true ? {...prlctl, list: () => [...prlctl.list(), ...prlctl.list().map(vm => ({...vm, uuid: `${vm.uuid}-copy`, home: `${vm.home}-copy`}))]} : prlctl
   const deps: WinImageDeps = {
@@ -204,7 +209,8 @@ function setup(options: WorldOptions = {}) {
     backups: () => store.directories().filter(path => path !== BASE_HOME),
     markers: () => readBaseImageState(BASE, stateFile).steps,
     scriptsRun: () => guestState.scripts.map(run => run.body),
-    clockMs: () => time.nowMs
+    clockMs: () => time.nowMs,
+    firstScriptAtMs: () => firstScriptAtMs.value
   }
 }
 
@@ -479,6 +485,24 @@ describe('winImage', () => {
     expect(world.clockMs()).toBeGreaterThanOrEqual(DESKTOP_USER_DEADLINE_MS)
     expect(world.baseDisk()).toBe('original')
     expect(world.markers().provision).toBeUndefined()
+  })
+
+  test('display waits after its cold start for the automatic sign-in before it runs the desktop-user script', async () => {
+    const world = setup({signInAfterMs: 30_000})
+    await world.runStep('display')
+    expect(world.firstScriptAtMs()).toBeGreaterThanOrEqual(30_000)
+    expect(world.markers().display?.inputs).toEqual(DISPLAY_INPUTS)
+  })
+
+  test('a failed prlctl exec during the sign-in wait ends the step at once with its own error and restores the base', async () => {
+    const world = setup({userQueryFails: true})
+    const error = await failure(() => world.runStep('display'))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toContain('PrlJob_GetRetCode: Invalid argument')
+    expect(world.clockMs()).toBeLessThan(DESKTOP_USER_DEADLINE_MS)
+    expect(world.scriptsRun()).toEqual([])
+    expect(world.baseDisk()).toBe('original')
+    expect(world.markers().display).toBeUndefined()
   })
 
   test('warm waits for the signed-in desktop user before it writes the secrets, and gives up with exit 69', async () => {

@@ -11,6 +11,7 @@ import type {IGuest, IImageBuilder, IImageSession, ImageRequest} from '../types'
 import {audioStep} from './audio-step'
 import {backupBundlePath, type IBundleStore} from './bundles'
 import type {Pin, ProvisionPins} from './constants'
+import {waitForDesktopUser} from './desktop-user'
 import {DISPLAY_CHANGES, DISPLAY_INPUTS, displayStep} from './display'
 import {ISOLATE_INPUTS, isolateStep, isolationChanges, isolationRetry} from './isolate'
 import {logonStep} from './logon'
@@ -165,6 +166,9 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
     } else if (vm.state === 'suspended') deps.prlctl.resume(vm.uuid, definition.window)
     else deps.prlctl.start(vm.uuid, definition.window)
     await waitForAgent(vm.uuid)
+    // Every step runs a standard or elevated command, at least the quiescence check, and both need the desktop session
+    // that the automatic sign-in starts after a cold boot. The warm secrets file also grants read to that user.
+    await waitForDesktopUser(deps, vm.uuid, vm.name)
   }
 
   const checkQuiescent = (base: string, guest: IStepGuest): void => {

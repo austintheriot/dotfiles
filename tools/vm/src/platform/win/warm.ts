@@ -8,14 +8,13 @@ import type {WarmConfig} from '../../profile-core'
 import type {IGuest} from '../types'
 import type {IPrlctl} from './prlctl'
 import {WORKTREE_SCRIPT} from './provision'
-import {waitForDesktopUser, type DesktopUserDeps} from './desktop-user'
 import {psLiteral} from './exec-core'
 import {runChecked, type IStepGuest} from './step-guest'
 
 type Install = WarmConfig['installs'][number]
 
 export type WarmPlan = {checkout: string; installs: Install[]; inputs: StepInputs; secretNames: readonly string[]; secrets: readonly string[]}
-export type WarmDeps = DesktopUserDeps & {checkout: Pick<IGuest, 'copyCheckout'>; readSecrets: (names: readonly string[]) => string[]}
+export type WarmDeps = {prlctl: IPrlctl; checkout: Pick<IGuest, 'copyCheckout'>; readSecrets: (names: readonly string[]) => string[]}
 
 const GUEST_PWSH = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
 // SYSTEM owns the folder, and the file grants read to the signed-in desktop user only, who runs the installs.
@@ -95,11 +94,7 @@ export async function warmStep(deps: WarmDeps, base: string, uuid: string, guest
   deps.checkout.copyCheckout(base, plan.checkout, paths)
   const secrets = plan.secretNames.length > 0
   try {
-    if (secrets) {
-      // The secrets file grants read to the signed-in user, so a write before the automatic sign-in has no one to grant.
-      await waitForDesktopUser(deps, uuid)
-      writeSecrets(deps.prlctl, uuid, plan)
-    }
+    if (secrets) writeSecrets(deps.prlctl, uuid, plan)
     runChecked(guest, {body: installsScript(plan.installs, plan.secretNames), token: 'standard', cwd: 'checkout', timeoutMs: INSTALL_TIMEOUT_MS}, 'the warm installs')
   } catch (error) {
     if (secrets) removeSecretsAfter(deps.prlctl, uuid, error)

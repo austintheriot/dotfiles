@@ -7,6 +7,7 @@ import type {IHypervisor} from '../types'
 import {partialBundlePath, type IBundleStore} from './bundles'
 import type {Audio} from '../../lease'
 import {micChanges} from './audio'
+import {waitForDesktopUser} from './desktop-user'
 import {isolationDecision, TRANSFER_SHARE} from './isolation'
 import {vmNamed, type IPrlctl, type PrlState, type PrlStopMode, type PrlVm} from './prlctl'
 import {withCloneIdentity} from './pvs'
@@ -30,8 +31,9 @@ export type WinHypervisorDeps = {
 }
 
 // Task 2 measured new prlctl exec calls failing for about 7 s after resume, and Parallels correcting the guest clock
-// within 1.0 to 1.8 s by itself. Both limits leave a wide margin over those measurements.
-export const AGENT_WAIT_MS = 60_000
+// within 1.0 to 1.8 s by itself. A restart kills the clone and starts it cold, and the agent start after a cold boot is
+// not measured, so the agent bound is the image steps' cold-boot bound. It only ends a wait for a guest that never answers.
+export const AGENT_WAIT_MS = 5 * 60_000
 export const CLOCK_SETTLE_MS = 60_000
 export const CLOCK_TOLERANCE_MS = 1_000
 const POLL_MS = 1_000
@@ -287,8 +289,10 @@ export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
         () => probe.agentReady(),
         deps.clock() + AGENT_WAIT_MS,
         deps,
-        timedOut(`${vm}: the guest agent did not answer within ${AGENT_WAIT_MS / 1000} s after resume`)
+        timedOut(`${vm}: the guest agent did not answer within ${AGENT_WAIT_MS / 1000} s after the launch`)
       )
+      // prepare runs standard and elevated commands, which need the desktop session. A resumed clone answers at once.
+      await waitForDesktopUser(deps, uuid, vm)
       prlctl.wakeDisplay(uuid)
       await settleClock(vm, probe)
     },

@@ -10,7 +10,6 @@ import {LAUNCHER_PATH} from './exec'
 import type {BuiltWinTool, WinToolName} from './guest-tools'
 import type {IPrlctl, PrlChange, PrlSharing} from './prlctl'
 import {XFER_SHARE_NAME, type Share} from './share'
-import {waitForDesktopUser} from './desktop-user'
 import {GUEST_TOOLS_DIR, psLiteral} from './exec-core'
 import {runChecked, type IStepGuest} from './step-guest'
 
@@ -180,7 +179,6 @@ export async function provisionStep(deps: ProvisionDeps, uuid: string, share: Sh
     for (const pin of [deps.pins.pwsh, deps.pins.git, deps.pins.node, deps.pins.chrome, deps.pins.ffmpeg]) await fetchPin(deps, pin, dir)
     writeFileSync(join(dir, PWSH_INSTALL_FILE), pwshInstallScript(share.guestUnc, deps.pins.pwsh))
     writeFileSync(join(dir, BOOTSTRAP_FILE), bootstrapScript(share.guestUnc, deps.pins.pwsh))
-    await waitForDesktopUser(deps, uuid)
     bootstrap(deps, uuid, share)
     await waitForPwsh(deps, join(dir, PWSH_EXIT_FILE))
     runChecked(guest, {body: installScript(share.guestUnc, deps.pins), token: 'elevated', cwd: 'home', timeoutMs: INSTALL_TIMEOUT_MS}, 'installing the pinned tools')

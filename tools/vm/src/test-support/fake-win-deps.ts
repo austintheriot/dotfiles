@@ -6,6 +6,7 @@ import type {Marker} from '../image/steps'
 import {createMemorySlots} from './memory-leases'
 import {createFakeSignals} from './signal-host'
 import {memoryBundleStore} from '../platform/win/bundles'
+import {DESKTOP_USER_QUERY} from '../platform/win/desktop-user'
 import {LAUNCHER_PATH} from '../platform/win/exec'
 import {fakePrlctl, fakeTime, fakeVm, launcherModel, memoryGuest, type FakeCommand, type FakeCommandCall, type FakeVm, type GuestCall} from '../platform/win/fake-prlctl'
 import type {WinPlatformDeps} from '../platform/win/index'
@@ -45,6 +46,7 @@ export function fakeWinDeps(options: FakeWinOptions) {
     if (script === AGENT_SCRIPT) return {code: 0}
     if (script === CLOCK_SCRIPT) return {code: 0, stdout: new TextEncoder().encode(String(time.clock() + guestClock.offsetMs))}
     if (script === STEP_CLOCK_SCRIPT) return {code: 0}
+    if (script === DESKTOP_USER_QUERY) return {code: 0, stdout: new TextEncoder().encode('PC\\qa\r\n')}
     return {code: 1, stderr: 'the fake PowerShell has no model for this script'}
   }
   const prlctl = fakePrlctl(options.vms, {guest: memoryGuest({programs: {[LAUNCHER_PATH]: model.program, 'powershell.exe': powershell}})})

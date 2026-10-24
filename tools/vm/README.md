@@ -372,7 +372,7 @@ A Windows clone must not reach the Mac or the local network. Two checks enforce 
   - A host share other than `vm-xfer` exists.
   - A sharing switch is on, other than `Host Shared Folders/enabled`. Shared Applications, shared clipboard, and automatic USB sharing are examples.
   - A connected device is not on the allowed list: hard disk, CD-ROM, sound, USB controller, CPU, memory, video, and a network adapter of type `shared`.
-  - A host microphone (`sound<n>/input`) is connected, and the VM does not have `--mic host`.
+  - A host microphone (`sound<n>/input`) is connected, and the VM does not have `--mic host`. Before `vm` starts a stopped clone, it sets `sound0` to the microphone of the lease. So `vm restart --mic none` disconnects the host microphone of a clone.
 - **pf check.** The pf anchor `com.apple/com.vm.win` must be loaded and must match the rules for this Mac now. `vm setup network` loads it.
 
 When a check fails, `vm up win` exits 78, prints the cause, and deletes the clone. The base does not start.
@@ -407,6 +407,8 @@ The rules match traffic that enters the Parallels shared bridge from the guest. 
 The `logon` image step checks that Windows signs in the existing desktop user by itself. It reads the `AutoAdminLogon` and `DefaultUserName` values of the Winlogon registry key in the base. The check passes with two facts: `AutoAdminLogon` is `1`, and `DefaultUserName` names the desktop user.
 
 The step only reads. It does not create an account, set a password, or change a Winlogon value. When the check fails, `vm image build win` exits 78 and prints the cause. When the step cannot read the Winlogon values, it exits 69. Turn on automatic sign-in for the desktop user in the base by hand, then run `vm image build win` again.
+
+Every image step starts the base cold, and `vm restart win` starts the clone cold. After a cold start, `vm` waits up to 3 minutes for the automatic sign-in before it runs a guest command. When no user signs in during that time, the command exits 69. When `prlctl exec` fails during the wait, the command exits 69 at once and prints the `prlctl` error.
 
 ## Environment
 

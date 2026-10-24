@@ -565,7 +565,7 @@ const noExecIo: OpenExecIo = async () => {
   throw new VmError('vm exec on win needs the host stdio, and this caller gave none, which is a bug in vm', EXIT.software)
 }
 
-const capacityOf = (profile: Profile): WinCapacity => parseCapacity(profile.platforms.win?.licenses ?? 0)
+export const capacityOf = (profile: Profile): WinCapacity => parseCapacity(profile.platforms.win?.licenses ?? 0)
 
 // Only the commands that set up a VM or the image read the profile, so a bad profile never breaks exec or record.
 export async function execute(command: VmCommand, env: Env, loadProfile: () => Profile, platform: IPlatform, options: ExecuteOptions): Promise<number> {

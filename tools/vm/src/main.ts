@@ -1,12 +1,13 @@
 import {writeFileSync} from 'node:fs'
 import {hostMicRefusal, parseArgs} from './args'
-import {commandPlatform, execute, listVms} from './commands'
+import {capacityOf, execute, listVms} from './commands'
 import {dropRootFor, EXIT} from './config'
 import {checkedPlatforms, doctor, printChecks} from './doctor'
 import {bunTooOld, MIN_BUN} from './doctor-core'
 import {createMacPlatform} from './platform/mac'
-import {buildRegistry, enabledHypervisors, platformFor} from './platform/registry'
-import {enabledPlatformsFor, explainRefusal, loadProfile} from './profile'
+import {buildRegistry, enabledHypervisors} from './platform/registry'
+import {execIoFor, hostPlatforms, platformForCommand} from './platforms'
+import {enabledPlatformsFor, loadProfile} from './profile'
 import {profilePathDecision} from './profile-core'
 import {VmError} from './errors'
 import {hostFreeBytes} from './leases'
@@ -38,19 +39,25 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
   }
   const {enabled, invalid, warnings} = enabledPlatformsFor(profilePath.path)
   warnings.forEach(warning => warn(`the vm profile ${profilePath.path}: ${warning}`))
-  const registry = buildRegistry(enabled, {mac: createMacPlatform, win: () => ({unavailable: 'Parallels Desktop Pro is not installed'})})
+  const registry = buildRegistry(enabled, hostPlatforms(createMacPlatform, () => capacityOf(loadProfile(profilePath.path).profile)))
   try {
     if (parsed.command.kind === 'doctor') return printChecks(doctor(env, registry, parsed.command.platform), checkedPlatforms(registry, parsed.command.platform))
     if (parsed.command.kind === 'list') {
       listVms(registry, parsed.command.json)
       return 0
     }
-    const platform = platformFor(registry, commandPlatform(parsed.command))
+    const platform = platformForCommand(registry, parsed.command, invalid)
     if ('refuse' in platform) {
-      console.error(explainRefusal(platform, invalid))
+      console.error(platform.refuse)
       return platform.code
     }
-    return await execute(parsed.command, env, () => loadProfile(profilePath.path).profile, platform, {hypervisors: enabledHypervisors(registry), freeBytes: hostFreeBytes, home: HOME})
+    const openExecIo = execIoFor(platform.name)
+    return await execute(parsed.command, env, () => loadProfile(profilePath.path).profile, platform, {
+      hypervisors: enabledHypervisors(registry),
+      freeBytes: hostFreeBytes,
+      home: HOME,
+      ...(openExecIo === undefined ? {} : {openExecIo})
+    })
   } catch (error) {
     if (error instanceof VmError) {
       if (error.message !== '') console.error(error.message)

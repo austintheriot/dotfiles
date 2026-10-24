@@ -20,6 +20,7 @@ const deps = (overrides: Partial<WinDoctorDeps> = {}): WinDoctorDeps => ({
   networkReady: () => true,
   tools: () => ({built: true, stale: false}),
   activation: () => true,
+  tryLockBase: () => () => undefined,
   suspendedDays: () => 3,
   imageState: () => withAudio,
   loopbackPinned: true,
@@ -38,8 +39,36 @@ const facts = (overrides: Partial<WinDoctorDeps> = {}): WinHostFacts => {
 }
 
 describe('winDoctorFacts', () => {
-  test('reads a suspended base with its isolation, activation, and driver marker', () => {
-    expect(basesOf(facts())).toEqual([{slot: 1, exists: true, state: 'suspended', suspendedDays: 3, activated: true, isolation: {ok: true}, loopbackDriver: 'present'}])
+  test('reads a suspended base with its isolation and driver marker, and does not query its activation', () => {
+    expect(basesOf(facts())).toEqual([{slot: 1, exists: true, state: 'suspended', suspendedDays: 3, activation: 'unknown', isolation: {ok: true}, loopbackDriver: 'present'}])
+  })
+
+  test('queries a running base under its base lock and releases the lock after the query', () => {
+    const events: string[] = []
+    const running = fakePrlctl([{...quiet('pr-qa-base-win-1'), state: 'running'}])
+    const gathered = facts({
+      prlctl: running,
+      tryLockBase: base => (events.push(`lock ${base}`), () => void events.push(`release ${base}`)),
+      activation: vm => (events.push(`query ${vm.name}`), true)
+    })
+    expect(basesOf(gathered)[0]?.activation).toBe('activated')
+    expect(events).toEqual(['lock pr-qa-base-win-1', 'query pr-qa-base-win-1', 'release pr-qa-base-win-1'])
+  })
+
+  test('a running base that an image step holds reports activation busy and runs no query', () => {
+    const queried: string[] = []
+    const running = fakePrlctl([{...quiet('pr-qa-base-win-1'), state: 'running'}])
+    const gathered = facts({prlctl: running, tryLockBase: () => undefined, activation: vm => (queried.push(vm.name), true)})
+    expect(basesOf(gathered)[0]?.activation).toBe('busy')
+    expect(queried).toEqual([])
+  })
+
+  test('a query that throws still releases the base lock', () => {
+    const released: string[] = []
+    const running = fakePrlctl([{...quiet('pr-qa-base-win-1'), state: 'running'}])
+    const gathered = facts({prlctl: running, tryLockBase: base => () => void released.push(base), activation: () => { throw new Error('guest not ready') }})
+    expect(basesOf(gathered)[0]?.activation).toBe('unknown')
+    expect(released).toEqual(['pr-qa-base-win-1'])
   })
 
   test('copies the host facts from their sources', () => {
@@ -60,7 +89,7 @@ describe('winDoctorFacts', () => {
 
   test('a base that prlctl does not list does not exist and is not read further', () => {
     const base = basesOf(facts({prlctl: fakePrlctl([])}))[0]
-    expect(base).toEqual({slot: 1, exists: false, state: 'missing', suspendedDays: undefined, activated: undefined, isolation: {ok: true}, loopbackDriver: 'missing'})
+    expect(base).toEqual({slot: 1, exists: false, state: 'missing', suspendedDays: undefined, activation: 'unknown', isolation: {ok: true}, loopbackDriver: 'missing'})
   })
 
   test('a failed prlctl list becomes a bases error, not missing bases', () => {
@@ -79,7 +108,8 @@ describe('winDoctorFacts', () => {
   })
 
   test('a failed activation read is unknown, not false', () => {
-    expect(basesOf(facts({activation: () => { throw new Error('guest not ready') }}))[0]?.activated).toBeUndefined()
+    const running = fakePrlctl([{...quiet('pr-qa-base-win-1'), state: 'running'}])
+    expect(basesOf(facts({prlctl: running, activation: () => { throw new Error('guest not ready') }}))[0]?.activation).toBe('unknown')
   })
 
   test('without the audio marker the driver is missing, and without a pin it is not-pinned', () => {

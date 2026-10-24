@@ -1,7 +1,7 @@
 import {randomBytes} from 'node:crypto'
 import {join} from 'node:path'
 import {slotCount, type WinCapacity} from '../../admission'
-import {flockOn, type AdmissionLock} from '../../admission-lock'
+import {flockOn, tryFlockOn, type AdmissionLock} from '../../admission-lock'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
 import {HOME, IMAGE_STATE_FILE, LEASE_DIR} from '../../host-home'
@@ -64,6 +64,7 @@ export type WinPlatformDeps = {
   stateFile: string
   slots: ISlotStore
   lockBase: (base: string) => AdmissionLock
+  tryLockBase: (base: string) => (() => void) | undefined
   signals: ISignalHost
   imageOwner: () => Owner
   isTerminal: () => boolean
@@ -196,7 +197,8 @@ export function createWinPlatform(deps: WinPlatformDeps): IWinPlatform {
         parallels: deps.parallels,
         networkReady: deps.networkReady,
         tools: toolsFact,
-        activation: (vm: PrlVm) => (vm.state === 'running' ? activationIn(vm.uuid, deps.shareFor(vm.name)) : undefined),
+        activation: (vm: PrlVm) => activationIn(vm.uuid, deps.shareFor(vm.name)),
+        tryLockBase: deps.tryLockBase,
         suspendedDays: (vm: PrlVm) => daysSinceLastStep(imageState(vm.name), deps.now()),
         imageState,
         loopbackPinned: deps.loopbackDriver !== undefined
@@ -214,6 +216,8 @@ function currentProcessOwner(): Owner {
 }
 
 const parallelsFacts = () => ({version: parseParallelsVersion(output(['prlctl', '--version'])), edition: parseParallelsEdition(output(['prlsrvctl', 'info', '--json']))})
+
+const baseLockPath = (base: string) => join(LEASE_DIR, `image-${base}.lock`)
 
 export const productionWinDeps = (capacity: () => WinCapacity): WinPlatformDeps => ({
   prlctl: realPrlctl,
@@ -238,7 +242,8 @@ export const productionWinDeps = (capacity: () => WinCapacity): WinPlatformDeps 
   download: downloadTo,
   stateFile: IMAGE_STATE_FILE,
   slots: FILE_SLOTS,
-  lockBase: base => flockOn(join(LEASE_DIR, `image-${base}.lock`)),
+  lockBase: base => flockOn(baseLockPath(base)),
+  tryLockBase: base => tryFlockOn(baseLockPath(base)),
   signals: PROCESS_SIGNALS,
   imageOwner: currentProcessOwner,
   isTerminal: () => process.stdin.isTTY === true,

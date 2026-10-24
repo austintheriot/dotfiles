@@ -1,5 +1,5 @@
 import {slotCount, type WinCapacity} from '../../admission'
-import type {Readable, WinBaseFacts, WinHostFacts} from '../../doctor-core'
+import type {Readable, WinActivation, WinBaseFacts, WinHostFacts} from '../../doctor-core'
 import {errorText} from '../../errors'
 import type {BaseImageState} from '../../image/steps'
 import {baseName} from '../../naming'
@@ -13,8 +13,11 @@ export type WinDoctorDeps = {
   parallels: () => Extract<WinHostFacts['parallels'], {version: string}>
   networkReady: () => boolean
   tools: () => Extract<WinHostFacts['tools'], {built: boolean}>
-  // Undefined when the guest cannot answer, such as a suspended base.
+  // Runs only in a running base, under its base lock. Undefined when the guest cannot answer.
   activation: (vm: PrlVm) => boolean | undefined
+  // The release, or undefined while an image step holds the base. A query inside a base during a step can make the step
+  // find the guest busy and restore the base from its backup, so doctor never waits for the lock and never queries without it.
+  tryLockBase: (base: string) => (() => void) | undefined
   suspendedDays: (vm: PrlVm) => number | undefined
   imageState: (base: string) => BaseImageState
   // True when constants.ts pins a loopback driver.
@@ -51,16 +54,28 @@ function loopbackOf(deps: WinDoctorDeps, base: string): WinBaseFacts['loopbackDr
   return deps.imageState(base).steps.audio === undefined ? 'missing' : 'present'
 }
 
+function activationOf(deps: WinDoctorDeps, vm: PrlVm): WinActivation {
+  if (vm.state !== 'running') return 'unknown'
+  const release = deps.tryLockBase(vm.name)
+  if (release === undefined) return 'busy'
+  try {
+    const activated = attempt(() => deps.activation(vm))
+    return activated === undefined ? 'unknown' : activated ? 'activated' : 'not-activated'
+  } finally {
+    release()
+  }
+}
+
 function baseFacts(deps: WinDoctorDeps, slot: number, vms: readonly PrlVm[]): WinBaseFacts {
   const base = baseName('win', slot)
   const vm = vms.find(candidate => candidate.name === base)
-  if (vm === undefined) return {slot, exists: false, state: 'missing', suspendedDays: undefined, activated: undefined, isolation: {ok: true}, loopbackDriver: deps.loopbackPinned ? 'missing' : 'not-pinned'}
+  if (vm === undefined) return {slot, exists: false, state: 'missing', suspendedDays: undefined, activation: 'unknown', isolation: {ok: true}, loopbackDriver: deps.loopbackPinned ? 'missing' : 'not-pinned'}
   return {
     slot,
     exists: true,
     state: vm.state,
     suspendedDays: vm.state === 'suspended' ? attempt(() => deps.suspendedDays(vm)) : undefined,
-    activated: attempt(() => deps.activation(vm)),
+    activation: activationOf(deps, vm),
     isolation: isolationOf(deps.prlctl, vm),
     loopbackDriver: loopbackOf(deps, base)
   }

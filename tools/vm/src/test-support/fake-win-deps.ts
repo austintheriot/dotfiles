@@ -84,6 +84,7 @@ export function fakeWinDeps(options: FakeWinOptions) {
     stateFile,
     slots: slots.store,
     lockBase: () => async body => body(),
+    tryLockBase: () => () => undefined,
     signals: signals.host,
     imageOwner: () => ({pid: 4242, started: 'Sat Oct 24 08:00:00 2026'}),
     isTerminal: () => false,

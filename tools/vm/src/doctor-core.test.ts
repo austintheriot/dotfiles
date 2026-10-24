@@ -335,7 +335,7 @@ describe('the ffmpeg 7.0 or later row', () => {
 })
 
 describe('diagnose for Windows', () => {
-  const winBase = {slot: 1, exists: true, state: 'suspended' as const, suspendedDays: 2, activated: true, isolation: {ok: true as const}, loopbackDriver: 'present' as const}
+  const winBase = {slot: 1, exists: true, state: 'suspended' as const, suspendedDays: 2, activation: 'activated' as const, isolation: {ok: true as const}, loopbackDriver: 'present' as const}
   const winHealthy: WinHostFacts = {
     parallels: {version: '27.0.3', edition: 'pro'},
     bases: [winBase],
@@ -369,16 +369,25 @@ describe('diagnose for Windows', () => {
   })
 
   test('an unlicensed capacity reports activation as a note', () => {
-    const win: WinHostFacts = {...winHealthy, capacity: {kind: 'unlicensed'}, bases: [{...winBase, activated: false}]}
+    const win: WinHostFacts = {...winHealthy, capacity: {kind: 'unlicensed'}, bases: [{...winBase, activation: 'not-activated'}]}
     expect(row(win, 'activation of win base 1')).toMatchObject({ok: true, detail: expect.stringContaining('not activated')})
   })
 
   test('a licensed capacity fails an unactivated base', () => {
-    expect(row({...winHealthy, bases: [{...winBase, activated: false}]}, 'activation of win base 1')).toMatchObject({ok: false, exit: EXIT.noInput})
+    expect(row({...winHealthy, bases: [{...winBase, activation: 'not-activated'}]}, 'activation of win base 1')).toMatchObject({ok: false, exit: EXIT.noInput})
   })
 
   test('a licensed capacity fails a base whose activation is unknown', () => {
-    expect(row({...winHealthy, bases: [{...winBase, activated: undefined}]}, 'activation of win base 1')?.ok).toBe(false)
+    expect(row({...winHealthy, bases: [{...winBase, activation: 'unknown'}]}, 'activation of win base 1')?.ok).toBe(false)
+  })
+
+  test('a base that an image step holds reports activation busy, with the fix to run doctor again later', () => {
+    expect(row({...winHealthy, bases: [{...winBase, activation: 'busy'}]}, 'activation of win base 1')).toMatchObject({
+      ok: false,
+      detail: 'busy: an image step holds the base, so vm did not query it',
+      fix: 'run vm doctor again when the image step finishes',
+      exit: EXIT.tempFail
+    })
   })
 
   test('a missing pf anchor fails with the fix vm setup network', () => {
@@ -434,7 +443,7 @@ describe('diagnose for Windows', () => {
       parallels: {version: '26.0.0', edition: 'standard'},
       networkReady: false,
       tools: {built: false, stale: false},
-      bases: [{...winBase, activated: false, isolation: {ok: false, enabled: ['x']}, loopbackDriver: 'missing'}, {...winBase, slot: 2, exists: false}]
+      bases: [{...winBase, activation: 'not-activated', isolation: {ok: false, enabled: ['x']}, loopbackDriver: 'missing'}, {...winBase, slot: 2, exists: false}]
     }
     const fixes = diagnoseWin({...broken, capacity: {kind: 'licensed', count: 2}}).flatMap(check => (check.ok ? [] : [check.fix])).filter(fix => fix.startsWith('vm '))
     expect(fixes.length).toBeGreaterThan(0)
@@ -448,7 +457,7 @@ describe('diagnose for Windows', () => {
       parallels: {version: '', edition: 'missing'},
       networkReady: false,
       tools: {built: false, stale: false},
-      bases: [{...winBase, activated: false, isolation: {ok: false, enabled: ['x']}, loopbackDriver: 'missing'}]
+      bases: [{...winBase, activation: 'not-activated', isolation: {ok: false, enabled: ['x']}, loopbackDriver: 'missing'}]
     }
     expect(diagnoseWin(broken).filter(check => !check.ok).every(check => 'exit' in check)).toBe(true)
   })

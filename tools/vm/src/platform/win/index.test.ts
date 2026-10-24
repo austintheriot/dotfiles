@@ -154,7 +154,24 @@ describe('the win doctor facts', () => {
       world.mark('pr-qa-base-win-1', 'warm', {at: '2026-10-21T11:00:00Z', inputs: {}})
       const facts = world.platform.doctorFacts()
       const bases = facts.platform === 'win' && !('error' in facts.facts.bases) ? facts.facts.bases : []
-      expect(bases.map(base => [base.slot, base.state, base.suspendedDays, base.activated])).toEqual([[1, 'suspended', 3, undefined]])
+      expect(bases.map(base => [base.slot, base.state, base.suspendedDays, base.activation])).toEqual([[1, 'suspended', 3, 'unknown']])
+    })
+  })
+
+  test('doctor reports a running base that an image step holds as busy, and runs nothing in it', async () => {
+    await withWorld({vms: [fakeVm({name: 'pr-qa-base-win-1', state: 'running'})], commands: () => ({code: 0, stdout: '1'})}, world => {
+      const facts = createWinPlatform({...world.deps, tryLockBase: () => undefined}).doctorFacts()
+      const bases = facts.platform === 'win' && !('error' in facts.facts.bases) ? facts.facts.bases : []
+      expect(bases.map(base => base.activation)).toEqual(['busy'])
+      expect(world.calls).toEqual([])
+    })
+  })
+
+  test('doctor queries a running base that no step holds', async () => {
+    await withWorld({vms: [fakeVm({name: 'pr-qa-base-win-1', state: 'running'})], commands: call => (call.body === ACTIVATION_SCRIPT ? {code: 0, stdout: '1'} : {code: 1})}, world => {
+      const facts = world.platform.doctorFacts()
+      const bases = facts.platform === 'win' && !('error' in facts.facts.bases) ? facts.facts.bases : []
+      expect(bases.map(base => base.activation)).toEqual(['activated'])
     })
   })
 

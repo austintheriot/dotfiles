@@ -25,13 +25,16 @@ export type MacHostFacts = {
   sessionStored: boolean
 }
 
+// busy means an image step holds the base lock, so doctor did not run the query in the base.
+export type WinActivation = 'activated' | 'not-activated' | 'unknown' | 'busy'
+
 // not-pinned means the build pins no loopback driver, so no base can hold one.
 export type WinBaseFacts = {
   slot: number
   exists: boolean
   state: VmState
   suspendedDays: number | undefined
-  activated: boolean | undefined
+  activation: WinActivation
   isolation: {ok: true} | {ok: false; enabled: string[]}
   loopbackDriver: 'present' | 'missing' | 'not-pinned'
 }
@@ -168,12 +171,20 @@ function parallelsChecks(parallels: Extract<WinHostFacts['parallels'], {version:
   ]
 }
 
+const ACTIVATION_DETAIL: Record<WinActivation, string> = {
+  activated: 'activated',
+  'not-activated': 'not activated',
+  unknown: 'could not read the activation state',
+  busy: 'busy: an image step holds the base, so vm did not query it'
+}
+
 function activationCheck(base: WinBaseFacts, capacity: WinCapacity): Check {
   const name = `activation of win base ${base.slot}`
-  const detail = base.activated === undefined ? 'could not read the activation state' : base.activated ? 'activated' : 'not activated'
+  const detail = ACTIVATION_DETAIL[base.activation]
   const fix = 'activate Windows in the base by hand, then run vm doctor again'
   if (capacity.kind === 'unlicensed') return {name, ok: true, detail: `${detail} (the profile has no Windows licenses, so vm runs unlicensed)`, fix}
-  return check(name, base.activated === true, detail, fix, EXIT.noInput)
+  if (base.activation === 'busy') return check(name, false, detail, 'run vm doctor again when the image step finishes', EXIT.tempFail)
+  return check(name, base.activation === 'activated', detail, fix, EXIT.noInput)
 }
 
 function loopbackCheck(base: WinBaseFacts): Check {

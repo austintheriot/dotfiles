@@ -346,6 +346,16 @@ describe.skipIf(suiteSkip !== undefined)('win contract: lifecycle', () => {
     }
   })
 
+  test('the activation query answers yes or no in a fresh clone', async () => {
+    await withVm(target, async () => {
+      const activated = winPlatform().activation(VM)
+      console.log(`measured: activation in ${VM} = ${String(activated)}`)
+      expect(typeof activated).toBe('boolean')
+    })
+  })
+})
+
+describe.skipIf(activationSkip !== undefined)('win contract: identity and activation', () => {
   test('the clone keeps the base SMBIOS UUID, SMBIOS serial, and MAC address', async () => {
     await withVm(target, async () => {
       const identity = (name: string) => {
@@ -356,16 +366,6 @@ describe.skipIf(suiteSkip !== undefined)('win contract: lifecycle', () => {
     })
   })
 
-  test('the activation query answers yes or no in a fresh clone', async () => {
-    await withVm(target, async () => {
-      const activated = winPlatform().activation(VM)
-      console.log(`measured: activation in ${VM} = ${String(activated)}`)
-      expect(typeof activated).toBe('boolean')
-    })
-  })
-})
-
-describe.skipIf(activationSkip !== undefined)('win contract: activation', () => {
   // Task 3 activates the base, so a clone that keeps the base identity must report activated too.
   test('a clone of the activated base is activated', async () => {
     await withVm(target, async () => {

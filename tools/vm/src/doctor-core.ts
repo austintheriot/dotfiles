@@ -2,7 +2,7 @@ import {DISK, type WinCapacity} from './admission'
 import {EXIT} from './config'
 import {isCurrentAge, markerAgeDays} from './image/plan'
 import {MAC_STEPS, type BaseImageState, type StepPolicy} from './image/steps'
-import {MAC_BASE, notEnabledReason, unavailableReason, type PlatformName} from './naming'
+import {MAC_BASE, notEnabledReason, type PlatformName} from './naming'
 import type {ProfileStatus} from './profile-core'
 import type {VmState} from './vm-types'
 
@@ -55,6 +55,8 @@ export type DoctorFacts = {
   enabled: readonly PlatformName[]
   requested?: PlatformName
   perPlatform: Partial<Record<PlatformName, PlatformFacts>>
+  // Why this host cannot run an enabled platform, such as a missing hypervisor.
+  unavailable: Partial<Record<PlatformName, string>>
   profile: ProfileStatus
   disk: {freeBytes: number} | {error: string}
   legacy: {bareVms: readonly string[]; bareLeases: readonly string[]}
@@ -209,10 +211,10 @@ export function winChecks(facts: WinHostFacts): Check[] {
   ]
 }
 
-function platformChecks(name: PlatformName, facts: PlatformFacts | undefined, now: Date): Check[] {
+function platformChecks(name: PlatformName, facts: PlatformFacts | undefined, unavailable: string | undefined, now: Date): Check[] {
   if (facts?.platform === 'mac') return macChecks(facts.facts, now)
   if (facts?.platform === 'win') return winChecks(facts.facts)
-  return [check(name, false, unavailableReason(name), `use a vm build that includes ${name}`, EXIT.unavailable)]
+  return [check(name, false, unavailable ?? `vm built no ${name} platform`, 'install what the detail names, then run vm doctor again', EXIT.unavailable)]
 }
 
 function legacyChecks(legacy: DoctorFacts['legacy']): Check[] {
@@ -248,7 +250,7 @@ export function diagnose(facts: DoctorFacts, now: Date): Check[] {
   const checked = requested === undefined ? facts.enabled : [requested]
   return [
     profileCheck(facts.profile),
-    ...checked.flatMap(name => platformChecks(name, facts.perPlatform[name], now)),
+    ...checked.flatMap(name => platformChecks(name, facts.perPlatform[name], facts.unavailable[name], now)),
     diskCheck(facts.disk),
     snapshotCheck(facts.snapshots),
     ...legacyChecks(facts.legacy)

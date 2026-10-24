@@ -3,7 +3,7 @@ import {basename, join, resolve} from 'node:path'
 import type {Command} from './args'
 import {dropRootFor, EXIT, fontsDir, PULL_DIR, VIDEO_DIR} from './config'
 import {hardFloorDecision, parseCapacity, type WinCapacity} from './admission'
-import {baseName, LEGACY_BASE, legacyVmName, PLATFORM_NAMES, recordOutput, unavailableReason, vmName, type PlatformName, type StepName, type VmId} from './naming'
+import {baseName, LEGACY_BASE, legacyVmName, PLATFORM_NAMES, recordOutput, vmName, type PlatformName, type StepName, type VmId} from './naming'
 import {baseMigration} from './base-migration'
 import {planImageBuild} from './image/plan'
 import type {StepPolicy} from './image/steps'
@@ -33,7 +33,7 @@ import {onTeardownSignal, type TeardownSignal} from './signals'
 import {FILE_SLOTS, type ISlotStore} from './slots'
 import {describeRelease, releaseSummary, teardownPlan, type Release} from './teardown'
 import {applyTeardown, releaseHeld, type TeardownFailure} from './teardown-shell'
-import {hypervisorOf} from './platform/registry'
+import {enabledHypervisors, hypervisorOf, type Registry} from './platform/registry'
 import {profileFor, type PlatformProfile, type Profile} from './profile-core'
 import {errorText, VmError} from './errors'
 import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn, type Runner} from './proc'
@@ -341,14 +341,14 @@ function recordStop(platform: IPlatform, id: VmId, vm: string, home: string): nu
 export type CollectedVms = {vms: HypervisorVm[]; allFailed: boolean}
 
 // A platform whose list fails is skipped, so one broken hypervisor does not hide the VMs of the others. An enabled platform
-// that this build has no hypervisor for counts as failed. When every enabled platform fails, the caller reports an error,
+// that this host cannot run counts as failed, with its reason. When every enabled platform fails, the caller reports an error,
 // because an empty list would read as "no VMs".
-export function collectVms(enabled: readonly PlatformName[], hypervisors: Hypervisors, warn: (message: string) => void): CollectedVms {
+export function collectVms(enabled: readonly PlatformName[], hypervisors: Hypervisors, unavailable: Partial<Record<PlatformName, string>>, warn: (message: string) => void): CollectedVms {
   let failed = 0
   const vms = PLATFORM_NAMES.filter(platform => enabled.includes(platform)).flatMap(platform => {
     const hypervisor = hypervisors[platform]
     try {
-      if (hypervisor === undefined) throw new VmError(unavailableReason(platform), EXIT.unavailable)
+      if (hypervisor === undefined) throw new VmError(unavailable[platform] ?? `vm built no ${platform} platform`, EXIT.unavailable)
       return hypervisor.listVms()
     } catch (error) {
       failed += 1
@@ -359,8 +359,8 @@ export function collectVms(enabled: readonly PlatformName[], hypervisors: Hyperv
   return {vms, allFailed: enabled.length > 0 && failed === enabled.length}
 }
 
-export function listVms(enabled: readonly PlatformName[], hypervisors: Hypervisors, json: boolean): void {
-  const {vms, allFailed} = collectVms(enabled, hypervisors, message => console.error(`WARNING: ${message}`))
+export function listVms(registry: Registry, json: boolean): void {
+  const {vms, allFailed} = collectVms(registry.enabled, enabledHypervisors(registry), registry.unavailable, message => console.error(`WARNING: ${message}`))
   if (allFailed) throw new VmError('vm list could not read the VM list of any platform', EXIT.unavailable)
   renderList(vms, FILE_LEASES.read(), FILE_SLOTS.read(), processTable(), json).forEach(line => console.log(line))
 }

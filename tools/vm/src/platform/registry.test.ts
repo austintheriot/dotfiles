@@ -27,20 +27,31 @@ const stubMac: IPlatform = {
   doctorFacts: unused('doctorFacts')
 }
 
+const stubWin: IPlatform = {...stubMac, name: 'win', capacity: {kind: 'slots'}, hypervisor: {...stubMac.hypervisor}}
+
+const unusedFactory = (name: string) => (): never => {
+  throw new Error(`the registry must not build ${name}`)
+}
+
 describe('platformFor', () => {
   test('returns the mac entry when the profile enables mac', () => {
-    const registry = buildRegistry(['mac'], {mac: () => stubMac})
+    const registry = buildRegistry(['mac'], {mac: () => stubMac, win: unusedFactory('win')})
     expect(platformFor(registry, 'mac')).toBe(stubMac)
   })
 
   test('refuses with 78 a platform the profile does not enable', () => {
-    const registry = buildRegistry(['mac'], {mac: () => stubMac})
+    const registry = buildRegistry(['mac'], {mac: () => stubMac, win: unusedFactory('win')})
     expect(platformFor(registry, 'win')).toEqual({refuse: 'the profile does not enable win', code: 78})
   })
 
-  test('refuses with 69 an enabled win platform that has no implementation', () => {
-    const registry = buildRegistry(['mac', 'win'], {mac: () => stubMac})
-    expect(platformFor(registry, 'win')).toEqual({refuse: 'the win platform is not available in this build', code: 69})
+  test('refuses with 69 an enabled platform whose factory names a reason, and gives that reason', () => {
+    const registry = buildRegistry(['mac', 'win'], {mac: () => stubMac, win: () => ({unavailable: 'Parallels Desktop Pro is not installed'})})
+    expect(platformFor(registry, 'win')).toEqual({refuse: 'Parallels Desktop Pro is not installed', code: 69})
+  })
+
+  test('a profile that enables win builds a win platform', () => {
+    const registry = buildRegistry(['win'], {mac: unusedFactory('mac'), win: () => stubWin})
+    expect(platformFor(registry, 'win')).toBe(stubWin)
   })
 
   test('builds only the platforms the profile enables', () => {
@@ -49,7 +60,8 @@ describe('platformFor', () => {
       mac: () => {
         built.push('mac')
         return stubMac
-      }
+      },
+      win: () => stubWin
     })
     expect(built).toEqual([])
     expect(platformFor(registry, 'mac')).toEqual({refuse: 'the profile does not enable mac', code: 78})
@@ -58,10 +70,10 @@ describe('platformFor', () => {
 
 describe('enabledHypervisors', () => {
   test('names the hypervisor of every platform the registry built, so vm up can reclaim on each', () => {
-    expect(enabledHypervisors(buildRegistry(['mac', 'win'], {mac: () => stubMac}))).toEqual({mac: stubMac.hypervisor})
+    expect(enabledHypervisors(buildRegistry(['mac', 'win'], {mac: () => stubMac, win: () => stubWin}))).toEqual({mac: stubMac.hypervisor, win: stubWin.hypervisor})
   })
 
   test('is empty when the profile enables no built platform', () => {
-    expect(enabledHypervisors(buildRegistry(['win'], {mac: () => stubMac}))).toEqual({})
+    expect(enabledHypervisors(buildRegistry(['win'], {mac: () => stubMac, win: () => ({unavailable: 'Parallels Desktop Pro is not installed'})}))).toEqual({})
   })
 })

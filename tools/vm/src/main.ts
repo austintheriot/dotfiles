@@ -38,11 +38,11 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
   }
   const {enabled, invalid, warnings} = enabledPlatformsFor(profilePath.path)
   warnings.forEach(warning => warn(`the vm profile ${profilePath.path}: ${warning}`))
-  const registry = buildRegistry(enabled, {mac: createMacPlatform})
+  const registry = buildRegistry(enabled, {mac: createMacPlatform, win: () => ({unavailable: 'Parallels Desktop Pro is not installed'})})
   try {
     if (parsed.command.kind === 'doctor') return printChecks(doctor(env, registry, parsed.command.platform), checkedPlatforms(registry, parsed.command.platform))
     if (parsed.command.kind === 'list') {
-      listVms(registry.enabled, enabledHypervisors(registry), parsed.command.json)
+      listVms(registry, parsed.command.json)
       return 0
     }
     const platform = platformFor(registry, commandPlatform(parsed.command))

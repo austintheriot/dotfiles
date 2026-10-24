@@ -70,7 +70,7 @@ afterEach(() => {
 
 const shell = (overrides: Partial<DoctorShell> = {}): DoctorShell => ({freeBytes: () => 50 * 1024 ** 3, leaseDir, localSnapshots: () => 'Snapshots for disk /:\n', ...overrides})
 const env = {VM_PROFILE: '/nonexistent/profile.json'}
-const macRegistry = (vms: HypervisorVm[] = []) => buildRegistry(['mac'], {mac: () => fakeMac(() => vms)})
+const macRegistry = (vms: HypervisorVm[] = []) => buildRegistry(['mac'], {mac: () => fakeMac(() => vms), win: () => ({unavailable: 'Parallels Desktop Pro is not installed'})})
 
 describe('gatherFacts', () => {
   test('lists bare VMs and bare lease files, and ignores current names', () => {
@@ -103,7 +103,8 @@ describe('gatherFacts', () => {
       mac: () =>
         fakeMac(() => {
           throw new Error('tart list failed')
-        })
+        }),
+      win: () => ({unavailable: 'Parallels Desktop Pro is not installed'})
     })
     expect(gatherFacts(env, registry, undefined, shell()).legacy.bareVms).toEqual([])
     expect(errors.some(line => line.startsWith('WARNING: could not list the mac VMs') && line.includes('tart list failed'))).toBe(true)
@@ -126,8 +127,10 @@ describe('gatherFacts', () => {
   })
 
   test('leaves out the facts of an enabled win platform that the registry could not build', () => {
-    const registry = buildRegistry(['mac', 'win'], {mac: () => fakeMac(() => [])})
-    expect(gatherFacts(env, registry, undefined, shell()).perPlatform.win).toBeUndefined()
+    const registry = buildRegistry(['mac', 'win'], {mac: () => fakeMac(() => []), win: () => ({unavailable: 'Parallels Desktop Pro is not installed'})})
+    const facts = gatherFacts(env, registry, undefined, shell())
+    expect(facts.perPlatform.win).toBeUndefined()
+    expect(facts.unavailable).toEqual({win: 'Parallels Desktop Pro is not installed'})
   })
 })
 
@@ -153,7 +156,7 @@ describe('printChecks', () => {
 
 describe('checkedPlatforms', () => {
   test('is the enabled platforms without a request, and the request alone with one', () => {
-    const registry = buildRegistry(['mac', 'win'], {mac: () => fakeMac(() => [])})
+    const registry = buildRegistry(['mac', 'win'], {mac: () => fakeMac(() => []), win: () => ({unavailable: 'Parallels Desktop Pro is not installed'})})
     expect(checkedPlatforms(registry, undefined)).toEqual(['mac', 'win'])
     expect(checkedPlatforms(registry, 'win')).toEqual(['win'])
   })

@@ -1121,21 +1121,22 @@ describe('execute', () => {
 
 describe('collectVms', () => {
   const failing: IHypervisor = {...fakeHypervisor(new Map()), listVms: () => { throw new VmError('tart list failed: no hypervisor', EXIT.unavailable) }}
+  const NO_PARALLELS = {win: 'Parallels Desktop Pro is not installed'}
   const collect = (hypervisors: Hypervisors, enabled: readonly PlatformName[] = PLATFORM_NAMES.filter(name => hypervisors[name] !== undefined)) => {
     const warnings: string[] = []
-    return {...collectVms(enabled, hypervisors, message => warnings.push(message)), warnings}
+    return {...collectVms(enabled, hypervisors, NO_PARALLELS, message => warnings.push(message)), warnings}
   }
 
-  test('warns about an enabled platform that this build cannot list, and fails when it is the only one', () => {
+  test('warns about an enabled platform that this host cannot run, with its reason, and fails when it is the only one', () => {
     const result = collect({}, ['win'])
-    expect(result.warnings).toEqual(['win VMs are not listed: the win platform is not available in this build'])
+    expect(result.warnings).toEqual(['win VMs are not listed: Parallels Desktop Pro is not installed'])
     expect(result.allFailed).toBe(true)
   })
 
   test('lists mac and warns about win when the profile enables both', () => {
     const result = collect({mac: fakeHypervisor(new Map([['pr-qa-1-mac', 'running']]))}, ['mac', 'win'])
     expect(result.vms.map(vm => vm.name)).toEqual(['pr-qa-1-mac'])
-    expect(result.warnings).toEqual(['win VMs are not listed: the win platform is not available in this build'])
+    expect(result.warnings).toEqual(['win VMs are not listed: Parallels Desktop Pro is not installed'])
     expect(result.allFailed).toBe(false)
   })
 
@@ -1167,8 +1168,8 @@ describe('collectVms', () => {
   test('vm list with only win enabled exits 69 and never needs the mac platform', () => {
     const spy = spyOn(console, 'error').mockImplementation(() => {})
     try {
-      expect(vmErrorFrom(() => listVms(['win'], {}, false)).exitCode).toBe(EXIT.unavailable)
-      expect(spy.mock.calls.map(call => String(call[0]))).toEqual(['WARNING: win VMs are not listed: the win platform is not available in this build'])
+      expect(vmErrorFrom(() => listVms({enabled: ['win'], platforms: {}, unavailable: NO_PARALLELS}, false)).exitCode).toBe(EXIT.unavailable)
+      expect(spy.mock.calls.map(call => String(call[0]))).toEqual(['WARNING: win VMs are not listed: Parallels Desktop Pro is not installed'])
     } finally {
       spy.mockRestore()
     }

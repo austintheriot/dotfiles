@@ -38,6 +38,7 @@ const factsFor = (host: HostFactsWithProfile, extra: Partial<DoctorFacts> = {}):
   return {
     enabled: ['mac'],
     perPlatform: {mac: {platform: 'mac', facts: mac}},
+    unavailable: {},
     profile: hostProfile,
     disk: {freeBytes: 100 * GB},
     legacy: {bareVms: [], bareLeases: []},
@@ -210,14 +211,14 @@ describe('diagnose per platform', () => {
     expect(checks).toEqual([expect.objectContaining({detail: 'the vm profile /p.json is invalid: not JSON', exit: EXIT.config})])
   })
 
-  test('reports an enabled platform that is unavailable in this build as a failed row with exit 69', () => {
-    const checks = diagnose(healthy, {enabled: ['mac', 'win']})
-    expect(checks.find(check => check.name === 'win')).toMatchObject({ok: false, detail: 'the win platform is not available in this build', exit: EXIT.unavailable})
+  test('reports an enabled platform that this host cannot run as a failed row with its reason and exit 69', () => {
+    const checks = diagnose(healthy, {enabled: ['mac', 'win'], unavailable: {win: 'Parallels Desktop Pro is not installed'}})
+    expect(checks.find(check => check.name === 'win')).toMatchObject({ok: false, detail: 'Parallels Desktop Pro is not installed', exit: EXIT.unavailable})
     expect(names(checks)).toContain('tart')
   })
 
   test('checks only the requested platform when it is enabled', () => {
-    const checks = diagnose(healthy, {enabled: ['mac', 'win'], requested: 'win'})
+    const checks = diagnose(healthy, {enabled: ['mac', 'win'], requested: 'win', unavailable: {win: 'Parallels Desktop Pro is not installed'}})
     expect(names(checks)).not.toContain('tart')
     expect(checks.find(check => check.name === 'win')).toMatchObject({ok: false, exit: EXIT.unavailable})
   })

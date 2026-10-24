@@ -69,6 +69,7 @@ export function gatherFacts(env: Record<string, string | undefined>, registry: R
     enabled: registry.enabled,
     ...(requested === undefined ? {} : {requested}),
     perPlatform,
+    unavailable: registry.unavailable,
     profile: profileStatus(resolveProfilePath(env, HOME)),
     disk: diskFacts(shell),
     legacy: {bareVms: bareVms(registry), bareLeases: bareLeases(shell.leaseDir)},

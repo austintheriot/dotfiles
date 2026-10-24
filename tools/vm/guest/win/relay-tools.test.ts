@@ -1,8 +1,10 @@
 import {expect, test} from 'bun:test'
-import {mkdtempSync, rmSync} from 'node:fs'
+import {existsSync, mkdtempSync, rmSync} from 'node:fs'
 import {createServer, type Server, type Socket} from 'node:net'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {parsePipeName, pipePath} from '../../src/platform/win/relay-core'
+import {serveBrowser} from './vm-session'
 
 // The tools name the pipe \\.\pipe\<name>. On macOS that path is a relative Unix socket file name, so each test runs both
 // tools in its own temp directory, and the socket stands in for the Windows named pipe. Windows itself is Task 20's contract suite.
@@ -94,4 +96,73 @@ test('1 MB goes each way unchanged', async () => {
   expect(result.portReceived).toEqual(toPort)
   expect(result.hostRead).toEqual(toHost)
   expect([result.sessionCode, result.relayCode, result.stderr]).toEqual([0, 0, ''])
+}, 30_000)
+
+// The browser service runs in-process here, so the test can hand it a fake Chrome and a fake MCP server in place of the Windows paths.
+type BrowserWorld = {port: number; dir: string; relay: ReturnType<typeof Bun.spawn<'pipe', 'pipe', 'pipe'>>; served: Promise<number>; hostRead: Promise<string>}
+
+async function freePort(): Promise<number> {
+  const probe = createServer()
+  await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve))
+  const address = probe.address()
+  await new Promise<void>(resolve => probe.close(() => resolve()))
+  if (typeof address !== 'object' || address === null) throw new Error('the probe server has no address')
+  return address.port
+}
+
+const fakeChrome = (port: number) => [process.execPath, '-e', `Bun.serve({hostname: '127.0.0.1', port: ${port}, fetch: () => Response.json({Browser: 'fake'})}); setTimeout(() => process.exit(0), 15000)`]
+
+// The fake server reports whether CDP answered when it started, then answers each line in upper case, and exits 7 at stdin EOF.
+const FAKE_MCP = `const answered = await fetch(process.argv.at(-1) ?? '').then(response => response.ok, () => false)
+process.stdout.write(JSON.stringify({cdp: answered}) + '\\n')
+for await (const chunk of process.stdin) process.stdout.write(String(chunk).toUpperCase())
+process.exit(7)`
+
+async function startBrowserService(setup: {port: number; chrome: string[]}): Promise<BrowserWorld> {
+  const pipe = parsePipeName(PIPE)
+  if (pipe === undefined) throw new Error(`${PIPE} is not a pipe name`)
+  const dir = mkdtempSync(join(tmpdir(), 'vm-browser-service-'))
+  const cdpVersionUrl = `http://127.0.0.1:${setup.port}/json/version`
+  const listener = createServer({pauseOnConnect: true, allowHalfOpen: true})
+  await new Promise<void>(resolve => listener.listen(join(dir, pipePath(pipe)), resolve))
+  const served = new Promise<number>(resolve =>
+    listener.once('connection', client => {
+      listener.close()
+      resolve(serveBrowser(client, {cdpVersionUrl, chrome: setup.chrome, server: [process.execPath, '-e', FAKE_MCP, cdpVersionUrl], chromeDeadlineMs: 10_000, serverLog: undefined}))
+    })
+  )
+  const relay = Bun.spawn([process.execPath, RELAY_TOOL, PIPE], {cwd: dir, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe'})
+  return {port: setup.port, dir, relay, served, hostRead: new Response(relay.stdout).text()}
+}
+
+async function hostSession(world: BrowserWorld, lines: string): Promise<{served: number; relayCode: number; hostRead: string}> {
+  world.relay.stdin.write(lines)
+  await world.relay.stdin.flush()
+  world.relay.stdin.end()
+  const [served, relayCode, hostRead] = await Promise.all([world.served, world.relay.exited, world.hostRead])
+  rmSync(world.dir, {recursive: true, force: true})
+  return {served, relayCode, hostRead}
+}
+
+test('the browser service starts Chrome when CDP does not answer, carries the server stdio, and host EOF ends the server', async () => {
+  const port = await freePort()
+  const world = await startBrowserService({port, chrome: fakeChrome(port)})
+
+  const result = await hostSession(world, 'tools/list\n')
+
+  expect(result.hostRead).toBe(`${JSON.stringify({cdp: true})}\nTOOLS/LIST\n`)
+  expect([result.served, result.relayCode]).toEqual([7, 0])
+}, 30_000)
+
+test('the browser service leaves a Chrome that already answers alone', async () => {
+  const port = await freePort()
+  const running = Bun.serve({hostname: '127.0.0.1', port, fetch: () => Response.json({Browser: 'running'})})
+  const marker = join(tmpdir(), `vm-browser-second-chrome-${port}`)
+  const world = await startBrowserService({port, chrome: [process.execPath, '-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'started')`]})
+
+  const result = await hostSession(world, 'ping\n')
+  running.stop(true)
+
+  expect(result.hostRead).toBe(`${JSON.stringify({cdp: true})}\nPING\n`)
+  expect(existsSync(marker)).toBe(false)
 }, 30_000)

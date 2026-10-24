@@ -7,8 +7,11 @@ import {EXIT} from '../../config'
 import {createInbox, withInboxFile} from '../../host-files'
 import {vmErrorFrom} from '../../test-support/vm-error'
 import {LAUNCHER_PATH} from './exec'
-import {FAKE_EFFECTS_FILE, fakePrlctl, fakeTime, fakeVm, launcherModel, memoryGuest, type FakeCommand, type FakeCommandCall, type FakeShare} from './fake-prlctl'
-import {CHECKOUT_SCRIPT, PULL_SCRIPT, PUSH_SCRIPT, createWinGuest} from './guest'
+import {FAKE_EFFECTS_FILE, fakePrlctl, fakeTime, fakeVm, launcherModel, memoryGuest, type FakeCommand, type FakeCommandCall, type FakeShare, type GuestProgram, type GuestServer} from './fake-prlctl'
+import {CHECKOUT_SCRIPT, PULL_SCRIPT, PUSH_SCRIPT, createWinGuest, type WinGuestDeps} from './guest'
+import type {HostStdio} from './chrome'
+import {RELAY_TOOL_PATH, SESSION_TOOL_PATH, type RelayService} from './relay'
+import {parseRelayArgv, parseSessionArgv} from './relay-core'
 import {fileShareFiles} from './share'
 
 const VM = 'pr-qa-1-win'
@@ -90,7 +93,17 @@ function guestFiles(share: FakeShare, profile: string, overrides: GuestOverrides
   }
 }
 
-function makeWorld(overrides: GuestOverrides = {}) {
+type WorldExtras = {
+  programs?: Readonly<Record<string, GuestProgram>>
+  servers?: Readonly<Record<string, GuestServer>>
+  hostStdio?: HostStdio
+  runCdpForward?: WinGuestDeps['runCdpForward']
+}
+
+const closedInput = (): ReadableStream<Uint8Array> => new ReadableStream({start: controller => controller.close()})
+const NO_STDIO: HostStdio = {input: closedInput, output: () => new WritableStream()}
+
+function makeWorld(overrides: GuestOverrides = {}, extras: WorldExtras = {}) {
   const xferRoot = join(root, 'xfer')
   const share = {hostDir: join(xferRoot, VM), guestUnc: `\\\\Mac\\vm-xfer\\${VM}`}
   const profile = join(root, 'guest-profile')
@@ -101,7 +114,7 @@ function makeWorld(overrides: GuestOverrides = {}) {
   const time = fakeTime(Date.now())
   const model = launcherModel({time, shares: [share], commands: guestFiles(share, profile, overrides)})
   const vm = fakeVm({name: VM, state: 'running'})
-  const prlctl = fakePrlctl([vm], {guest: memoryGuest({programs: {[LAUNCHER_PATH]: model.program}})})
+  const prlctl = fakePrlctl([vm], {guest: memoryGuest({programs: {[LAUNCHER_PATH]: model.program, ...extras.programs}, servers: extras.servers ?? {}})})
   const guest = createWinGuest({
     prlctl,
     files: fileShareFiles(xferRoot),
@@ -110,7 +123,9 @@ function makeWorld(overrides: GuestOverrides = {}) {
     sleepSync: time.sleepSync,
     uuidOf: () => vm.uuid,
     shareFor: () => share,
-    warn: line => void warnings.push(line)
+    warn: line => void warnings.push(line),
+    hostStdio: extras.hostStdio ?? NO_STDIO,
+    runCdpForward: extras.runCdpForward ?? (() => ({code: EXIT.software, stderr: 'the test gave no cdp-forward\n'}))
   })
 
   const inboxFile = (name: string, bytes: string) => {
@@ -130,7 +145,7 @@ function makeWorld(overrides: GuestOverrides = {}) {
   const shareEntries = (): string[] => readdirSync(share.hostDir, {recursive: true}).map(String).filter(entry => !entry.startsWith('runs') && entry !== FAKE_EFFECTS_FILE)
   const guestRuns = (): number => (existsSync(join(share.hostDir, FAKE_EFFECTS_FILE)) ? readFileSync(join(share.hostDir, FAKE_EFFECTS_FILE), 'utf8').split('\n').filter(line => line !== '').length : 0)
 
-  return {guest, share, profile, pullRoot, inboxFile, push, pullTo, shareEntries, guestRuns, warnings}
+  return {guest, vm, share, profile, pullRoot, inboxFile, push, pullTo, shareEntries, guestRuns, warnings}
 }
 
 function gitCheckout(files: Record<string, string>): string {
@@ -375,6 +390,155 @@ describe('cleanup', () => {
 
     expect(readdirSync(moved).filter(name => name.endsWith('.tar'))).toHaveLength(1)
     expect(world.warnings).toEqual([expect.stringContaining('.tar')])
+  })
+})
+
+type BrowserModel = 'upper-echo' | 'server-ends-first' | 'relay-fails'
+type BrowserSession = {service: RelayService; received: string; ended: boolean}
+
+// The relay pair stands in for vm-relay, vm-session, and the Playwright MCP server behind it.
+function browserGuest(model: BrowserModel) {
+  const services = new Map<string, RelayService>()
+  const sessions: BrowserSession[] = []
+  const start: GuestProgram = ({argv}) => {
+    const parsed = parseSessionArgv(argv.slice(1))
+    if (!parsed.ok) return {code: EXIT.usage, stderr: parsed.reason}
+    services.set(parsed.pipe, parsed.service)
+    return {code: 0}
+  }
+  const relay: GuestServer = (input, argv) => {
+    const parsed = parseRelayArgv(argv.slice(1))
+    const service = parsed.ok ? services.get(parsed.pipe) : undefined
+    if (service === undefined || model === 'relay-fails') return {output: closedInput(), exited: Promise.resolve(EXIT.unavailable), stderr: Promise.resolve('vm-relay: cannot connect\n')}
+    const session: BrowserSession = {service, received: '', ended: false}
+    sessions.push(session)
+    if (model === 'server-ends-first') return {output: new Response('bye\n').body ?? closedInput(), exited: Promise.resolve(0)}
+    const exited = Promise.withResolvers<number>()
+    const decoder = new TextDecoder()
+    const output = input.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform: (chunk, controller) => {
+          const text = decoder.decode(chunk, {stream: true})
+          session.received += text
+          controller.enqueue(new TextEncoder().encode(text.toUpperCase()))
+        },
+        flush: () => {
+          session.ended = true
+          exited.resolve(0)
+        }
+      })
+    )
+    return {output, exited: exited.promise}
+  }
+  return {sessions, extras: {programs: {[SESSION_TOOL_PATH]: start}, servers: {[RELAY_TOOL_PATH]: relay}}}
+}
+
+// input holds the host's stdin chunks. open keeps stdin open after them, as an MCP client does until it is done.
+function hostStdio(input: readonly string[], open = false) {
+  const written: string[] = []
+  const state = {cancelled: false}
+  const stdio: HostStdio = {
+    input: () =>
+      new ReadableStream<Uint8Array>({
+        start: controller => {
+          for (const chunk of input) controller.enqueue(new TextEncoder().encode(chunk))
+          if (!open) controller.close()
+        },
+        cancel: () => {
+          state.cancelled = true
+        }
+      }),
+    output: () => new WritableStream<Uint8Array>({write: chunk => void written.push(new TextDecoder().decode(chunk))})
+  }
+  return {stdio, written: () => written.join(''), cancelled: () => state.cancelled}
+}
+
+describe('browser', () => {
+  test('browser exits when host stdin ends', async () => {
+    const guest = browserGuest('upper-echo')
+    const host = hostStdio(['{"method":"tools/list"}\n'])
+    const world = makeWorld({}, {...guest.extras, hostStdio: host.stdio})
+
+    const code = await world.guest.browser(VM)
+
+    expect(code).toBe(0)
+    expect(host.written()).toBe('{"METHOD":"TOOLS/LIST"}\n')
+    expect(guest.sessions).toEqual([{service: {kind: 'browser'}, received: '{"method":"tools/list"}\n', ended: true}])
+  })
+
+  test('browser returns when the server ends first and stops reading host stdin', async () => {
+    const guest = browserGuest('server-ends-first')
+    const host = hostStdio([], true)
+    const world = makeWorld({}, {...guest.extras, hostStdio: host.stdio})
+
+    const code = await world.guest.browser(VM)
+
+    expect(code).toBe(0)
+    expect(host.written()).toBe('bye\n')
+    expect(host.cancelled()).toBe(true)
+  })
+
+  test('a relay that cannot reach the session makes browser fail with exit 69 and the relay stderr', async () => {
+    const guest = browserGuest('relay-fails')
+    const world = makeWorld({}, {...guest.extras, hostStdio: hostStdio(['x\n']).stdio})
+
+    const error = await world.guest.browser(VM).then(
+      () => undefined,
+      (caught: unknown) => caught
+    )
+
+    expect(error).toMatchObject({exitCode: EXIT.unavailable, message: expect.stringContaining('cannot connect')})
+  })
+})
+
+const COOKIE = {name: 'SID', value: 'secret-value', domain: '.google.com', path: '/', expires: -1, httpOnly: true, secure: true, session: true}
+
+function forwardRecorder(result: {code: number; stderr: string}) {
+  const calls: {args: readonly string[]; stdin: unknown}[] = []
+  const runCdpForward: WinGuestDeps['runCdpForward'] = (args, stdin) => {
+    calls.push({args, stdin: JSON.parse(new TextDecoder().decode(stdin))})
+    return result
+  }
+  return {calls, runCdpForward}
+}
+
+describe('injectSession', () => {
+  test('injectSession runs cdp-forward with the VM uuid, the guest port, and the cookies on stdin only', () => {
+    const forward = forwardRecorder({code: 0, stderr: ''})
+    const world = makeWorld({}, {runCdpForward: forward.runCdpForward})
+
+    world.guest.injectSession(VM, [COOKIE], {port: 9333, url: 'example.com'})
+
+    expect(forward.calls).toEqual([{args: [world.vm.uuid, '9333', 'import', '--url', 'example.com'], stdin: [{name: 'SID', value: 'secret-value', domain: '.google.com', path: '/', httpOnly: true, secure: true}]}])
+  })
+
+  test('injectSession with no url leaves --url out', () => {
+    const forward = forwardRecorder({code: 0, stderr: ''})
+    const world = makeWorld({}, {runCdpForward: forward.runCdpForward})
+
+    world.guest.injectSession(VM, [COOKIE], {port: 9333, url: undefined})
+
+    expect(forward.calls.map(call => call.args)).toEqual([[world.vm.uuid, '9333', 'import']])
+  })
+
+  test('a cdp-forward failure exits 69 with its stderr', () => {
+    const forward = forwardRecorder({code: EXIT.noInput, stderr: "no page on port 41234 with 'example.com' in its URL\n"})
+    const world = makeWorld({}, {runCdpForward: forward.runCdpForward})
+
+    const error = vmErrorFrom(() => world.guest.injectSession(VM, [COOKIE], {port: 9333, url: 'example.com'}))
+
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toContain("no page on port 41234 with 'example.com' in its URL")
+  })
+
+  test('a guest port out of range exits 64 and starts no cdp-forward', () => {
+    const forward = forwardRecorder({code: 0, stderr: ''})
+    const world = makeWorld({}, {runCdpForward: forward.runCdpForward})
+
+    const error = vmErrorFrom(() => world.guest.injectSession(VM, [COOKIE], {port: 70000, url: undefined}))
+
+    expect(error.exitCode).toBe(EXIT.usage)
+    expect(forward.calls).toEqual([])
   })
 })
 

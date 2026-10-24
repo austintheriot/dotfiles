@@ -1,6 +1,7 @@
 import {join} from 'node:path'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
+import {toCookieParam} from '../../image/session'
 import {COPY_COMPLETE} from '../../vm-types'
 import type {IGuest} from '../types'
 import {copyableFiles, trackedFiles, writeCheckoutTar} from './checkout'
@@ -9,8 +10,19 @@ import {runToExit, type RunDeps, type RunOutput} from './exec'
 import {parseGuestPath, segmentProblem, windowsPath, type GuestPath} from './guest-paths'
 import {copyFd, type Share} from './share'
 import {createTerminalTailer} from './tail'
+import {runBrowser, type HostStdio} from './chrome'
+import {stderrTail} from './prlctl'
+import {openRelay, RELAY_CLOSE_TIMEOUT_MS} from './relay'
+import {isPort} from './relay-core'
 
-export type WinGuestDeps = RunDeps & {sleepSync: (ms: number) => void; uuidOf: (vm: string) => string; shareFor: (vm: string) => Share; warn: (line: string) => void}
+export type WinGuestDeps = RunDeps & {
+  sleepSync: (ms: number) => void
+  uuidOf: (vm: string) => string
+  shareFor: (vm: string) => Share
+  warn: (line: string) => void
+  hostStdio: HostStdio
+  runCdpForward: (args: readonly string[], stdin: Uint8Array) => {code: number; stderr: string}
+}
 
 const TRANSFER_DIR = 'xfer'
 const PULL_SHARE_DIR = 'pull'
@@ -149,8 +161,17 @@ export function createWinGuest(deps: WinGuestDeps): IGuest {
     prepare: notImplemented('prepare'),
     sync: notImplemented('sync'),
     explainExecFailure: notImplemented('explainExecFailure'),
-    injectSession: notImplemented('injectSession'),
+    // F1: injectSession stays synchronous, so a host child process carries CDP through the relay and runs cdp-session.ts.
+    injectSession(vm, cookies, target) {
+      if (!isPort(target.port)) throw new VmError(`vm: the session target port must be from 1 to 65535, got ${target.port}`, EXIT.usage)
+      const args = [deps.uuidOf(vm), `${target.port}`, 'import', ...(target.url === undefined ? [] : ['--url', target.url])]
+      const forwarded = deps.runCdpForward(args, encoder.encode(JSON.stringify(cookies.map(toCookieParam))))
+      if (forwarded.code !== 0) throw new VmError(`vm: could not write cookies to port ${target.port} in ${vm}: ${stderrTail(forwarded.stderr).trim()}`, EXIT.unavailable)
+    },
     performOs: notImplemented('performOs'),
-    browser: notImplemented('browser')
+    browser(vm) {
+      const relayDeps = {randomBytes: deps.randomBytes, closeTimeoutMs: RELAY_CLOSE_TIMEOUT_MS}
+      return runBrowser(() => openRelay(deps.prlctl, deps.uuidOf(vm), {kind: 'browser'}, relayDeps), deps.hostStdio)
+    }
   }
 }

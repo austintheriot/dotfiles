@@ -1,4 +1,5 @@
 import {describe, expect, test} from 'bun:test'
+import {cliclickPlan} from '../../../video/os-input'
 import type {OsAction} from '../../vm-types'
 import {
   actedLine,
@@ -143,20 +144,24 @@ describe('sendInputEvents for text', () => {
     expect(sendInputEvents({kind: 'type', text: 'é\nb', submit: false}, SCREEN)).toEqual([...unicodePress(0xe9), ...keyPress(VK.enter), ...unicodePress(0x62)])
   })
 
-  test('a tab presses the Tab key, and a carriage return or CRLF presses Enter once', () => {
-    expect(sendInputEvents({kind: 'type', text: 'a\tb', submit: false}, SCREEN)).toEqual([...unicodePress(0x61), ...keyPress(0x09), ...unicodePress(0x62)])
-    expect(sendInputEvents({kind: 'type', text: 'a\r\nb\rc', submit: false}, SCREEN)).toEqual([
-      ...unicodePress(0x61),
-      ...keyPress(VK.enter),
-      ...unicodePress(0x62),
-      ...keyPress(VK.enter),
-      ...unicodePress(0x63)
-    ])
+  test('text with a tab or carriage return is refused, as on mac', () => {
+    for (const text of ['a\tb', 'a\r\nb', 'a\rb']) {
+      expect(sendInputEvents({kind: 'type', text, submit: false}, SCREEN)).toBeUndefined()
+    }
   })
 
-  test('a tab or newline sent as a key presses Tab or Enter', () => {
-    expect(sendInputEvents({kind: 'key', key: '\t'}, SCREEN)).toEqual(keyPress(0x09))
+  test('a tab or carriage return sent as a key is refused, and a newline key presses Enter, as on mac', () => {
+    expect(sendInputEvents({kind: 'key', key: '\t'}, SCREEN)).toBeUndefined()
+    expect(sendInputEvents({kind: 'key', key: '\r'}, SCREEN)).toBeUndefined()
     expect(sendInputEvents({kind: 'key', key: '\n'}, SCREEN)).toEqual(keyPress(VK.enter))
+  })
+
+  test('every ASCII character is refused in typed text exactly when mac refuses it', () => {
+    const codes = Array.from({length: 0x80}, (_, code) => code)
+    const refused = (plan: unknown) => plan === undefined
+    const windows = codes.map(code => refused(sendInputEvents({kind: 'type', text: `a${String.fromCharCode(code)}b`, submit: false}, SCREEN)))
+    const mac = codes.map(code => refused(cliclickPlan({kind: 'type', text: `a${String.fromCharCode(code)}b`, submit: false})))
+    expect(windows).toEqual(mac)
   })
 
   test('submit presses Enter after the text', () => {

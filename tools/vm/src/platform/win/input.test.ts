@@ -142,6 +142,16 @@ test('a key the guest cannot send fails with exit 69 before any input, as on mac
   expect([guest.state.written, guest.state.closes]).toEqual(['', 1])
 })
 
+test('text with a tab fails with exit 69 before any input, as on mac', async () => {
+  const guest = fakeRelay({chunks: [helloLine(SCREEN)], then: 'hang'})
+
+  const error = await rejection(perform(guest.relay, {kind: 'type', text: 'a\tb', submit: false}))
+
+  expect(error.exitCode).toBe(EXIT.unavailable)
+  expect(error.message).toBe(`could not perform type input in ${VM}: the text has an ASCII control character other than a newline, such as a tab or a carriage return, which mac also refuses`)
+  expect(guest.state.written).toBe('')
+})
+
 test('a relay that dies mid-reply surfaces its own error', async () => {
   const died = new VmError('vm-relay exited with exit 69: vm-relay: the pipe failed', EXIT.unavailable)
   const guest = fakeRelay({chunks: [helloLine(SCREEN)], then: died})

@@ -15,7 +15,6 @@ export type SendInputEvent =
 const ABSOLUTE_MAX = 65535
 const VK_CONTROL = 0x11
 const VK_RETURN = 0x0d
-const VK_TAB = 0x09
 const VK_A = 0x41
 
 // The modifier and key names are the mac ones (video/os-input.ts), so one QA step drives both platforms.
@@ -60,8 +59,11 @@ const PUNCTUATION_KEYS: Readonly<Record<string, number>> = {
   "'": 0xde
 }
 
-// Mac presses Return for a newline. A tab and a carriage return get their keys too, so focus moves and CRLF gives one Enter.
-const CONTROL_CHARACTERS: Readonly<Record<string, number>> = {'\t': VK_TAB, '\n': VK_RETURN, '\r': VK_RETURN}
+// Mac TYPEABLE (video/os-input.ts) refuses every ASCII control character except a newline, which presses Return.
+// A parity test holds the two rules equal over ASCII. Mac also refuses non-ASCII text, which Windows types as unicode.
+const ASCII_CONTROL_EXCEPT_NEWLINE = /[\x00-\x09\x0B-\x1F\x7F]/
+
+export const hasUntypeableControl = (text: string): boolean => ASCII_CONTROL_EXCEPT_NEWLINE.test(text)
 
 // The tables are plain objects, so a lookup must skip inherited names such as constructor or toString.
 const lookup = (table: Readonly<Record<string, number>>, key: string): number | undefined => (Object.hasOwn(table, key) ? table[key] : undefined)
@@ -96,7 +98,7 @@ function heldDown(modifiers: readonly string[], inner: SendInputEvent[]): SendIn
 }
 
 function chordKey(character: string): number | undefined {
-  const named = lookup(NAMED_KEYS, character) ?? lookup(CONTROL_CHARACTERS, character)
+  const named = character === '\n' ? VK_RETURN : lookup(NAMED_KEYS, character)
   if (named !== undefined) return named
   const fKey = F_KEY.exec(character)
   if (fKey !== null) return F1 + Number(fKey[1]) - 1
@@ -108,19 +110,13 @@ function keyEvents(key: string): SendInputEvent[] | undefined {
   const parts = key.split(/\+(?!$)/)
   const last = parts.at(-1) ?? ''
   const modifiers = parts.slice(0, -1)
-  if (modifiers.length === 0 && lookup(NAMED_KEYS, last) === undefined && lookup(CONTROL_CHARACTERS, last) === undefined && [...last].length === 1) return typeCodeUnits(last)
+  if (hasUntypeableControl(last)) return undefined
+  if (modifiers.length === 0 && lookup(NAMED_KEYS, last) === undefined && last !== '\n' && [...last].length === 1) return typeCodeUnits(last)
   const virtualKey = chordKey(last)
   return virtualKey === undefined ? undefined : heldDown(modifiers, press(virtualKey))
 }
 
-const typing = (text: string): SendInputEvent[] =>
-  text
-    .replaceAll('\r\n', '\n')
-    .split(/([\t\n\r])/)
-    .flatMap(part => {
-      const key = lookup(CONTROL_CHARACTERS, part)
-      return key === undefined ? typeCodeUnits(part) : press(key)
-    })
+const typing = (text: string): SendInputEvent[] => text.split('\n').flatMap((line, index) => [...(index > 0 ? press(VK_RETURN) : []), ...typeCodeUnits(line)])
 
 // Pixel 0 maps to 0 and the last pixel, size - 1, maps to 65535, the lower-right corner in the MOUSEINPUT docs.
 const toAbsolute = (value: number, size: number): number => Math.min(ABSOLUTE_MAX, Math.max(0, Math.floor((value * ABSOLUTE_MAX) / Math.max(1, size - 1))))
@@ -165,6 +161,7 @@ export function sendInputEvents(action: OsAction, screen: Screen): SendInputEven
     case 'key':
       return keyEvents(action.key)
     case 'type': {
+      if (hasUntypeableControl(action.text)) return undefined
       const selectField = action.field === undefined ? [] : selectAllAt(action.field, screen)
       return selectField && [...selectField, ...typing(action.text), ...(action.submit ? press(VK_RETURN) : [])]
     }

@@ -1,7 +1,7 @@
 import {EXIT} from '../../config'
 import {errorText, VmError} from '../../errors'
 import type {OsAction} from '../../vm-types'
-import {eventsLine, parseHello, parseReply, sendInputEvents} from './input-core'
+import {eventsLine, hasUntypeableControl, parseHello, parseReply, sendInputEvents} from './input-core'
 import type {Relay} from './relay'
 import {RELAY_CONNECT_DEADLINE_MS} from './relay-core'
 
@@ -49,8 +49,10 @@ function unsendable(action: OsAction): string {
       return `Windows input has no key ${JSON.stringify(action.key)}`
     case 'click':
       return `Windows input cannot hold the modifiers ${JSON.stringify(action.modifiers)} or reach the point`
-    case 'move':
     case 'type':
+      if (hasUntypeableControl(action.text)) return 'the text has an ASCII control character other than a newline, such as a tab or a carriage return, which mac also refuses'
+      return 'the point is not a finite number'
+    case 'move':
       return 'the point is not a finite number'
   }
 }

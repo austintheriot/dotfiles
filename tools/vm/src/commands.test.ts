@@ -26,6 +26,9 @@ import {vmErrorFrom} from './test-support/vm-error'
 import type {RunResult} from './proc'
 import {COPY_COMPLETE, type GuestSetup, type VmState} from './vm-types'
 import {memoryBundleStore} from './platform/win/bundles'
+import {fakeVm} from './platform/win/fake-prlctl'
+import {fakeWinDeps} from './test-support/fake-win-deps'
+import {createWinPlatform} from './platform/win/index'
 
 const STEP_1 = requireStepName('1')
 const MAC_1 = {pr: 1, platform: 'mac'} as const
@@ -1215,6 +1218,20 @@ describe('the win platform in the VM commands', () => {
         expect([...world.slots.keys()]).toEqual([])
       })
     )
+  })
+
+  test('vm restart win against fakePrlctl leaves a running clone', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'vm-restart-win-'))
+    try {
+      const fake = fakeWinDeps({root, vms: [fakeVm({name: 'pr-qa-7-win', state: 'running'})]})
+      const win = createWinPlatform(fake.deps)
+      const world = winUpShell([stored(winLease(7, SELF, 1))], [{slot: 1, vm: 'pr-qa-7-win', owner: SELF}], NO_PULL_DIR)
+      await quiet(() => restart(quietWinPlatform(win.hypervisor), WIN_7, {window: false}, AS_SELF, WIN_DEFAULT, world.shell))
+      expect(fake.prlctl.vms().map(vm => [vm.name, vm.state])).toEqual([['pr-qa-7-win', 'running']])
+      expect(world.files.get('pr-qa-7-win.json')).toEqual(stored(winLease(7, SELF, 1, DEFAULT_AUDIO)))
+    } finally {
+      rmSync(root, {recursive: true, force: true})
+    }
   })
 
   test('vm restart win of a VM with no lease takes its slot from the slot record', async () => {

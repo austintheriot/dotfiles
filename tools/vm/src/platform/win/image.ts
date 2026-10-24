@@ -13,7 +13,7 @@ import {backupBundlePath, type IBundleStore} from './bundles'
 import type {Pin, ProvisionPins} from './constants'
 import {waitForDesktopUser} from './desktop-user'
 import {DISPLAY_CHANGES, DISPLAY_INPUTS, displayStep} from './display'
-import {ISOLATE_INPUTS, isolateStep, isolationChanges, isolationRetry} from './isolate'
+import {ISOLATE_INPUTS, isolateStep, isolationChanges, isolationRetry, requireIsolatedBase} from './isolate'
 import {logonStep} from './logon'
 import {vmNamed, type IPrlctl, type PrlChange, type PrlSharing, type PrlVm} from './prlctl'
 import {PROMPTS_CHANGES, PROMPTS_INPUTS, promptsStep} from './prompts'
@@ -56,10 +56,8 @@ type StepContext = {base: string; uuid: string; share: Share; guest: IStepGuest}
 type StepDefinition = {
   person: boolean
   window: boolean
-  // prlctl set refuses a suspended VM, so a step with changes stops the base, applies them, and starts it cold.
+  // Applied with the isolation changes that every step applies to the stopped base before its cold start.
   changes: (sharing: PrlSharing) => readonly PrlChange[]
-  // Read back after the first pass, still stopped: the changes that did not take, applied once more.
-  retry: (sharing: PrlSharing) => readonly PrlChange[]
   run: (context: StepContext) => Promise<StepOutcome>
 }
 
@@ -98,7 +96,7 @@ function slotOf(base: string): number {
 
 export function winImage(deps: WinImageDeps): IImageBuilder {
   const definitionFor = (step: WinStep, request: ImageRequest, warm: WarmPlan | undefined): StepDefinition => {
-    const plain = (run: StepDefinition['run'], changes: StepDefinition['changes'] = NO_CHANGES): StepDefinition => ({person: false, window: false, changes, retry: NO_CHANGES, run})
+    const plain = (run: StepDefinition['run'], changes: StepDefinition['changes'] = NO_CHANGES): StepDefinition => ({person: false, window: false, changes, run})
     switch (step) {
       case 'provision':
         if (request.profile.provisionFiles.length > 0)
@@ -108,7 +106,7 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
           sharing => provisionChanges(sharing, deps.xferRoot)
         )
       case 'isolate':
-        return {...plain(async ({uuid}) => done(isolateStep(deps.prlctl, uuid)), isolationChanges), retry: isolationRetry}
+        return plain(async ({uuid}) => done(isolateStep(deps.prlctl, uuid)))
       case 'display':
         return plain(async ({guest}) => (displayStep(guest), done(DISPLAY_INPUTS)), () => DISPLAY_CHANGES)
       case 'logon':
@@ -119,7 +117,7 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
         return plain(async ({share, guest}) => audioStep({download: deps.provisionHost.download, driver: deps.loopbackDriver}, share, guest))
       case 'signin': {
         const guide = signinGuide(request.profile.signin)
-        return {person: true, window: true, changes: NO_CHANGES, retry: NO_CHANGES, run: async ({guest}) => (await signinStep(deps, guest, guide), done())}
+        return {person: true, window: true, changes: NO_CHANGES, run: async ({guest}) => (await signinStep(deps, guest, guide), done())}
       }
       case 'warm':
         if (warm === undefined) throw new VmError('the warm step needs a checkout and a warm step in the vm profile', EXIT.usage)
@@ -148,23 +146,26 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
     }
   }
 
-  const configure = async (vm: PrlVm, definition: StepDefinition, changes: readonly PrlChange[]): Promise<void> => {
+  // prlctl set refuses a suspended VM, so a suspended base resumes and shuts down first. That resume runs no vm command.
+  // The retry reads back, still stopped, and applies once more the isolation changes that did not take.
+  const configure = async (vm: PrlVm, definition: StepDefinition): Promise<void> => {
     if (vm.state === 'suspended') {
       deps.prlctl.resume(vm.uuid, false)
       await waitForAgent(vm.uuid)
       deps.prlctl.stop(vm.uuid, 'graceful')
     }
+    const sharing = deps.prlctl.sharing(vm.uuid)
+    const changes = [...isolationChanges(sharing), ...definition.changes(sharing)]
     changes.forEach(change => deps.prlctl.set(vm.uuid, change))
-    definition.retry(deps.prlctl.sharing(vm.uuid)).forEach(change => deps.prlctl.set(vm.uuid, change))
+    isolationRetry(deps.prlctl.sharing(vm.uuid)).forEach(change => deps.prlctl.set(vm.uuid, change))
   }
 
+  // Every step starts the base cold from an isolated, checked state, so provision never runs with the Mac home offered
+  // and warm never writes the secrets into a base that shares with the host.
   const boot = async (vm: PrlVm, definition: StepDefinition): Promise<void> => {
-    const changes = definition.changes(deps.prlctl.sharing(vm.uuid))
-    if (changes.length > 0) {
-      await configure(vm, definition, changes)
-      deps.prlctl.start(vm.uuid, definition.window)
-    } else if (vm.state === 'suspended') deps.prlctl.resume(vm.uuid, definition.window)
-    else deps.prlctl.start(vm.uuid, definition.window)
+    await configure(vm, definition)
+    requireIsolatedBase(deps.prlctl, vm.uuid)
+    deps.prlctl.start(vm.uuid, definition.window)
     await waitForAgent(vm.uuid)
     // Every step runs a standard or elevated command, at least the quiescence check, and both need the desktop session
     // that the automatic sign-in starts after a cold boot. The warm secrets file also grants read to that user.

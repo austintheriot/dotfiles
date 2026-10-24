@@ -76,6 +76,8 @@ type WorldOptions = {
   duplicateBase?: boolean
   signInAfterMs?: number
   userQueryFails?: boolean
+  extraShare?: string
+  shareRemoveIgnored?: boolean
 }
 
 function setup(options: WorldOptions = {}) {
@@ -85,7 +87,8 @@ function setup(options: WorldOptions = {}) {
   const store = memoryBundleStore()
   store.seed(BASE_HOME, {'config.pvs': FIXTURE, [`${BASE}.sav`]: '', 'disk.hdd': 'original'})
   const template = fakeVm({name: BASE})
-  const hostShares = options.withShare === false ? [] : [{name: XFER_SHARE_NAME, path: xferRoot, writable: true}]
+  const transferShare = options.withShare === false ? [] : [{name: XFER_SHARE_NAME, path: xferRoot, writable: true}]
+  const hostShares = options.extraShare === undefined ? transferShare : [...transferShare, {name: options.extraShare, path: '/Users/qa', writable: true}]
   const sharing: PrlSharing = {...template.sharing, hostShares, switches: options.switches ?? {}}
   const base = fakeVm({name: BASE, state: 'suspended', home: BASE_HOME, sharing})
   const share: Share = {hostDir: join(xferRoot, BASE), guestUnc: `\\\\Mac\\${XFER_SHARE_NAME}\\${BASE}`}
@@ -141,8 +144,19 @@ function setup(options: WorldOptions = {}) {
   const logs: string[] = []
   const downloads = options.downloads ?? {pwsh: 'pwsh', git: 'git', node: 'node', chrome: 'chrome', ffmpeg: 'ffmpeg'}
   const listed = options.duplicateBase === true ? {...prlctl, list: () => [...prlctl.list(), ...prlctl.list().map(vm => ({...vm, uuid: `${vm.uuid}-copy`, home: `${vm.home}-copy`}))]} : prlctl
+  // The host shares each cold start found, so a test can tell what the guest could reach while a step ran.
+  const startedWith: string[][] = []
+  const watched: typeof prlctl = {
+    ...listed,
+    set: (uuid, change) => (options.shareRemoveIgnored === true && change.kind === 'share-remove' ? undefined : listed.set(uuid, change)),
+    start: (uuid, window) => {
+      startedWith.push(listed.sharing(uuid).hostShares.map(share => share.name))
+      listed.start(uuid, window)
+    }
+  }
+  const builds = {count: 0}
   const deps: WinImageDeps = {
-    prlctl: listed,
+    prlctl: watched,
     bundles: {
       ...store,
       renameNew: (from, to) => {
@@ -165,6 +179,7 @@ function setup(options: WorldOptions = {}) {
     provisionHost: {
       toolsStamp: () => TOOLS_STAMP,
       buildTools: async outDir => {
+        builds.count += 1
         mkdirSync(outDir, {recursive: true})
         const tool = (name: string) => {
           writeFileSync(join(outDir, `${name}.exe`), name)
@@ -210,7 +225,10 @@ function setup(options: WorldOptions = {}) {
     markers: () => readBaseImageState(BASE, stateFile).steps,
     scriptsRun: () => guestState.scripts.map(run => run.body),
     clockMs: () => time.nowMs,
-    firstScriptAtMs: () => firstScriptAtMs.value
+    firstScriptAtMs: () => firstScriptAtMs.value,
+    startedWith,
+    builds: () => builds.count,
+    baseShares: () => baseVm()?.sharing.hostShares.map(share => share.name)
   }
 }
 
@@ -361,6 +379,54 @@ describe('winImage', () => {
     expect(error.message).toContain(PINS.git.url)
     expect(world.baseDisk()).toBe('original')
     expect(world.markers().provision).toBeUndefined()
+  })
+
+  const writesPwshExit = (world: {share: Share}): GuestProgram => () => {
+    writeFileSync(join(world.share.hostDir, 'provision', PWSH_EXIT_FILE), '0')
+    return {code: 0}
+  }
+
+  test('provision removes a host share other than vm-xfer before the base first runs', async () => {
+    const world = setup({extraShare: 'Home', programs: {'powershell.exe': call => writesPwshExit(world)(call)}})
+    await world.runStep('provision')
+    expect(world.startedWith).toEqual([[XFER_SHARE_NAME]])
+    expect(world.markers().provision).toBeDefined()
+  })
+
+  test('provision on a base that keeps an extra host share exits 78 before the base starts cold, and leaves the base unchanged', async () => {
+    const world = setup({extraShare: 'Home', shareRemoveIgnored: true, programs: {'powershell.exe': call => writesPwshExit(world)(call)}})
+    const error = await failure(() => world.runStep('provision'))
+    expect(error.exitCode).toBe(EXIT.config)
+    expect(error.message).toContain('host share Home')
+    expect(world.startedWith).toEqual([])
+    expect(world.builds()).toBe(0)
+    expect(world.scriptsRun()).toEqual([])
+    expect(world.baseDisk()).toBe('original')
+    expect(world.baseState()).toBe('suspended')
+    expect(world.backups()).toEqual([])
+    expect(world.markers().provision).toBeUndefined()
+  })
+
+  test('display applies the isolation changes and checks them before its cold start', async () => {
+    const world = setup({switches: {'Miscellaneous Sharing/Shared clipboard mode': true}})
+    await world.runStep('display')
+    const uuid = world.prlctl.list()[0]?.uuid ?? ''
+    expect(world.prlctl.sharing(uuid).switches['Miscellaneous Sharing/Shared clipboard mode']).toBe(false)
+  })
+
+  test('warm on a base with a sharing switch it cannot turn off exits 78 before the base starts and sends no secret', async () => {
+    const execs: string[] = []
+    const pwsh: GuestProgram = ({argv}) => (execs.push(argv.join(' ')), {code: 0})
+    const world = setup({switches: {'Shared Applications/enabled': true}, programs: {'C:\\Program Files\\PowerShell\\7\\pwsh.exe': pwsh}})
+    const checkout = mkdtempSync(join(tmpdir(), 'vm-win-checkout-'))
+    writeFileSync(join(checkout, 'package-lock.json'), '{}')
+    const warm = {installs: [{dir: '.', command: 'npm ci', lockfile: 'package-lock.json', required: true}], secretEnv: ['NPM_TOKEN']}
+    const error = await failure(() => world.runStep('warm', {checkout, profile: {...PROFILE, warm}}))
+    expect(error.exitCode).toBe(EXIT.config)
+    expect(error.message).toContain('Shared Applications/enabled')
+    expect(execs).toEqual([])
+    expect(world.scriptsRun()).toEqual([])
+    expect(world.baseDisk()).toBe('original')
   })
 
   test('provision bootstraps pwsh and the guest tools, installs the pins, and records their versions', async () => {

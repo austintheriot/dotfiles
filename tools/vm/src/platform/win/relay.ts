@@ -75,9 +75,16 @@ function guardedReadable(life: RelayLife): ReadableStream<Uint8Array> {
   })
 }
 
-async function endRelay(life: RelayLife, timeoutMs: number): Promise<void> {
+// The relay cannot exit while its stdout is full, so an unread reply would hold close() until the abort.
+// A locked readable belongs to a caller that is reading it, so close() leaves that one alone.
+const drainUnread = (readable: ReadableStream<Uint8Array>): void => {
+  if (!readable.locked) void readable.pipeTo(new WritableStream()).catch(() => undefined)
+}
+
+async function endRelay(life: RelayLife, readable: ReadableStream<Uint8Array>, timeoutMs: number): Promise<void> {
   life.closing = true
   life.stream.stdin.end()
+  drainUnread(readable)
   const timer = setTimeout(() => life.abort.abort(), timeoutMs)
   try {
     const error = await life.failure
@@ -87,10 +94,10 @@ async function endRelay(life: RelayLife, timeoutMs: number): Promise<void> {
   }
 }
 
-function closeOnce(life: RelayLife, timeoutMs: number): () => Promise<void> {
+function closeOnce(life: RelayLife, readable: ReadableStream<Uint8Array>, timeoutMs: number): () => Promise<void> {
   const state: {closing: Promise<void> | undefined} = {closing: undefined}
   return () => {
-    state.closing ??= endRelay(life, timeoutMs)
+    state.closing ??= endRelay(life, readable, timeoutMs)
     return state.closing
   }
 }
@@ -100,5 +107,6 @@ export async function openRelay(prlctl: IPrlctl, uuid: string, service: RelaySer
   const pipe = await startSession(prlctl, uuid, checked, deps.randomBytes)
   const abort = new AbortController()
   const life = watchRelay(prlctl.execStream(uuid, 'system', [RELAY_TOOL_PATH, pipe], abort.signal), abort, deps.closeTimeoutMs)
-  return {write: bytes => life.stream.stdin.write(bytes), readable: guardedReadable(life), close: closeOnce(life, deps.closeTimeoutMs)}
+  const readable = guardedReadable(life)
+  return {write: bytes => life.stream.stdin.write(bytes), readable, close: closeOnce(life, readable, deps.closeTimeoutMs)}
 }

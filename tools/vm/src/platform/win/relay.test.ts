@@ -22,7 +22,7 @@ function countingSource(): (count: number) => Uint8Array {
 }
 const PIPE = `vm-${Array.from(countingBytes(16), byte => byte.toString(16).padStart(2, '0')).join('')}`
 
-type SessionModel = 'json-rpc-echo' | 'raw-reply' | 'never-exits' | 'not-listening'
+type SessionModel = 'json-rpc-echo' | 'raw-reply' | 'never-exits' | 'not-listening' | 'large-reply'
 type GuestSession = {service: RelayService; received: Uint8Array[]; ended: boolean}
 
 const RAW_REPLY = Uint8Array.from([0xff, 0x00, 0x0d, 0x0a, 0xc3, 0x28, 0x7b, 0x0a, 0x80])
@@ -59,6 +59,32 @@ const echoReply = (line: string): string => {
   const request: unknown = JSON.parse(line)
   if (typeof request !== 'object' || request === null || !('id' in request) || !('params' in request)) throw new Error(`not a JSON-RPC request: ${line}`)
   return `${JSON.stringify({jsonrpc: '2.0', id: request.id, result: request.params})}\n`
+}
+
+// Like a real relay, this one cannot exit until its stdout is read: it hands out each piece of the reply only on demand.
+function largeReplyServer(session: GuestSession, input: ReadableStream<Uint8Array>): ReturnType<GuestServer> {
+  const exited = deferred<number>()
+  const inputDone = (async () => {
+    for await (const chunk of input) session.received.push(chunk)
+    session.ended = true
+  })()
+  const pieces = {left: 64}
+  const output = new ReadableStream<Uint8Array>(
+    {
+      pull: async controller => {
+        if (pieces.left === 0) {
+          await inputDone
+          controller.close()
+          exited.resolve(0)
+          return
+        }
+        pieces.left -= 1
+        controller.enqueue(new Uint8Array(16 * 1024).fill(0x7a))
+      }
+    },
+    {highWaterMark: 0}
+  )
+  return {output, exited: exited.promise}
 }
 
 // The fake session answers each request line, as the input and browser services do, or replies with raw bytes, as Chrome does on the cdp port.
@@ -104,7 +130,7 @@ function relayWorld(setup: WorldSetup = {}) {
     const parsed = parseRelayArgv(argv.slice(1))
     const session = parsed.ok ? sessions.get(parsed.pipe) : undefined
     if (session === undefined) return {output: new ReadableStream({start: controller => controller.close()}), exited: Promise.resolve(EXIT.unavailable), stderr: Promise.resolve(setup.relayStderr ?? `vm-relay: cannot connect to ${argv[1] ?? ''}\n`)}
-    return sessionServer(setup.model ?? 'json-rpc-echo', session, input)
+    return setup.model === 'large-reply' ? largeReplyServer(session, input) : sessionServer(setup.model ?? 'json-rpc-echo', session, input)
   }
   const guest = memoryGuest({programs: {[SESSION_TOOL_PATH]: startSession}, servers: {[RELAY_TOOL_PATH]: relay}})
   const fake = fakePrlctl([vm], {guest, ...(setup.execFlake === undefined ? {} : {execFlake: setup.execFlake})})
@@ -145,7 +171,7 @@ test('close ends the guest server', async () => {
   await Promise.all([relay.close(), relay.close()])
 
   expect(world.session(PIPE)?.ended).toBe(true)
-  expect(await readAll(relay.readable)).toEqual(new Uint8Array())
+  expect(relay.readable.locked).toBe(true)
 })
 
 test('a 200 KB message arrives intact', async () => {
@@ -291,6 +317,17 @@ test('the relay stderr in the error is capped to its last 4 KB', async () => {
 
   expect(message).toContain('LAST LINE')
   expect(message.length).toBeLessThan(4096 + 300)
+})
+
+test('close drains a large reply that the caller never reads, and the relay exits 0', async () => {
+  const world = relayWorld({model: 'large-reply', closeTimeoutMs: 200})
+  const relay = await world.open({kind: 'browser'})
+
+  relay.write(encode('{"jsonrpc":"2.0","id":1,"method":"snapshot"}\n'))
+  const error = await rejectionOf(relay.close())
+
+  expect(error).toBeUndefined()
+  expect(world.session(PIPE)?.ended).toBe(true)
 })
 
 test('close ends a relay whose guest side never exits', async () => {

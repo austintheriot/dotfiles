@@ -1,11 +1,14 @@
 import {spawn} from 'node:child_process'
 import {closeSync, openSync} from 'node:fs'
 import {connect, createServer, type Socket} from 'node:net'
-import type {Writable} from 'node:stream'
+import {Transform, type Writable} from 'node:stream'
 import {EXIT} from '../../src/config'
 import {BROWSER_LOG_PATH, BROWSER_SERVER_CWD, CDP_VERSION_URL, CHROME_ARGS, CHROME_EXE, mcpServerArgv} from '../../src/platform/win/chrome-policy'
 import {BROWSER_SERVER_EXIT_GRACE_MS, decodeFrames, parseSessionArgv, pipePath, SESSION_ACCEPT_DEADLINE_MS, type RelayService} from '../../src/platform/win/relay-core'
 import {serveInput, windowsInputSystem} from './input-service'
+import {createMcpTap, type McpLog, type McpTap} from './mcp-tap'
+import {recorderLog} from './recorder-service'
+import {windowsPlan} from './vm-recorder'
 
 // The pipe has the default descriptor, as the brief requires: the SYSTEM relay in session 0 can connect to it.
 function acceptOneClient(path: string, deadlineMs: number): Promise<Socket | undefined> {
@@ -141,8 +144,54 @@ function openServerLog(path: string | undefined): number | 'ignore' {
   }
 }
 
+// Without a recorder state folder no step can be recording, so the tap only passes lines through.
+export const NO_RECORDER: McpLog = {recording: () => false, now: () => 0, mark: async () => 'no recorder state folder in this session'}
+
+const browserLog = (localAppData: string | undefined): McpLog => (localAppData === undefined ? NO_RECORDER : recorderLog(windowsPlan(localAppData)))
+
+// Hands each whole line to handle and writes the lines handle passes on. A last line with no newline is passed on at the end.
+// The transform waits for handle, so the next line waits behind a call the tap is still measuring.
+function byLine(handle: (line: string, pass: (line: string) => void) => Promise<void> | void): Transform {
+  const decoder = new TextDecoder()
+  const state = {partial: ''}
+  const transform: Transform = new Transform({
+    transform(chunk: Uint8Array, _encoding, done) {
+      const lines = `${state.partial}${decoder.decode(chunk, {stream: true})}`.split('\n')
+      state.partial = lines.pop() ?? ''
+      const pass = (line: string) => void transform.push(`${line}\n`)
+      lines
+        .reduce<Promise<void>>((previous, line) => previous.then(() => handle(line, pass)), Promise.resolve())
+        .then(() => done(), (error: unknown) => done(error instanceof Error ? error : new Error(String(error))))
+    },
+    flush(done) {
+      const rest = `${state.partial}${decoder.decode()}`
+      if (rest !== '') transform.push(rest)
+      done()
+    }
+  })
+  return transform
+}
+
+function tapStreams(log: McpLog): {tap: McpTap; toServer: Transform; toClient: Transform} {
+  const sink: {toServer: Transform | undefined} = {toServer: undefined}
+  const tap = createMcpTap({
+    log,
+    toServer: line => void sink.toServer?.push(`${line}\n`),
+    sleep: ms => Bun.sleep(ms),
+    warn: line => void process.stderr.write(`${line}\n`)
+  })
+  const toServer = byLine(line => tap.fromClient(line))
+  sink.toServer = toServer
+  const toClient = byLine((line, pass) => {
+    const forwarded = tap.fromServer(line)
+    if (forwarded !== undefined) pass(forwarded)
+  })
+  return {tap, toServer, toClient}
+}
+
 // The server's stdout ends the pipe toward the relay when the server exits. The session exits with the server's exit code.
-function carryToServer(client: Socket, plan: BrowserPlan): Promise<number> {
+// The tap between the client and the server marks browser input on the recording timeline, as video/proxy.ts does on mac.
+function carryToServer(client: Socket, plan: BrowserPlan, recorder: McpLog): Promise<number> {
   return new Promise(resolve => {
     const [program = '', ...args] = plan.server
     const log = openServerLog(plan.serverLog)
@@ -159,8 +208,9 @@ function carryToServer(client: Socket, plan: BrowserPlan): Promise<number> {
       fail(`${program} started with no stdio pipes`)
       return resolve(EXIT.software)
     }
+    const {tap, toServer, toClient} = tapStreams(recorder)
     const endServer = () => {
-      stdin.end()
+      toServer.end()
       setTimeout(() => server.kill(), BROWSER_SERVER_EXIT_GRACE_MS).unref()
     }
     // A server that never started may never emit close, so the start failure settles the session itself.
@@ -169,21 +219,22 @@ function carryToServer(client: Socket, plan: BrowserPlan): Promise<number> {
       resolve(EXIT.unavailable)
     })
     stdin.on('error', error => process.stderr.write(`vm-session: the server's stdin failed: ${error.message}\n`))
-    stdout.pipe(client)
-    forwardHostFrames(client, stdin, endServer, fail)
+    toServer.pipe(stdin)
+    stdout.pipe(toClient).pipe(client)
+    forwardHostFrames(client, toServer, endServer, fail)
     client.once('end', endServer)
     client.once('error', error => fail(`the pipe failed: ${error.message}`))
     client.once('close', () => {
       server.kill()
-      void exited.then(resolve)
+      void Promise.all([exited, tap.drained()]).then(([code]) => resolve(code))
     })
     client.resume()
   })
 }
 
-export async function serveBrowser(client: Socket, plan: BrowserPlan): Promise<number> {
+export async function serveBrowser(client: Socket, plan: BrowserPlan, recorder: McpLog): Promise<number> {
   await ensureChrome(plan)
-  return carryToServer(client, plan)
+  return carryToServer(client, plan, recorder)
 }
 
 function serve(client: Socket, service: RelayService): Promise<number> {
@@ -191,7 +242,7 @@ function serve(client: Socket, service: RelayService): Promise<number> {
     case 'cdp':
       return carryToPort(client, service.port)
     case 'browser':
-      return serveBrowser(client, BROWSER_PLAN)
+      return serveBrowser(client, BROWSER_PLAN, browserLog(process.env['LOCALAPPDATA']))
     case 'input':
       return serveInput(client, windowsInputSystem)
   }

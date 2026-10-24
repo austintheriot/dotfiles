@@ -29,7 +29,8 @@ import {
   type SourceFile
 } from '../../src/platform/win/capture-core'
 import type {TimelineEvent} from '../../video/core'
-import {keptSegments, markEvent, pauseEvent, pauseReason, REFUSAL, STEP_PATTERN, type RecordingSegment} from '../../video/recording-state'
+import {keptSegments, markEvent, pauseEvent, pauseReason, recordingActive, REFUSAL, STEP_PATTERN, type RecordingSegment} from '../../video/recording-state'
+import type {McpLog} from './mcp-tap'
 
 // ffmpeg is an argv prefix, so a test can run a fake ffmpeg under Bun. killCapture ends a capture an owner left behind.
 // launchMs is how long the host can take to start the client that sends the first request to a new owner.
@@ -757,3 +758,14 @@ export async function handleClient(text: string, plan: RecorderPlan): Promise<Re
     return {kind: 'failed', message: `vm-recorder: ${capped(errorText(error))}`}
   }
 }
+
+// The browser tap in vm-session reads this plan's clock, the one seconds() stamps segments with, so its marks and the
+// segments share one time base. It marks through the owner, as vm-recorder request does.
+export const recorderLog = (plan: RecorderPlan): McpLog => ({
+  recording: () => recordingActive(plan.stateDir),
+  now: () => seconds(plan),
+  mark: async event => {
+    const reply = await handleClient(JSON.stringify({command: 'mark', mark: {kind: 'event', event}}), plan)
+    return reply.kind === 'done' ? undefined : 'message' in reply ? reply.message : `vm-recorder answered ${reply.kind}`
+  }
+})

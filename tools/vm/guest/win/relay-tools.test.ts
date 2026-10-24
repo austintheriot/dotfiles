@@ -7,7 +7,9 @@ import {EXIT} from '../../src/config'
 import {actedLine, eventsLine, failedLine, helloLine, parseHello, parseReply, sendInputEvents, type SendInputEvent} from '../../src/platform/win/input-core'
 import {parsePipeName, pipePath} from '../../src/platform/win/relay-core'
 import {serveInput, type InputSystem} from './input-service'
-import {serveBrowser} from './vm-session'
+import type {TimelineEvent} from '../../video/core'
+import type {McpLog} from './mcp-tap'
+import {NO_RECORDER, serveBrowser} from './vm-session'
 
 // The tools name the pipe \\.\pipe\<name>. On macOS that path is a relative Unix socket file name, so each test runs both
 // tools in its own temp directory, and the socket stands in for the Windows named pipe. Windows itself is Task 20's contract suite.
@@ -140,7 +142,9 @@ process.stdout.write(JSON.stringify({cdp: answered}) + '\\n')
 for await (const chunk of process.stdin) process.stdout.write(String(chunk).toUpperCase())
 process.exit(7)`
 
-async function startBrowserService(setup: {port: number; chrome: (dir: string) => string[]}): Promise<BrowserWorld> {
+type BrowserSetup = {port: number; chrome: (dir: string) => string[]; server?: (cdpVersionUrl: string) => string[]; recorder?: McpLog}
+
+async function startBrowserService(setup: BrowserSetup): Promise<BrowserWorld> {
   const pipe = parsePipeName(PIPE)
   if (pipe === undefined) throw new Error(`${PIPE} is not a pipe name`)
   const dir = mkdtempSync(join(tmpdir(), 'vm-browser-service-'))
@@ -150,7 +154,13 @@ async function startBrowserService(setup: {port: number; chrome: (dir: string) =
   const served = new Promise<number>(resolve =>
     listener.once('connection', client => {
       listener.close()
-      resolve(serveBrowser(client, {cdpVersionUrl, chrome: setup.chrome(dir), server: [process.execPath, '-e', FAKE_MCP, cdpVersionUrl], chromeDeadlineMs: 10_000, serverLog: undefined, serverCwd: undefined}))
+      resolve(
+        serveBrowser(
+          client,
+          {cdpVersionUrl, chrome: setup.chrome(dir), server: setup.server?.(cdpVersionUrl) ?? [process.execPath, '-e', FAKE_MCP, cdpVersionUrl], chromeDeadlineMs: 10_000, serverLog: undefined, serverCwd: undefined},
+          setup.recorder ?? NO_RECORDER
+        )
+      )
     })
   )
   const relay = Bun.spawn([process.execPath, RELAY_TOOL, PIPE], {cwd: dir, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe'})
@@ -187,6 +197,33 @@ test('the browser service leaves a Chrome that already answers alone', async () 
 
   expect(result.hostRead).toBe(`${JSON.stringify({cdp: true})}\nPING\n`)
   expect(result.chromeStarted).toBe(false)
+}, 30_000)
+
+// The fake Playwright MCP server answers each JSON-RPC line: a probe gets a measured button, and any other tool gets "done".
+const FAKE_PLAYWRIGHT = `const probe = {x: 10, y: 20, width: 30, height: 40, screenX: 0, screenY: 0, outerWidth: 800, outerHeight: 600, innerWidth: 800, innerHeight: 560, fieldType: 'button', autocomplete: '', name: 'Save', inFrame: false, visible: true}
+for await (const line of console) {
+  if (line.trim() === '') continue
+  const message = JSON.parse(line)
+  const tool = message.params?.name
+  const text = tool === 'browser_evaluate' ? '### Result\\n' + JSON.stringify(probe) + '\\n' : 'done ' + tool
+  process.stdout.write(JSON.stringify({jsonrpc: '2.0', id: message.id, result: {content: [{type: 'text', text}]}}) + '\\n')
+}
+process.exit(0)`
+
+test('the browser service marks a click on the recording timeline, and the probe never reaches the host', async () => {
+  const port = await freePort()
+  const running = Bun.serve({hostname: '127.0.0.1', port, fetch: () => Response.json({Browser: 'running'})})
+  const marks: TimelineEvent[] = []
+  const recorder: McpLog = {recording: () => true, now: () => 1761200000 + marks.length, mark: async event => void marks.push(event)}
+  const world = await startBrowserService({port, chrome: recordingChrome, server: () => [process.execPath, '-e', FAKE_PLAYWRIGHT], recorder})
+  const click = JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'browser_click', arguments: {target: 'button'}}})
+
+  const result = await hostSession(world, `${click}\n`)
+  running.stop(true)
+
+  expect(result.hostRead).toBe(`${JSON.stringify({jsonrpc: '2.0', id: 1, result: {content: [{type: 'text', text: 'done browser_click'}]}})}\n`)
+  expect(result.served).toBe(0)
+  expect(marks).toEqual([expect.objectContaining({kind: 'click', text: 'Save', synthetic: true, at: 1761200000})])
 }, 30_000)
 
 // The input service runs in-process, so the test hands it a fake user32 in place of SendInput and GetSystemMetrics.

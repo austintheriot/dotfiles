@@ -4,7 +4,8 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {recorderBounds, type GuestTimeouts, type RecorderReply, type RecorderRequest} from '../../src/platform/win/capture-core'
 import type {FakeFfmpegOptions} from './fake-ffmpeg'
-import {handleClient, runOwner, type RecorderPlan} from './recorder-service'
+import {createMcpTap} from './mcp-tap'
+import {handleClient, recorderLog, runOwner, type RecorderPlan} from './recorder-service'
 
 const FAKE_FFMPEG = join(import.meta.dir, 'fake-ffmpeg.ts')
 const TIMEOUTS: GuestTimeouts = {probeMs: 2000, firstFrameMs: 2000, stopMs: 2000, killGraceMs: 1000, ownerConnectMs: 2000, restartFirstMs: 100, restartMaxMs: 400}
@@ -413,5 +414,40 @@ test('a request that is not JSON fails with the reason, and the reply echoes at 
   if (reply.kind !== 'failed') throw new Error('unreachable')
   expect(reply.message.startsWith('vm-recorder got a request that is not JSON: not json x')).toBe(true)
   expect(reply.message.length).toBeLessThan(300)
+  world.clean()
+})
+
+// The tap reads its clock from the recorder plan, so a browser click lands on the timeline in the seconds the owner stamps its
+// segments with. The plan clock here starts far from the wall clock, so a tap that read Date.now would mark a time hours off.
+test('a browser click through the tap is marked on the clock the recorder stamps its segments with', async () => {
+  const clock = {ms: 1_761_200_000_000}
+  const world = makeWorld({}, {now: () => clock.ms})
+  const replies: Array<(line: string) => void> = []
+  const tap = createMcpTap({
+    log: recorderLog(world.plan),
+    toServer: line => void replies.push(answer => void tap.fromServer(answer.replace('ID', String(JSON.parse(line).id)))),
+    sleep: () => new Promise<void>(() => {}),
+    warn: line => {
+      throw new Error(line)
+    }
+  })
+  const started = await world.start()
+  clock.ms += 2500
+
+  const call = tap.fromClient(JSON.stringify({jsonrpc: '2.0', id: 9, method: 'tools/call', params: {name: 'browser_click', arguments: {target: 'button'}}}))
+  await Bun.sleep(0)
+  replies.shift()?.(JSON.stringify({jsonrpc: '2.0', id: 'ID', result: {content: [{type: 'text', text: '### Result\n{"x":1,"y":2,"width":3,"height":4,"screenX":0,"screenY":0,"outerWidth":800,"outerHeight":600,"innerWidth":800,"innerHeight":560,"fieldType":"button","autocomplete":"","name":"Save","inFrame":false,"visible":true}\n'}]}}))
+  await call
+  clock.ms += 500
+  tap.fromServer(JSON.stringify({jsonrpc: '2.0', id: 9, result: {content: [{type: 'text', text: 'clicked'}]}}))
+  await tap.drained()
+  clock.ms += 1000
+  const {out} = await world.collect()
+
+  const recording = JSON.parse(out('recording.json')) as {segments: Array<{startedAt: number}>}
+  const [click] = out('timeline.jsonl').trim().split('\n').map(line => JSON.parse(line) as {kind: string; at: number; endAt: number})
+  expect(recording.segments[0]?.startedAt).toBe(1_761_200_000)
+  expect(click).toMatchObject({kind: 'click', at: 1_761_200_002.5, endAt: 1_761_200_003})
+  expect(await started.owner).toBe(0)
   world.clean()
 })

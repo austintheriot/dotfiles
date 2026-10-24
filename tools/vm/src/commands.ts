@@ -21,13 +21,13 @@ import {
   holdingsOf,
   type Holdings,
   prepareLease,
-  processTable,
   type Ledger,
   type LeaseShell,
   type Placement,
   type UpRequest,
   type UpShell
 } from './leases'
+import {processTable} from './process-table'
 import {isWinPlatform, type ExecIo, type Hypervisors, type IHypervisor, type ImageProfile, type ImageRequest, type IPlatform, type IWinPlatform} from './platform/types'
 import type {ExecTarget} from './args'
 import {onTeardownSignal, type TeardownSignal} from './signals'

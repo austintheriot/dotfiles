@@ -15,7 +15,6 @@ import {
   claimVm,
   findOwner,
   leaseId,
-  parseProcessTable,
   parseStoredLease,
   planAbandoned,
   planReclaim,
@@ -38,7 +37,8 @@ import {
 import {parseVmName, PLATFORM_NAMES, vmName, type PlatformName, type VmId} from './naming'
 import type {Hypervisors, IHypervisor} from './platform/types'
 import {errorText, VmError} from './errors'
-import {output, warn} from './proc'
+import {warn} from './proc'
+import {processTable} from './process-table'
 import {inboxDir} from './host-paths'
 import {openSingleLinkFile, presentRealDirectory} from './host-files'
 import {PROCESS_SIGNALS, type ISignalHost} from './signals'
@@ -48,8 +48,6 @@ import {applyTeardown, cloneFailureIn} from './teardown-shell'
 import type {Capacity, HypervisorVm} from './vm-types'
 
 type Env = Record<string, string | undefined>
-
-export const processTable = (): Proc[] => parseProcessTable(output(['/bin/ps', '-A', '-o', 'pid=,ppid=,lstart=,comm='], {env: {LC_ALL: 'C'}}))
 
 const errorCode = (error: unknown): unknown => (error instanceof Error && 'code' in error ? error.code : undefined)
 const isMissing = (error: unknown) => errorCode(error) === 'ENOENT'

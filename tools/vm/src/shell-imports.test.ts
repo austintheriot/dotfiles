@@ -151,3 +151,23 @@ describe('platform and image code never reach the profile loader', () => {
     ])
   })
 })
+
+const PLATFORM_FILES = PRODUCTION_ROOTS.filter(path => path.startsWith('src/platform/'))
+// signals.ts only names the signal host interface and its process implementation, so platform code may take it as a dependency.
+const PLATFORM_FORBIDDEN_SHELL = SHELL_FILES.filter(file => file !== 'src/signals.ts')
+const SHELL_FILE_RULES: GraphRules = {label: 'a shell file', forbiddenFiles: PLATFORM_FORBIDDEN_SHELL, forbiddenPrefixes: [], forbiddenModules: []}
+
+const shellFileProblems = (roots: readonly string[], tree: Pick<Tree, 'readSource' | 'isDirectory'>) =>
+  roots.flatMap(file => findProblems(file, SHELL_FILE_RULES, tree.readSource, tree.isDirectory).map(finding => finding.message))
+
+describe('platform code never reaches a shell file', () => {
+  test('no file under src/platform/ imports a shell file, directly or through another file', () => {
+    expect(shellFileProblems(PLATFORM_FILES, DISK)).toEqual([])
+  })
+
+  test('the rule sees the files it guards', () => {
+    expect(PLATFORM_FILES).toContain('src/platform/win/index.ts')
+    expect(PLATFORM_FILES).toContain('src/platform/mac/index.ts')
+    expect(PLATFORM_FORBIDDEN_SHELL).toContain('src/leases.ts')
+  })
+})

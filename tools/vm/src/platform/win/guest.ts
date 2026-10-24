@@ -3,10 +3,13 @@ import {EXIT} from '../../config'
 import {VmError} from '../../errors'
 import {toCookieParam} from '../../image/session'
 import {COPY_COMPLETE} from '../../vm-types'
-import type {IGuest} from '../types'
+import type {ExecIo, IGuest} from '../types'
+import {diagnoseNetwork, parseProbe, PROBE_HOST} from '../mac/network'
 import {copyableFiles, trackedFiles, writeCheckoutTar} from './checkout'
 import {SHARE_INBOX_DIR} from './exec-core'
-import {runToExit, type RunDeps, type RunOutput} from './exec'
+import {EXEC_STDOUT_CLOSED, runToExit, winExec, type RunDeps, type RunOutput, type Token} from './exec'
+import type {ScriptCwd} from './exec-core'
+import {prepareWinGuest, type GuestTool} from './prepare'
 import {parseGuestPath, segmentProblem, windowsPath, type GuestPath} from './guest-paths'
 import {copyFd, type Share} from './share'
 import {createTerminalTailer} from './tail'
@@ -19,6 +22,9 @@ import {isPort} from './relay-core'
 
 export type WinGuestDeps = RunDeps & {
   sleepSync: (ms: number) => void
+  sleep: (ms: number) => Promise<void>
+  openExecIo: (stdinPiped: boolean) => Promise<ExecIo>
+  tools: () => readonly GuestTool[]
   uuidOf: (vm: string) => string
   shareFor: (vm: string) => Share
   warn: (line: string) => void
@@ -31,6 +37,8 @@ const PULL_SHARE_DIR = 'pull'
 const PULLED_FILE = 'file'
 const CHECKOUT_SHARE_DIR = 'checkout'
 const TRANSFER_TIMEOUT_MS = 120_000
+const PROBE_TIMEOUT_MS = 30_000
+const SYNC_TIMEOUT_MS = 60_000
 const CHECKOUT_TIMEOUT_MS = 600_000
 // Task 1 measured share visibility delays under 71 ms, so this bound only ends a pull whose bytes never arrive.
 const PULL_VISIBLE_DEADLINE_MS = 5000
@@ -62,12 +70,18 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & (Join-Path $env:SystemRoot 'System32\\tar.exe') -xf $vmArgs.archive -C .
 exit $LASTEXITCODE`
 
+// A TCP connect, not a ping, as on mac. Each line is name=value, the shape parseProbe reads.
+export const PROBE_SCRIPT = `$vmGateway = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1).NextHop
+[Console]::Out.Write("gateway=$vmGateway\`n")
+try { $null = [System.Net.Dns]::GetHostAddresses('${PROBE_HOST}'); [Console]::Out.Write("dns=ok\`n") } catch { [Console]::Out.Write("dns=fail\`n") }
+$vmClient = [System.Net.Sockets.TcpClient]::new()
+try { if ($vmClient.ConnectAsync('${PROBE_HOST}', 443).Wait(2000)) { [Console]::Out.Write("tcp=ok\`n") } else { [Console]::Out.Write("tcp=fail\`n") } } catch { [Console]::Out.Write("tcp=fail\`n") } finally { $vmClient.Dispose() }`
+
+// The mac guest runs sync. Not measured: Write-VolumeCache on the Arm64 guest, which needs the admin token.
+export const SYNC_SCRIPT = 'Write-VolumeCache -DriveLetter C'
+
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
-
-const notImplemented = (method: string) => (): never => {
-  throw new VmError(`vm: ${method} is not implemented for win`, EXIT.software)
-}
 
 const guestText = (bytes: Uint8Array): string => {
   const tailer = createTerminalTailer()
@@ -99,8 +113,8 @@ export function createWinGuest(deps: WinGuestDeps): IGuest {
     if (!outcome.removed) deps.warn(`vm: left ${path} in the share: ${outcome.reason}`)
   }
 
-  const runScript = (vm: string, share: Share, script: string, args: unknown, timeoutMs: number): RunOutput =>
-    runToExit(deps, deps.uuidOf(vm), {share, body: {kind: 'text', text: script}, cwd: 'checkout', token: 'standard', stdin: encoder.encode(JSON.stringify(args)), timeoutMs})
+  const runScript = (vm: string, share: Share, script: string, args: unknown, timeoutMs: number, cwd: ScriptCwd = 'home', token: Token = 'standard'): RunOutput =>
+    runToExit(deps, deps.uuidOf(vm), {share, body: {kind: 'text', text: script}, cwd, token, stdin: encoder.encode(JSON.stringify(args)), timeoutMs})
 
   const waitForPulledBytes = (path: string, byteCount: number): void => {
     const deadlineAt = deps.clock() + PULL_VISIBLE_DEADLINE_MS
@@ -113,7 +127,16 @@ export function createWinGuest(deps: WinGuestDeps): IGuest {
   }
 
   return {
-    exec: notImplemented('exec'),
+    async exec(vm, command) {
+      const io = await deps.openExecIo(command.stdinPiped)
+      try {
+        const request = {share: deps.shareFor(vm), body: {kind: 'text' as const, text: command.commandLine}, cwd: command.cwd, token: 'standard' as const, ...io}
+        const code = await winExec(deps, deps.uuidOf(vm), request)
+        return {code, stdoutClosed: code === EXEC_STDOUT_CLOSED}
+      } finally {
+        io.close()
+      }
+    },
     push(vm, file, guestDir) {
       const dir = requireGuestPath(guestDir ?? TRANSFER_DIR)
       const name = requireGuestName(file.name)
@@ -154,15 +177,28 @@ export function createWinGuest(deps: WinGuestDeps): IGuest {
       const hostArchive = join(share.hostDir, CHECKOUT_SHARE_DIR, archive)
       try {
         deps.files.writeFrom(hostArchive, fd => writeCheckoutTar(checkout, files, fd))
-        const extracted = runScript(vm, share, CHECKOUT_SCRIPT, {archive: `${share.guestUnc}\\${CHECKOUT_SHARE_DIR}\\${archive}`}, CHECKOUT_TIMEOUT_MS)
+        const extracted = runScript(vm, share, CHECKOUT_SCRIPT, {archive: `${share.guestUnc}\\${CHECKOUT_SHARE_DIR}\\${archive}`}, CHECKOUT_TIMEOUT_MS, 'checkout')
         if (extracted.code !== 0) throw new VmError(`vm: copying ${checkout} into ${vm} failed: ${guestText(extracted.stderr)}`, EXIT.unavailable)
       } finally {
         cleanUp(hostArchive)
       }
     },
-    prepare: notImplemented('prepare'),
-    sync: notImplemented('sync'),
-    explainExecFailure: notImplemented('explainExecFailure'),
+    prepare(vm, setup) {
+      const share = deps.shareFor(vm)
+      const prepareDeps = {prlctl: deps.prlctl, files: deps.files, tools: deps.tools, transferId: () => transferId(deps.randomBytes), cleanUp}
+      const run = (script: string, args: unknown, token: Token, timeoutMs: number) => runScript(vm, share, script, args, timeoutMs, 'home', token)
+      prepareWinGuest(prepareDeps, run, {vm, uuid: deps.uuidOf(vm), share}, setup)
+    },
+    sync(vm) {
+      const synced = runScript(vm, deps.shareFor(vm), SYNC_SCRIPT, {}, SYNC_TIMEOUT_MS, 'home', 'elevated')
+      if (synced.code !== 0) deps.warn(`vm: could not flush the disk cache of ${vm} before the restart: ${guestText(synced.stderr) || `guest exit ${synced.code}`}`)
+    },
+    explainExecFailure(vm) {
+      const probe = runScript(vm, deps.shareFor(vm), PROBE_SCRIPT, {}, PROBE_TIMEOUT_MS)
+      if (probe.code !== 0) return undefined
+      const parsed = parseProbe(decoder.decode(probe.stdout).replace(/\r/g, ''))
+      return parsed === undefined ? undefined : diagnoseNetwork(vm, parsed)
+    },
     // F1: injectSession stays synchronous, so a host child process carries CDP through the relay and runs cdp-session.ts.
     injectSession(vm, cookies, target) {
       if (!isPort(target.port)) throw new VmError(`vm: the session target port must be from 1 to 65535, got ${target.port}`, EXIT.usage)

@@ -1,15 +1,15 @@
 import {randomBytes as cryptoRandomBytes} from 'node:crypto'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
-import {newRunId, PRLCTL_EXEC_TIMEOUT_MS} from './exec-core'
+import {guestToolPath, newRunId, PRLCTL_EXEC_TIMEOUT_MS} from './exec-core'
 import {readVmState} from './exec'
 import {stderrTail, type IPrlctl, type PrlExecStream} from './prlctl'
 import {isPort, parsePipeName, sessionToolArgs, type PipeName, type RelayService} from './relay-core'
 
 export type {RelayService} from './relay-core'
 
-export const SESSION_TOOL_PATH = 'C:\\ProgramData\\vm\\vm-session.exe'
-export const RELAY_TOOL_PATH = 'C:\\ProgramData\\vm\\vm-relay.exe'
+export const SESSION_TOOL_PATH = guestToolPath('vm-session')
+export const RELAY_TOOL_PATH = guestToolPath('vm-relay')
 export const RELAY_CLOSE_TIMEOUT_MS = 5000
 
 export type Relay = {write(bytes: Uint8Array): Promise<void>; readable: ReadableStream<Uint8Array>; close(): Promise<void>}

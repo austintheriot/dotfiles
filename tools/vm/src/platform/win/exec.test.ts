@@ -67,12 +67,13 @@ function world(options: WorldOptions = {}) {
   }
   const deps = {prlctl: {...prlctl, exec: lateExec}, files: fileShareFiles(xferRoot), clock: time.clock, randomBytes: options.randomBytes ?? countingBytes(), sleep: time.sleep, sleepSync: time.sleepSync}
 
-  const exec = async (body: string, extra: {stdin?: Uint8Array; token?: 'standard' | 'elevated'; signal?: AbortSignal; onStdout?: (bytes: Uint8Array) => void} = {}) => {
+  const exec = async (body: string, extra: {stdin?: Uint8Array; token?: 'standard' | 'elevated'; cwd?: 'checkout' | 'home'; signal?: AbortSignal; onStdout?: (bytes: Uint8Array) => void} = {}) => {
     const stdout: number[] = []
     const stderr: number[] = []
     const code = await winExec(deps, vm.uuid, {
       share,
       body: text(body),
+      cwd: extra.cwd ?? 'checkout',
       token: extra.token ?? 'standard',
       stdin: extra.stdin,
       stdout: bytes => {
@@ -108,6 +109,22 @@ const seedRun = (hostDir: string, name: string, files: Record<string, string>, m
     utimesSync(join(dir, file), modifiedAt / 1000, modifiedAt / 1000)
   }
 }
+
+describe('winExec and the guest worktree', () => {
+  test('winExec with cwd home runs on a guest with no worktree', async () => {
+    const env = world({worktree: false, commands: () => ({code: 0, stdout: 'ran'})})
+    const result = await env.exec('Get-Date', {cwd: 'home'})
+    expect(result).toEqual({code: 0, stdout: 'ran', stderr: ''})
+    expect(env.effects()).toEqual(['Get-Date'])
+  })
+
+  test('winExec with cwd checkout on a guest with no worktree exits 66 and runs nothing', async () => {
+    const env = world({worktree: false, commands: () => ({code: 0, stdout: 'ran'})})
+    const result = await env.exec('Get-Date')
+    expect(result.code).toBe(EXIT.noInput)
+    expect(env.effects()).toEqual([])
+  })
+})
 
 describe('winExec', () => {
   test('exit codes 0, 3, and 124 pass through, and 255 exits 125 with the note on stderr', async () => {

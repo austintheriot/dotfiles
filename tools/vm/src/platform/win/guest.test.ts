@@ -8,7 +8,9 @@ import {createInbox, withInboxFile} from '../../host-files'
 import {vmErrorFrom} from '../../test-support/vm-error'
 import {LAUNCHER_PATH} from './exec'
 import {FAKE_EFFECTS_FILE, fakePrlctl, fakeTime, fakeVm, launcherModel, memoryGuest, type FakeCommand, type FakeCommandCall, type FakeShare, type GuestProgram, type GuestServer} from './fake-prlctl'
-import {CHECKOUT_SCRIPT, PULL_SCRIPT, PUSH_SCRIPT, createWinGuest, type WinGuestDeps} from './guest'
+import {CHECKOUT_SCRIPT, PROBE_SCRIPT, PULL_SCRIPT, PUSH_SCRIPT, SYNC_SCRIPT, createWinGuest, type WinGuestDeps} from './guest'
+import {ReaderClosedError} from './exec'
+import type {ExecIo} from '../types'
 import type {HostStdio} from './chrome'
 import {RELAY_TOOL_PATH, SESSION_TOOL_PATH, type RelayService} from './relay'
 import {BROWSER_SERVER_EXIT_GRACE_MS, parseRelayArgv, parseSessionArgv} from './relay-core'
@@ -43,7 +45,12 @@ const countingBytes = () => {
   }
 }
 
-type GuestOverrides = {pushStdout?: (printed: string) => string; pull?: (args: z.infer<typeof pullArgs>, targetDir: string) => FakeCommand; afterCheckout?: (archive: string) => void}
+type GuestOverrides = {
+  pushStdout?: (printed: string) => string
+  pull?: (args: z.infer<typeof pullArgs>, targetDir: string) => FakeCommand
+  afterCheckout?: (archive: string) => void
+  other?: (call: FakeCommandCall) => FakeCommand
+}
 
 // A model of the guest side of each script: the user profile is a host folder, and the share UNC maps to the share folder.
 function guestFiles(share: FakeShare, profile: string, overrides: GuestOverrides) {
@@ -91,7 +98,7 @@ function guestFiles(share: FakeShare, profile: string, overrides: GuestOverrides
     if (call.body === PUSH_SCRIPT) return push(call)
     if (call.body === PULL_SCRIPT) return pull(call)
     if (call.body === CHECKOUT_SCRIPT) return checkout(call)
-    return {code: 1, stderr: 'the fake guest has no model for this script\n'}
+    return overrides.other?.(call) ?? {code: 1, stderr: 'the fake guest has no model for this script\n'}
   }
 }
 
@@ -100,6 +107,8 @@ type WorldExtras = {
   servers?: Readonly<Record<string, GuestServer>>
   hostStdio?: HostStdio
   runCdpForward?: WinGuestDeps['runCdpForward']
+  worktree?: boolean
+  execIo?: Partial<ExecIo>
 }
 
 const closedInput = (): ReadableStream<Uint8Array> => new ReadableStream({start: controller => controller.close()})
@@ -111,10 +120,11 @@ function makeWorld(overrides: GuestOverrides = {}, extras: WorldExtras = {}) {
   const profile = join(root, 'guest-profile')
   const pullRoot = join(root, 'pull')
   mkdirSync(share.hostDir, {recursive: true})
-  mkdirSync(join(profile, 'wt'), {recursive: true})
+  if (extras.worktree !== false) mkdirSync(join(profile, 'wt'), {recursive: true})
   const warnings: string[] = []
   const time = fakeTime(Date.now())
-  const model = launcherModel({time, shares: [share], commands: guestFiles(share, profile, overrides)})
+  const model = launcherModel({time, shares: [share], commands: guestFiles(share, profile, overrides), ...(extras.worktree === undefined ? {} : {worktree: extras.worktree})})
+  const execOutput = {stdout: [] as number[], stderr: [] as number[], closed: 0}
   const vm = fakeVm({name: VM, state: 'running'})
   const prlctl = fakePrlctl([vm], {guest: memoryGuest({programs: {[LAUNCHER_PATH]: model.program, ...extras.programs}, servers: extras.servers ?? {}})})
   const guest = createWinGuest({
@@ -123,6 +133,16 @@ function makeWorld(overrides: GuestOverrides = {}, extras: WorldExtras = {}) {
     clock: time.clock,
     randomBytes: countingBytes(),
     sleepSync: time.sleepSync,
+    sleep: time.sleep,
+    openExecIo: async () => ({
+      stdin: undefined,
+      stdout: bytes => void execOutput.stdout.push(...bytes),
+      stderr: bytes => void execOutput.stderr.push(...bytes),
+      signal: new AbortController().signal,
+      close: () => void (execOutput.closed += 1),
+      ...extras.execIo
+    }),
+    tools: () => [],
     uuidOf: () => vm.uuid,
     shareFor: () => share,
     warn: line => void warnings.push(line),
@@ -147,7 +167,9 @@ function makeWorld(overrides: GuestOverrides = {}, extras: WorldExtras = {}) {
   const shareEntries = (): string[] => readdirSync(share.hostDir, {recursive: true}).map(String).filter(entry => !entry.startsWith('runs') && entry !== FAKE_EFFECTS_FILE)
   const guestRuns = (): number => (existsSync(join(share.hostDir, FAKE_EFFECTS_FILE)) ? readFileSync(join(share.hostDir, FAKE_EFFECTS_FILE), 'utf8').split('\n').filter(line => line !== '').length : 0)
 
-  return {guest, vm, share, profile, pullRoot, inboxFile, push, pullTo, shareEntries, guestRuns, warnings}
+  const execText = () => ({stdout: new TextDecoder().decode(Uint8Array.from(execOutput.stdout)), stderr: new TextDecoder().decode(Uint8Array.from(execOutput.stderr)), closed: execOutput.closed})
+
+  return {guest, vm, share, profile, pullRoot, inboxFile, push, pullTo, shareEntries, guestRuns, warnings, execText}
 }
 
 function gitCheckout(files: Record<string, string>): string {
@@ -640,13 +662,59 @@ describe('injectSession', () => {
   })
 })
 
-describe('createWinGuest', () => {
-  test('a method that no task has filled yet exits 70 and names win', () => {
-    const world = makeWorld()
+describe('the win guest exec, sync, and network diagnosis', () => {
+  test('exec runs the command line with the standard token in the worktree and returns its code', async () => {
+    const calls: FakeCommandCall[] = []
+    const world = makeWorld({other: call => (calls.push(call), {code: 4, stdout: 'listed', stderr: 'warned'})})
+    const run = await world.guest.exec(VM, {commandLine: 'dir', cwd: 'checkout', stdinPiped: false})
+    expect(run).toEqual({code: 4, stdoutClosed: false})
+    expect(world.execText()).toEqual({stdout: 'listed', stderr: 'warned', closed: 1})
+    expect(calls.map(call => [call.body, call.elevated])).toEqual([['dir', false]])
+  })
 
-    const error = vmErrorFrom(() => world.guest.sync(VM))
+  test('exec with cwd home runs on a guest with no worktree', async () => {
+    const world = makeWorld({other: () => ({code: 0, stdout: 'home'})}, {worktree: false})
+    expect(await world.guest.exec(VM, {commandLine: 'whoami', cwd: 'home', stdinPiped: false})).toEqual({code: 0, stdoutClosed: false})
+    expect(world.execText().stdout).toBe('home')
+  })
 
-    expect(error.exitCode).toBe(EXIT.software)
-    expect(error.message).toContain('not implemented for win')
+  test('exec reports a reader that closed stdout as stdoutClosed with exit 141', async () => {
+    const closed = new AbortController()
+    closed.abort(new ReaderClosedError())
+    const world = makeWorld({other: () => ({code: 0})}, {execIo: {signal: closed.signal}})
+    expect(await world.guest.exec(VM, {commandLine: 'dir', cwd: 'checkout', stdinPiped: false})).toEqual({code: 141, stdoutClosed: true})
+  })
+
+  test('push and pull work on a guest with no worktree', () => {
+    const world = makeWorld({}, {worktree: false})
+    world.inboxFile('notes.txt', 'hello')
+    expect(world.push('notes.txt')).toBe(`${GUEST_PROFILE}\\xfer\\notes.txt`)
+    const target = join(root, 'pulled.txt')
+    world.pullTo('xfer\\notes.txt', target)
+    expect(readFileSync(target, 'utf8')).toBe('hello')
+  })
+
+  test('sync flushes the guest disk cache with the admin token', () => {
+    const calls: FakeCommandCall[] = []
+    const world = makeWorld({other: call => (calls.push(call), {code: 0})})
+    world.guest.sync(VM)
+    expect(calls.map(call => [call.body, call.elevated])).toEqual([[SYNC_SCRIPT, true]])
+    expect(world.warnings).toEqual([])
+  })
+
+  test('sync warns and goes on when the flush fails', () => {
+    const world = makeWorld({other: () => ({code: 1, stderr: 'Access denied'})})
+    world.guest.sync(VM)
+    expect(world.warnings).toEqual([`vm: could not flush the disk cache of ${VM} before the restart: Access denied`])
+  })
+
+  test('explainExecFailure names a guest whose DNS does not resolve', () => {
+    const world = makeWorld({other: call => (call.body === PROBE_SCRIPT ? {code: 0, stdout: 'gateway=10.211.55.1\r\ndns=fail\r\ntcp=fail\r\n'} : {code: 1})})
+    expect(world.guest.explainExecFailure(VM)).toBe(`${VM} has no DNS: github.com does not resolve through gateway 10.211.55.1. Run vm restart 1 win.`)
+  })
+
+  test('explainExecFailure says nothing when the network works', () => {
+    const world = makeWorld({other: () => ({code: 0, stdout: 'gateway=10.211.55.1\ndns=ok\ntcp=ok\n'})})
+    expect(world.guest.explainExecFailure(VM)).toBeUndefined()
   })
 })

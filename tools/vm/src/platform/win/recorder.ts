@@ -19,11 +19,11 @@ import {
   type SourceFile,
   type StartPolicy
 } from './capture-core'
-import {LAUNCH_MS, newRunId} from './exec-core'
+import {guestToolPath, LAUNCH_MS, newRunId} from './exec-core'
 import {runToExit, type RunDeps} from './exec'
 import type {Share} from './share'
 
-export const RECORDER_TOOL_PATH = 'C:\\ProgramData\\vm\\vm-recorder.exe'
+export const RECORDER_TOOL_PATH = guestToolPath('vm-recorder')
 const RECORDER_SHARE_DIR = 'recorder'
 const CLOCK_DIR = 'clock'
 const OUT_DIR = 'out'

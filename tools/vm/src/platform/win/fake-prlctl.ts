@@ -81,6 +81,9 @@ export type FakePrlctlOptions = {
   // The real prlctl left the gamepads switch on after the first change of a full isolate pass (Task 11). The fake ignores
   // the first set of each named switch, so a caller must read back and set it again.
   ignoreFirstSwitchSet?: readonly string[]
+  // Not measured: Task 16 saw that --device-disconnect on a device that is already disconnected can exit nonzero.
+  // This option models that worst case, so a caller must read the state before it changes a device.
+  refuseUnchangedDevice?: boolean
 }
 
 const NOTHING = new Uint8Array()
@@ -190,7 +193,8 @@ function changed(vm: FakeVm, change: PrlChange, others: readonly FakeVm[]): Fake
       return {...vm, sharing: {...sharing, switches: {...sharing.switches, [change.switch]: change.on}}}
     case 'device':
       if (!sharing.devices.some(device => device.kind === change.device)) throw refuse(`the device "${change.device}" does not exist`)
-      return {...vm, sharing: {...sharing, devices: sharing.devices.map(device => (device.kind === change.device ? {...device, connected: change.connected} : device))}}
+      // The read-back derives <kind>/input from the sound device's own state, so the host input follows the device.
+      return {...vm, sharing: {...sharing, devices: sharing.devices.map(device => (device.kind === change.device || device.kind === `${change.device}/input` ? {...device, connected: change.connected} : device))}}
     case 'setting':
       return {...vm, settings: {...vm.settings, [change.setting]: change.on}}
   }
@@ -247,6 +251,8 @@ export function fakePrlctl(seed: readonly FakeVm[], options: FakePrlctlOptions =
     const vm = vmFor(uuid)
     if (vm.state === 'suspended') throw refuse(`Failed to apply settings: ${SUSPENDED_TEXT}`)
     if (change.kind === 'switch' && stickySwitches.delete(change.switch)) return
+    if (change.kind === 'device' && options.refuseUnchangedDevice === true && vm.sharing.devices.some(device => device.kind === change.device && device.connected === change.connected))
+      throw refuse(`Failed to ${change.connected ? 'connect' : 'disconnect'} the device "${change.device}": it is already ${change.connected ? 'connected' : 'disconnected'}`)
     vms.set(uuid, changed(vm, change, others(uuid)))
   }
 

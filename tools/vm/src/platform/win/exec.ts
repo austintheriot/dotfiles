@@ -2,6 +2,7 @@ import {basename, join} from 'node:path'
 import {EXIT} from '../../config'
 import {errorText, VmError} from '../../errors'
 import {
+  guestToolPath,
   LOST_RUN_EXIT,
   START_DEADLINE_MS,
   SWEEP_CONFIRM_GAP_MS,
@@ -32,7 +33,7 @@ import type {IPrlctl, PrlExecResult, PrlUser} from './prlctl'
 import type {IShareFiles, Share} from './share'
 import {tailFile} from './tail-file'
 
-export const LAUNCHER_PATH = 'C:\\ProgramData\\vm\\vm-launcher.exe'
+export const LAUNCHER_PATH = guestToolPath('vm-launcher')
 export const EXEC_STDOUT_CLOSED = 141
 
 // The caller aborts the exec signal with this reason when the reader of host stdout goes away.
@@ -48,6 +49,7 @@ export type Token = 'standard' | 'elevated'
 export type WinExecRequest = {
   share: Share
   body: CommandBody
+  cwd: ScriptCwd
   token: Token
   stdin: Uint8Array | undefined
   stdout: (bytes: Uint8Array) => void
@@ -216,7 +218,7 @@ export async function winExec(deps: RunDeps & {sleep: (ms: number) => Promise<vo
     sweep.confirmed = true
     sweepSecondLook(deps, uuid, request.share, marks, deps.clock())
   }
-  const {runId, run} = startRun(deps, request.share, request.body, 'checkout', request.stdin)
+  const {runId, run} = startRun(deps, request.share, request.body, request.cwd, request.stdin)
   const launch: Launch = {attempts: 0, returnedAt: undefined, lastFailure: undefined}
   const heartbeat: {watch: HeartbeatWatch | undefined} = {watch: undefined}
   const launcherCalls: Promise<void>[] = []

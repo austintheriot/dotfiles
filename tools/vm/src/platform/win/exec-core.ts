@@ -46,6 +46,10 @@ export const runFiles = (shareRoot: string, runId: RunId): RunFiles => {
 
 export const SHARE_INBOX_DIR = 'inbox'
 
+// Provision copies every guest tool here, and every host call names a tool through guestToolPath, so the two cannot drift.
+export const GUEST_TOOLS_DIR = 'C:\\ProgramData\\vm'
+export const guestToolPath = (name: string): string => `${GUEST_TOOLS_DIR}\\${name}.exe`
+
 export type CommandBody = {kind: 'text'; text: string} | {kind: 'script'; name: string}
 
 const encode = (text: string): Uint8Array => new TextEncoder().encode(text)

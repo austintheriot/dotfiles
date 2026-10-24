@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
+import {vmErrorFrom} from '../../test-support/vm-error'
 import {isWinPlatform, type IWinPlatform} from '../types'
 import {ACTIVATION_SCRIPT} from './host-facts'
 import {fakeVm} from './fake-prlctl'
@@ -94,6 +95,19 @@ describe('createWinPlatform', () => {
   test('activation has no answer when the guest cannot run the query', async () => {
     await withWorld({vms: [runningClone(7)], commands: () => ({code: 1, stderr: 'Access denied'})}, world => {
       expect(world.platform.activation('pr-qa-7-win')).toBeUndefined()
+    })
+  })
+
+  test('activation has no answer, and does not throw, when the clone is stopped and the run is lost', async () => {
+    await withWorld({vms: [fakeVm({name: 'pr-qa-7-win', state: 'stopped'})], commands: () => ({code: 0, stdout: '1'})}, world => {
+      expect(world.platform.activation('pr-qa-7-win')).toBeUndefined()
+    })
+  })
+
+  test('activation still refuses a VM that is not a pr-qa clone with exit 70', async () => {
+    await withWorld({vms: [FOREIGN]}, world => {
+      expect(vmErrorFrom(() => world.platform.activation('Windows 11')).exitCode).toBe(EXIT.software)
+      expect(world.calls).toEqual([])
     })
   })
 

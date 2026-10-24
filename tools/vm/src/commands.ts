@@ -94,7 +94,9 @@ function requireSamePlatform(platform: PlatformName, id: VmId, verb: string): vo
 }
 
 function reportWinImage(platform: IWinPlatform, vm: string, slot: number): void {
-  if (platform.activation(vm) !== true) console.error('Windows is not activated')
+  const activated = platform.activation(vm)
+  if (activated === undefined) console.error('Windows activation is unknown')
+  else if (!activated) console.error('Windows is not activated')
   const versions = platform.imageVersions(baseName('win', slot))
   console.log(`image: ${versions ?? 'unknown: the base has no provision marker'}`)
 }

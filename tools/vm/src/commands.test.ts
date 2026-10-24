@@ -1306,6 +1306,25 @@ describe('the win platform in the VM commands', () => {
     )
   })
 
+  test('vm up win says the activation is unknown when the guest cannot answer, and keeps the clone', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        const memory = createMemoryHypervisor({'pr-qa-base-win-1': 'stopped'})
+        const platform = quietWinPlatform(memory.hypervisor, {activation: () => undefined})
+        const errors = spyOn(console, 'error').mockImplementation(() => {})
+        try {
+          await quiet(() => up(platform, WIN_7, worktree, HEADLESS, AS_SELF, WIN_DEFAULT, winUpShell([], [], pullDir).shell))
+          const printed = errors.mock.calls.map(call => String(call[0]))
+          expect(printed).toContain('Windows activation is unknown')
+          expect(printed).not.toContain('Windows is not activated')
+          expect(memory.table.get('pr-qa-7-win')).toBe('running')
+        } finally {
+          errors.mockRestore()
+        }
+      })
+    )
+  })
+
   test('vm up win prints no activation note when Windows is activated', async () => {
     await withWorktree(worktree =>
       withPullDirAsync(async pullDir => {

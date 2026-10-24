@@ -123,9 +123,15 @@ export function createWinPlatform(deps: WinPlatformDeps): IWinPlatform {
   const imageGuest = createWinGuest({...guestDeps, uuidOf: imageUuid})
   const imageState = (base: string) => readBaseImageState(base, deps.stateFile)
 
+  // Activation is only a note, so a slow or lost query answers "unknown" and never fails the vm up that asked.
   const activationIn = (uuid: string, share: Share): boolean | undefined => {
-    const result = runToExit(runDeps, uuid, {share, body: {kind: 'text', text: ACTIVATION_SCRIPT}, cwd: 'home', token: 'standard', stdin: undefined, timeoutMs: ACTIVATION_TIMEOUT_MS})
-    return result.code === 0 ? parseActivation(new TextDecoder().decode(result.stdout)) : undefined
+    try {
+      const result = runToExit(runDeps, uuid, {share, body: {kind: 'text', text: ACTIVATION_SCRIPT}, cwd: 'home', token: 'standard', stdin: undefined, timeoutMs: ACTIVATION_TIMEOUT_MS})
+      return result.code === 0 ? parseActivation(new TextDecoder().decode(result.stdout)) : undefined
+    } catch (error) {
+      if (error instanceof VmError) return undefined
+      throw error
+    }
   }
 
   const toolsFact = (): {built: boolean; stale: boolean} => {

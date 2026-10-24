@@ -1,8 +1,10 @@
 import {describe, expect, test} from 'bun:test'
-import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {homedir, tmpdir} from 'node:os'
-import {join} from 'node:path'
-import {buildWinTools, guestToolsStamp, subsystemFor, targetFor, WIN_TOOL_NAMES} from './guest-tools'
+import {dirname, join} from 'node:path'
+import {EXIT} from '../../config'
+import {vmErrorFrom} from '../../test-support/vm-error'
+import {buildWinTool, compileWinTool, guestToolSourceKey, sourceGraphHash, subsystemFor, targetFor, WIN_TOOL_NAMES} from './guest-tools'
 import {peSubsystem} from './pe'
 
 const bunCacheDir = () => process.env.BUN_INSTALL_CACHE_DIR ?? join(process.env.BUN_INSTALL ?? join(homedir(), '.bun'), 'install', 'cache')
@@ -48,16 +50,16 @@ describe('subsystemFor', () => {
 })
 
 const reason = await skipReason()
-describe('buildWinTools', () => {
+describe('buildWinTool', () => {
   const buildTest = reason === undefined ? test : test.skip
 
-  buildTest(reason ?? 'every built tool has the subsystem subsystemFor names', async () => {
+  buildTest(reason ?? 'every built tool has the subsystem subsystemFor names', () => {
     const outDir = mkdtempSync(join(tmpdir(), 'vm-win-tools-'))
     try {
-      const built = await buildWinTools(outDir)
       for (const name of WIN_TOOL_NAMES) {
-        expect(peSubsystem(new Uint8Array(readFileSync(built[name].path)))).toBe(subsystemFor(name))
-        expect(built[name].sha256).toMatch(/^[0-9a-f]{64}$/)
+        const built = buildWinTool(name, join(outDir, `${name}.exe`), compileWinTool)
+        expect(peSubsystem(new Uint8Array(readFileSync(built.path)))).toBe(subsystemFor(name))
+        expect(built.sha256).toMatch(/^[0-9a-f]{64}$/)
       }
     } finally {
       rmSync(outDir, {recursive: true, force: true})
@@ -65,26 +67,41 @@ describe('buildWinTools', () => {
   }, 120000)
 })
 
-describe('guestToolsStamp', () => {
-  const stampOf = (files: Record<string, string>): string => {
-    const dir = mkdtempSync(join(tmpdir(), 'vm-tools-stamp-'))
+describe('sourceGraphHash', () => {
+  const hashOf = (files: Record<string, string>, entries: readonly string[] = ['guest/vm-relay.ts']): string => {
+    const root = mkdtempSync(join(tmpdir(), 'vm-tools-graph-'))
     try {
-      for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text)
-      return guestToolsStamp(dir)
+      for (const [name, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, name)), {recursive: true})
+        writeFileSync(join(root, name), text)
+      }
+      return sourceGraphHash(root, entries.map(entry => join(root, entry)))
     } finally {
-      rmSync(dir, {recursive: true, force: true})
+      rmSync(root, {recursive: true, force: true})
     }
   }
+  const relay = "import {frame} from '../src/frame'\nconsole.log(frame)\n"
 
-  test('changes when a tool source changes', () => {
-    expect(stampOf({'vm-relay.ts': 'a'})).not.toBe(stampOf({'vm-relay.ts': 'b'}))
+  test('changes when a tool entry changes', () => {
+    expect(hashOf({'guest/vm-relay.ts': 'a', 'src/frame.ts': 'b'})).not.toBe(hashOf({'guest/vm-relay.ts': 'c', 'src/frame.ts': 'b'}))
   })
 
-  test('ignores test and fake files', () => {
-    expect(stampOf({'vm-relay.ts': 'a', 'vm-relay.test.ts': 'x', 'fake-ffmpeg.ts': 'y'})).toBe(stampOf({'vm-relay.ts': 'a'}))
+  test('changes when a src module that a tool imports changes', () => {
+    expect(hashOf({'guest/vm-relay.ts': relay, 'src/frame.ts': 'export const frame = 1'})).not.toBe(hashOf({'guest/vm-relay.ts': relay, 'src/frame.ts': 'export const frame = 2'}))
   })
 
-  test('reads the real guest sources', () => {
-    expect(guestToolsStamp()).toMatch(/^[0-9a-f]{64}$/)
+  test('ignores a file that no tool imports, such as a test or a fake', () => {
+    const base = {'guest/vm-relay.ts': relay, 'src/frame.ts': 'export const frame = 1'}
+    expect(hashOf({...base, 'guest/vm-relay.test.ts': 'x', 'guest/fake-ffmpeg.ts': 'y'})).toBe(hashOf(base))
+  })
+
+  test('refuses a relative import it cannot find, so a missed file cannot leave the hash unchanged', () => {
+    const refusal = vmErrorFrom(() => hashOf({'guest/vm-relay.ts': relay}))
+    expect(refusal.exitCode).toBe(EXIT.software)
+    expect(refusal.message).toContain('../src/frame')
+  })
+
+  test('reads the real guest tool sources', () => {
+    expect(guestToolSourceKey()).toMatch(/^[0-9a-f]{64}$/)
   })
 })

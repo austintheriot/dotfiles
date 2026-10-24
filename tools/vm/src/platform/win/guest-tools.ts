@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto'
-import {mkdirSync, readdirSync, readFileSync, writeFileSync} from 'node:fs'
-import {join} from 'node:path'
+import {existsSync, readFileSync, writeFileSync} from 'node:fs'
+import {dirname, join, relative, resolve} from 'node:path'
 import {EXIT} from '../../config'
 import {errorText, VmError} from '../../errors'
 import {withPeSubsystem, type PeSubsystem} from './pe'
@@ -19,50 +19,68 @@ export const targetFor = (name: WinToolName): WinBunTarget => (X64_TOOLS.has(nam
 // vm-relay runs as SYSTEM in session 0, which has no desktop, so it needs no window guard, and prlctl carries stdio only for a console program.
 export const subsystemFor = (name: WinToolName): PeSubsystem => (name === 'vm-relay' ? 'console' : 'gui')
 
-const GUEST_DIR = join(import.meta.dir, '..', '..', '..', 'guest', 'win')
+const VM_ROOT = join(import.meta.dir, '..', '..', '..')
+const GUEST_DIR = join(VM_ROOT, 'guest', 'win')
+const LOCKFILE = join(VM_ROOT, 'bun.lock')
+const toolEntry = (name: WinToolName) => join(GUEST_DIR, `${name}.ts`)
 
-const TEST_OR_FAKE = /\.test\.ts$|^fake-/
+const transpiler = new Bun.Transpiler({loader: 'ts'})
 
-// Covers the files in guest/win only. A change in a src module that a tool imports does not move the stamp.
-export function guestToolsStamp(dir: string = GUEST_DIR): string {
+function resolveRelative(from: string, specifier: string): string {
+  const base = resolve(dirname(from), specifier)
+  const found = [base, `${base}.ts`, join(base, 'index.ts')].find(candidate => candidate.endsWith('.ts') && existsSync(candidate))
+  if (found === undefined) throw new VmError(`${from} imports ${specifier}, and vm cannot find that file to hash it`, EXIT.software)
+  return found
+}
+
+const relativeImports = (file: string): string[] =>
+  transpiler
+    .scanImports(readFileSync(file, 'utf8'))
+    .map(entry => entry.path)
+    .filter(specifier => specifier.startsWith('.'))
+    .map(specifier => resolveRelative(file, specifier))
+
+function importGraph(pending: readonly string[], seen: ReadonlySet<string>): ReadonlySet<string> {
+  const [next, ...rest] = pending
+  if (next === undefined) return seen
+  if (seen.has(next)) return importGraph(rest, seen)
+  return importGraph([...rest, ...relativeImports(next)], new Set([...seen, next]))
+}
+
+// Hashes every local file the entries reach through relative imports, so a change in a shared src module moves the hash.
+// Packages are covered by the lockfile in guestToolSourceKey.
+export function sourceGraphHash(root: string, entries: readonly string[]): string {
   const hash = createHash('sha256')
-  for (const file of readdirSync(dir).filter(name => name.endsWith('.ts') && !TEST_OR_FAKE.test(name)).sort()) hash.update(file).update('\0').update(readFileSync(join(dir, file))).update('\0')
+  for (const file of [...importGraph(entries, new Set())].sort()) hash.update(relative(root, file)).update('\0').update(readFileSync(file)).update('\0')
   return hash.digest('hex')
 }
 
-const compile = async (name: WinToolName, outFile: string): Promise<void> => {
-  const argv = ['bun', 'build', '--compile', `--target=${targetFor(name)}`, join(GUEST_DIR, `${name}.ts`), '--outfile', outFile]
-  const child = Bun.spawn(argv, {stdout: 'pipe', stderr: 'pipe'})
-  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
-  if (code !== 0) throw new VmError(`bun build failed for ${name} with exit code ${code}: ${(stderr || stdout).trim()}`, EXIT.software)
+// Everything that decides the bytes of a build: the sources, the Bun that compiles them, the packages, and each target and subsystem.
+export function guestToolSourceKey(): string {
+  return createHash('sha256')
+    .update(sourceGraphHash(VM_ROOT, WIN_TOOL_NAMES.map(toolEntry)))
+    .update(Bun.version)
+    .update(readFileSync(LOCKFILE))
+    .update(JSON.stringify(WIN_TOOL_NAMES.map(name => [name, targetFor(name), subsystemFor(name)])))
+    .digest('hex')
 }
 
-export const buildWinTools = async (outDir: string): Promise<Record<WinToolName, BuiltWinTool>> => {
-  mkdirSync(outDir, {recursive: true})
-  const built = await Promise.all(
-    WIN_TOOL_NAMES.map(async (name): Promise<[WinToolName, BuiltWinTool]> => {
-      const path = join(outDir, `${name}.exe`)
-      await compile(name, path)
-      try {
-        const patched = withPeSubsystem(new Uint8Array(readFileSync(path)), subsystemFor(name))
-        writeFileSync(path, patched)
-        return [name, {path, sha256: createHash('sha256').update(patched).digest('hex')}]
-      } catch (error) {
-        if (error instanceof VmError) throw error
-        throw new VmError(`could not patch ${path}: ${errorText(error)}`, EXIT.software, {cause: error})
-      }
-    })
-  )
-  return {
-    'vm-launcher': pick(built, 'vm-launcher'),
-    'vm-relay': pick(built, 'vm-relay'),
-    'vm-session': pick(built, 'vm-session'),
-    'vm-recorder': pick(built, 'vm-recorder')
+export type CompileTool = (name: WinToolName, outFile: string) => void
+
+export const compileWinTool: CompileTool = (name, outFile) => {
+  const argv = ['bun', 'build', '--compile', `--target=${targetFor(name)}`, toolEntry(name), '--outfile', outFile]
+  const child = Bun.spawnSync(argv, {stdout: 'pipe', stderr: 'pipe'})
+  if (child.exitCode !== 0) throw new VmError(`bun build failed for ${name} with exit code ${child.exitCode}: ${(child.stderr.toString() || child.stdout.toString()).trim()}`, EXIT.software)
+}
+
+export function buildWinTool(name: WinToolName, outFile: string, compile: CompileTool): BuiltWinTool {
+  compile(name, outFile)
+  try {
+    const patched = withPeSubsystem(new Uint8Array(readFileSync(outFile)), subsystemFor(name))
+    writeFileSync(outFile, patched)
+    return {path: outFile, sha256: createHash('sha256').update(patched).digest('hex')}
+  } catch (error) {
+    if (error instanceof VmError) throw error
+    throw new VmError(`could not patch ${outFile}: ${errorText(error)}`, EXIT.software, {cause: error})
   }
-}
-
-const pick = (built: [WinToolName, BuiltWinTool][], name: WinToolName): BuiltWinTool => {
-  const found = built.find(([builtName]) => builtName === name)
-  if (found === undefined) throw new VmError(`internal error: ${name} was not built`, EXIT.software)
-  return found[1]
 }

@@ -37,6 +37,7 @@ export const CORE_FILES = [
   'src/platform/win/relay-core.ts',
   'src/platform/win/chrome-policy.ts',
   'src/platform/win/input-core.ts',
+  'src/platform/win/capture-core.ts',
   'video/cli-core.ts',
   'video/core.ts',
   'video/timeline.ts',

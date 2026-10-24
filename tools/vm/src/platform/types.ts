@@ -3,6 +3,7 @@ import type {CdpCookie} from '../image/session'
 import type {Markers, StepInputs, StepPolicy} from '../image/steps'
 import type {KeepCookie, PlatformProfile, WarmConfig} from '../profile-core'
 import type {PlatformName, StepName} from '../naming'
+import type {CommandBody} from './win/exec-core'
 import type {Capacity, CopyComplete, GuestCommand, GuestRun, GuestSetup, HypervisorVm, InboxFile, OsAction, PlatformFacts, StopOutcome} from '../vm-types'
 
 export type ImageProfile = {
@@ -90,3 +91,34 @@ export interface IPlatform {
   image: IImageBuilder
   doctorFacts(): PlatformFacts
 }
+
+export type WinExecToken = 'standard' | 'elevated'
+// The caller owns the host side: stdin is read before the call, and an abort with ReaderClosedError means the reader of stdout left.
+export type WinExecRequest = {
+  body: CommandBody
+  token: WinExecToken
+  stdin: Uint8Array | undefined
+  stdout: (bytes: Uint8Array) => void
+  stderr: (bytes: Uint8Array) => void
+  signal: AbortSignal
+}
+
+// The host side of one exec: stdin read in full when piped, writers for the two streams, and a signal that ends the run.
+export type ExecIo = {
+  stdin: Uint8Array | undefined
+  stdout: (bytes: Uint8Array) => void
+  stderr: (bytes: Uint8Array) => void
+  signal: AbortSignal
+  close: () => void
+}
+
+export interface IWinPlatform extends IPlatform {
+  name: 'win'
+  execWin(vm: string, request: WinExecRequest): Promise<number>
+  // Undefined when the guest cannot answer.
+  activation(vm: string): boolean | undefined
+  // The versions the provision marker of the base records, as one line. Undefined when the base has no provision marker.
+  imageVersions(base: string): string | undefined
+}
+
+export const isWinPlatform = (platform: IPlatform): platform is IWinPlatform => platform.name === 'win' && 'execWin' in platform

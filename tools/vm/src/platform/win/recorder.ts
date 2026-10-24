@@ -179,7 +179,7 @@ export function winRecorder(deps: WinRecorderDeps): IRecorder {
     const begin = (samples: readonly FrameSample[], wakesAtMs: readonly number[], expected: {width: number; height: number}): number => {
       const body: RecorderRequest = {command: 'start', step, caption, expected}
       launchOwner(vm)
-      const reply = startedReply(vm, body)
+      const reply = startedReply(vm, step, body)
       switch (reply.kind) {
         case 'done':
           deps.stdout(reply.message)
@@ -190,34 +190,52 @@ export function winRecorder(deps: WinRecorderDeps): IRecorder {
         case 'refused':
           return refuseStart(vm, step, reply.message)
         default:
-          throw abandoned(vm, unexpected(vm, body, reply))
+          throw abandoned(vm, step, unexpected(vm, body, reply))
       }
     }
     return attempt([], [])
   }
 
-  const startedReply = (vm: string, body: RecorderRequest): RecorderReply => {
+  const startedReply = (vm: string, step: StepName, body: RecorderRequest): RecorderReply => {
     try {
       return request(vm, body, bounds.host.start)
     } catch (error) {
-      throw error instanceof VmError ? abandoned(vm, error) : error
+      throw error instanceof VmError ? abandoned(vm, step, error) : error
     }
   }
 
   // A start that fails on the host side can leave the owner recording, so vm stops that capture before it reports the failure.
-  const abandoned = (vm: string, error: VmError): VmError => {
+  // The stop names the step, so a step that was already recording when the start was refused is never ended here.
+  const abandoned = (vm: string, step: StepName, error: VmError): VmError => {
     const note = (() => {
       try {
-        const stopped = stoppedReply(vm)
-        const reply = request(vm, {command: 'discard', files: [...stopped.guestFiles]}, bounds.host.discard)
-        if (reply.kind !== 'done') return `vm stopped the capture the recorder had started but could not delete its segments: ${'message' in reply ? reply.message : reply.kind}`
-        return 'vm stopped the capture the recorder had started and deleted its segments'
+        return cleanupNote(vm, step, request(vm, {command: 'stop', step}, bounds.host.stop))
       } catch (stopError) {
-        if (stopError instanceof VmError && stopError.exitCode === RECORDER_REFUSED_EXIT) return 'the recorder had no capture running'
         return `vm could not stop the recorder (${errorText(stopError)}); run vm record stop before the next start`
       }
     })()
     return new VmError(`${error.message}. ${note}`, error.exitCode, {cause: error})
+  }
+
+  const cleanupNote = (vm: string, step: StepName, reply: RecorderReply): string => {
+    if (reply.kind === 'stopped') {
+      const discarded = request(vm, {command: 'discard', files: [...reply.guestFiles]}, bounds.host.discard)
+      if (discarded.kind !== 'done') return `vm stopped the capture the recorder had started but could not delete its segments: ${'message' in discarded ? discarded.message : discarded.kind}`
+      return 'vm stopped the capture the recorder had started and deleted its segments'
+    }
+    if (reply.kind === 'failed') return `vm could not stop the recorder (the recorder in ${vm} did not stop cleanly: ${reply.message}); run vm record stop before the next start`
+    if (reply.kind !== 'refused') return `vm could not stop the recorder (it replied ${reply.kind} to stop); run vm record stop before the next start`
+    switch (reply.reason) {
+      case 'no-recording':
+        return 'the recorder had no capture running'
+      case 'other-step':
+        return `${reply.message}, so vm left it alone, and the outcome of this start is unknown`
+      case 'no-movie':
+        return `The capture the recorder had started has no movie (${reply.message}); run vm record stop before the next start`
+      case 'paused':
+      case undefined:
+        return `the recorder refused to stop step ${step} (${reply.message}); run vm record stop before the next start`
+    }
   }
 
   const waitForBytes = (path: string, byteCount: number): void => {

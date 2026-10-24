@@ -272,11 +272,12 @@ const MarkRequest = z.discriminatedUnion('kind', [
 ])
 export type MarkRequest = z.infer<typeof MarkRequest>
 
+// A stop names its step when the host must not end another step's recording, as after a lost start reply.
 // Each request reaches vm-recorder as JSON on stdin, so no step, caption, or mark text is ever in a command line.
 export const RecorderRequest = z.discriminatedUnion('command', [
   z.object({command: z.literal('probe'), clockStamp: z.string()}),
   z.object({command: z.literal('start'), step: z.string(), caption: z.string(), expected: Size}),
-  z.object({command: z.literal('stop')}),
+  z.object({command: z.literal('stop'), step: z.string().optional()}),
   z.object({command: z.literal('collect'), outDir: z.string()}),
   z.object({command: z.literal('pause'), reason: z.string()}),
   z.object({command: z.literal('resume')}),
@@ -288,6 +289,11 @@ export type RecorderRequest = z.infer<typeof RecorderRequest>
 const SourceFile = z.object({name: z.string().regex(KEPT_SOURCE_NAME), bytes: z.number().int().nonnegative()})
 export type SourceFile = z.infer<typeof SourceFile>
 
+// A stop refusal names its reason, so the host can tell what a cleanup stop found without reading the message text.
+export const StopRefusal = z.enum(['no-recording', 'no-movie', 'paused', 'other-step'])
+export type StopRefusal = z.infer<typeof StopRefusal>
+export const RefusedReply = z.object({kind: z.literal('refused'), message: z.string(), reason: StopRefusal.optional()})
+
 // probed carries guestMs, the guest clock just before vm-recorder writes the clock stamp file. The share stamps the host
 // clock on that write, so the stamp's modification time gives the clock offset without a round trip.
 export const RecorderReply = z.discriminatedUnion('kind', [
@@ -296,7 +302,7 @@ export const RecorderReply = z.discriminatedUnion('kind', [
   z.object({kind: z.literal('done'), message: z.string()}),
   z.object({kind: z.literal('stopped'), message: z.string(), files: z.array(SourceFile), guestFiles: z.array(z.string())}),
   z.object({kind: z.literal('collected'), files: z.array(SourceFile)}),
-  z.object({kind: z.literal('refused'), message: z.string()}),
+  RefusedReply,
   z.object({kind: z.literal('failed'), message: z.string()})
 ])
 export type RecorderReply = z.infer<typeof RecorderReply>

@@ -156,7 +156,7 @@ test('pause, mark, and resume log the pause and the key, and the resumed segment
 
   expect([marked, paused, resumed].map(reply => reply.kind)).toEqual(['done', 'done', 'done'])
   expect(markWhilePaused).toEqual({kind: 'refused', message: 'the recording is paused, so the mark was not logged'})
-  expect(stopWhilePaused).toEqual({kind: 'refused', message: 'the step is paused. Run resume first, so the video ends on the outcome.'})
+  expect(stopWhilePaused).toEqual({kind: 'refused', message: 'the step is paused. Run resume first, so the video ends on the outcome.', reason: 'paused'})
   expect(names(stopped)).toEqual(['recording.json', 'timeline.jsonl', 'segment-1.mkv', 'segment-2.mkv'])
   const events = out('timeline.jsonl').trim().split('\n').map(line => JSON.parse(line) as {kind: string; text: string})
   expect(events.map(event => [event.kind, event.text])).toEqual([
@@ -258,6 +258,30 @@ test('stop after the owner died keeps the segments on disk and ends the capture 
   world.clean()
 })
 
+test('a stop for another step leaves the running step alone and refuses with the step that records', async () => {
+  const world = makeWorld()
+  await world.start()
+
+  const refused = await world.request({command: 'stop', step: 'other-step'})
+  const {stopped} = await world.collect()
+
+  expect(refused).toEqual({kind: 'refused', message: 'step save-note is recording, not step other-step', reason: 'other-step'})
+  expect(names(stopped)).toEqual(['recording.json', 'timeline.jsonl', 'segment-1.mkv'])
+  world.clean()
+})
+
+test('with the owner gone, a stop for another step leaves the step and its capture alone', async () => {
+  const world = orphanWorld(false)
+  await Bun.sleep(300)
+
+  const refused = await world.request({command: 'stop', step: 'other-step'})
+  const {stopped} = await world.collect()
+
+  expect(refused).toEqual({kind: 'refused', message: 'step save-note is recording, not step other-step', reason: 'other-step'})
+  expect(names(stopped)).toEqual(['recording.json', 'timeline.jsonl', 'segment-1.mkv'])
+  world.clean()
+})
+
 test('with the owner gone, stop refuses while paused, and resume ends the pause with its span so stop can keep the step', async () => {
   const world = orphanWorld(true)
   await Bun.sleep(300)
@@ -266,7 +290,7 @@ test('with the owner gone, stop refuses while paused, and resume ends the pause 
   const resumed = await world.request({command: 'resume'})
   const {out} = await world.collect()
 
-  expect(stopWhilePaused).toEqual({kind: 'refused', message: 'the step is paused. Run resume first, so the video ends on the outcome.'})
+  expect(stopWhilePaused).toEqual({kind: 'refused', message: 'the step is paused. Run resume first, so the video ends on the outcome.', reason: 'paused'})
   expect(resumed).toEqual({kind: 'refused', message: 'the recorder process in the guest is gone, so vm-recorder ended the pause without a new segment. Run stop to keep what it recorded.'})
   expect(JSON.parse(out('timeline.jsonl').trim())).toMatchObject({kind: 'pause', text: 'human sign-in'})
   world.orphan.kill()
@@ -287,7 +311,7 @@ test('a stop that runs again before collect returns the same sources, and after 
   expect(again.files).toEqual(first.files)
   expect(again.message).toBe('step save-note was already stopped, so vm-recorder returns its sources again')
   expect(discarded).toEqual({kind: 'done', message: 'deleted 2 segment files'})
-  expect(afterDiscard).toEqual({kind: 'refused', message: 'no recording is running'})
+  expect(afterDiscard).toEqual({kind: 'refused', message: 'no recording is running', reason: 'no-recording'})
   world.clean()
 })
 
@@ -315,7 +339,7 @@ test('mark with no recording refuses, and stop with no recording refuses', async
   const stopped = await world.request({command: 'stop'})
 
   expect(marked).toEqual({kind: 'refused', message: 'no recording is running, so the mark was not logged'})
-  expect(stopped).toEqual({kind: 'refused', message: 'no recording is running'})
+  expect(stopped).toEqual({kind: 'refused', message: 'no recording is running', reason: 'no-recording'})
   world.clean()
 })
 
@@ -344,7 +368,7 @@ test('after a refused stop, a capture that ends on its own is still restarted', 
   const stopped = await world.request({command: 'stop'})
   await owner
 
-  expect(refused).toEqual({kind: 'refused', message: `no movie at ${join(world.stateDir, 'segment-1.mkv')}`})
+  expect(refused).toEqual({kind: 'refused', message: `no movie at ${join(world.stateDir, 'segment-1.mkv')}`, reason: 'no-movie'})
   expect(runs).toBe(3)
   expect(stopped.kind).toBe('stopped')
   world.clean()

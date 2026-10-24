@@ -119,7 +119,7 @@ function modelWorld(answer: (request: RecorderRequest, time: FakeTime) => Answer
 const lit = {width: 2548, height: 2726, litFraction: 0.6}
 const black = {...lit, litFraction: 0}
 const probed = (time: FakeTime, stats = lit): RecorderReply => ({kind: 'probed', guestMs: time.clock(), stats, source: 'ddagrab'})
-const noRecording: RecorderReply = {kind: 'refused', message: 'no recording is running'}
+const noRecording: RecorderReply = {kind: 'refused', message: 'no recording is running', reason: 'no-recording'}
 
 test('segmentIndex reads segment-3.mkv as 3, throws EXIT.ioErr for segment-x.mkv, and returns undefined for notes.txt', () => {
   const world = modelWorld(() => noRecording)
@@ -192,7 +192,7 @@ test('a start request that fails after the owner launched stops and discards tha
   expect(error.message).toBe(`vm-recorder in ${VM} gave no reply to start (exit 0): garbled. vm stopped the capture the recorder had started and deleted its segments`)
   expect(world.seen.slice(-3)).toEqual([
     {command: 'start', step: 'save-note', caption: 'Save a note', expected: {width: 2548, height: 2726}},
-    {command: 'stop'},
+    {command: 'stop', step: 'save-note'},
     {command: 'discard', files: ['C:\\state\\segment-1.mkv']}
   ])
   world.clean()
@@ -210,7 +210,38 @@ test('a start request that fails, with a stop that also fails, says to run vm re
   expect(error.message).toBe(
     `vm-recorder in ${VM} gave no reply to start (exit 0): garbled. vm could not stop the recorder (the recorder in ${VM} did not stop cleanly: the pipe is gone); run vm record stop before the next start`
   )
-  expect(world.seen.at(-1)).toEqual({command: 'stop'})
+  expect(world.seen.at(-1)).toEqual({command: 'stop', step: 'save-note'})
+  world.clean()
+})
+
+test('a lost start reply while another step records leaves that step alone and says the start outcome is unknown', () => {
+  const world = modelWorld((request, time) => {
+    if (request.command === 'probe') return probed(time)
+    if (request.command === 'start') return {code: 0, stdout: 'garbled\n'}
+    return {kind: 'refused', message: 'step open-note is recording, not step save-note', reason: 'other-step'}
+  })
+
+  const error = vmErrorFrom(() => world.recorder.start(VM, STEP, 'Save a note'))
+
+  expect(error.message).toBe(
+    `vm-recorder in ${VM} gave no reply to start (exit 0): garbled. step open-note is recording, not step save-note, so vm left it alone, and the outcome of this start is unknown`
+  )
+  expect(world.seen.at(-1)).toEqual({command: 'stop', step: 'save-note'})
+  world.clean()
+})
+
+test('a lost start reply whose cleanup stop finds no movie says so and says to run vm record stop', () => {
+  const world = modelWorld((request, time) => {
+    if (request.command === 'probe') return probed(time)
+    if (request.command === 'start') return {code: 0, stdout: 'garbled\n'}
+    return {kind: 'refused', message: 'no movie at C:\\state\\segment-1.mkv', reason: 'no-movie'}
+  })
+
+  const error = vmErrorFrom(() => world.recorder.start(VM, STEP, 'Save a note'))
+
+  expect(error.message).toBe(
+    `vm-recorder in ${VM} gave no reply to start (exit 0): garbled. The capture the recorder had started has no movie (no movie at C:\\state\\segment-1.mkv); run vm record stop before the next start`
+  )
   world.clean()
 })
 

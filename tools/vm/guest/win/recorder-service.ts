@@ -18,6 +18,7 @@ import {
   segmentName,
   stopLogName,
   type CaptureAttempt,
+  RefusedReply,
   type CaptureEnd,
   type CaptureSource,
   type FrameStats,
@@ -62,7 +63,7 @@ const Stats = z.object({width: z.number(), height: z.number(), litFraction: z.nu
 // The owner's answers on its pipe. ended means the owner stopped the recording, and the client lists the sources from disk.
 const OwnerReply = z.discriminatedUnion('kind', [
   z.object({kind: z.literal('done'), message: z.string()}),
-  z.object({kind: z.literal('refused'), message: z.string()}),
+  RefusedReply,
   z.object({kind: z.literal('failed'), message: z.string()}),
   z.object({kind: z.literal('unsettled'), stats: Stats}),
   z.object({kind: z.literal('ended'), message: z.string()}),
@@ -241,6 +242,9 @@ async function probeDisplay(plan: RecorderPlan, attempts: readonly CaptureAttemp
 
 type Finished = {ok: true; message: string} | {ok: false; reason: string}
 
+const notThisStep = (recording: Recording, step: string | undefined): z.infer<typeof RefusedReply> | undefined =>
+  step === undefined || recording.step === step ? undefined : {kind: 'refused', message: `step ${recording.step} is recording, not step ${step}`, reason: 'other-step'}
+
 const finishRecording = (plan: RecorderPlan, recording: Recording): Finished => {
   const segments = keptSegments(recording.segments, sizeOf)
   if (segments.length === 0) return {ok: false, reason: REFUSAL.noMovie(recording.movie)}
@@ -399,9 +403,11 @@ function createOwner(plan: RecorderPlan, bounds: RecorderBounds): Owner {
       rmSync(statePaths(plan.stateDir).paused, {force: true})
       return {kind: 'done', message: `resumed step ${state.recording.step}`}
     },
-    stop: async (state: OwnerState): Promise<OwnerReply> => {
+    stop: async (state: OwnerState, step: string | undefined): Promise<OwnerReply> => {
+      const other = notThisStep(state.recording, step)
+      if (other !== undefined) return other
       if (state.stopped) return {kind: 'ended', message: alreadyStopped(state.recording.step)}
-      if (isPaused(plan)) return {kind: 'refused', message: REFUSAL.stopWhilePaused}
+      if (isPaused(plan)) return {kind: 'refused', message: REFUSAL.stopWhilePaused, reason: 'paused'}
       state.stopping = true
       halt.controller.abort()
       await endCurrent(state)
@@ -409,7 +415,7 @@ function createOwner(plan: RecorderPlan, bounds: RecorderBounds): Owner {
       if (!finishedRecording.ok) {
         state.stopping = false
         if (!phase.closing) halt.controller = new AbortController()
-        return {kind: 'refused', message: finishedRecording.reason}
+        return {kind: 'refused', message: finishedRecording.reason, reason: 'no-movie'}
       }
       state.stopped = true
       return {kind: 'ended', message: finishedRecording.message}
@@ -432,7 +438,7 @@ function createOwner(plan: RecorderPlan, bounds: RecorderBounds): Owner {
       case 'resume':
         return handlers.resume(state)
       case 'stop':
-        return handlers.stop(state)
+        return handlers.stop(state, request.step)
     }
   }
 
@@ -597,32 +603,33 @@ function listing(plan: RecorderPlan, message: string): RecorderReply {
   return {kind: 'stopped', message, files, guestFiles: [...read.recording.segments.map(segment => segment.movie), ...segmentLogs(plan)]}
 }
 
-function recoverStop(plan: RecorderPlan): RecorderReply {
+const STOP_NO_RECORDING: RecorderReply = {kind: 'refused', message: REFUSAL.noRecording, reason: 'no-recording'}
+
+function recoverStop(plan: RecorderPlan, step: string | undefined): RecorderReply {
   const read = readRecording(plan)
+  if (read.kind === 'malformed') return {kind: 'failed', message: read.reason}
+  if (read.kind === 'none' || (read.kind === 'stopped' && !uncollected(read.recording))) return STOP_NO_RECORDING
+  const other = notThisStep(read.recording, step)
+  if (other !== undefined) return other
   switch (read.kind) {
-    case 'malformed':
-      return {kind: 'failed', message: read.reason}
-    case 'none':
-      return {kind: 'refused', message: REFUSAL.noRecording}
     case 'stopped':
-      if (!uncollected(read.recording)) return {kind: 'refused', message: REFUSAL.noRecording}
       return listing(plan, joinMessages(alreadyStopped(read.recording.step), restartSummary(readEnds(plan), read.recording.stoppedAt ?? seconds(plan))))
     case 'active': {
-      if (isPaused(plan)) return {kind: 'refused', message: REFUSAL.stopWhilePaused}
+      if (isPaused(plan)) return {kind: 'refused', message: REFUSAL.stopWhilePaused, reason: 'paused'}
       const capture = readJson(statePaths(plan.stateDir).capture, CapturePid)
       if (capture !== undefined) plan.killCapture(capture.pid)
       const finishedRecording = finishRecording(plan, read.recording)
-      if (!finishedRecording.ok) return {kind: 'refused', message: finishedRecording.reason}
+      if (!finishedRecording.ok) return {kind: 'refused', message: finishedRecording.reason, reason: 'no-movie'}
       return listing(plan, joinMessages(OWNER_GONE, finishedRecording.message))
     }
   }
 }
 
-async function stopReply(plan: RecorderPlan, bounds: RecorderBounds): Promise<RecorderReply> {
+async function stopReply(plan: RecorderPlan, request: Extract<RecorderRequest, {command: 'stop'}>, bounds: RecorderBounds): Promise<RecorderReply> {
   const read = readRecording(plan)
   if (read.kind === 'malformed') return {kind: 'failed', message: read.reason}
-  const answer = await askOwner(plan, {command: 'stop'}, {connectMs: 0, replyMs: bounds.ownerReplyMs})
-  if (answer.kind === 'unreachable' || answer.reply.kind === 'idle') return recoverStop(plan)
+  const answer = await askOwner(plan, request, {connectMs: 0, replyMs: bounds.ownerReplyMs})
+  if (answer.kind === 'unreachable' || answer.reply.kind === 'idle') return recoverStop(plan, request.step)
   switch (answer.reply.kind) {
     case 'ended':
       return listing(plan, answer.reply.message)
@@ -715,7 +722,7 @@ async function dispatch(request: RecorderRequest, plan: RecorderPlan): Promise<R
     case 'start':
       return startReply(plan, request, bounds)
     case 'stop':
-      return stopReply(plan, bounds)
+      return stopReply(plan, request, bounds)
     case 'collect':
       return collectReply(plan, request.outDir)
     case 'pause':

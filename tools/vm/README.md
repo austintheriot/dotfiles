@@ -305,6 +305,34 @@ The default on every platform is no microphone: no device connected, and the OS 
 - `vm image audio <platform>` installs the loopback driver in the base and leaves it disconnected. `vm image build` runs it as a step. `vm up --mic loopback` only connects the driver. When the clone has no driver, the command exits 66.
 - The lease records `mic` and `access`. `vm list` shows them in the `audio` column as `<mic>/<access>`. `vm doctor mac` shows one row, `loopback driver in base`, with the fix `vm image audio mac`.
 
+### Windows audio
+
+The Windows base keeps the Parallels sound device `sound0` disconnected. The mixer of `sound0` is the Mac default input, and `prlctl` cannot clear the mixer alone. So the Mac microphone is connected exactly when `sound0` is connected.
+
+| `--mic` | Host side (`prlctl`) | Guest side (as `system`) |
+|---|---|---|
+| `none` | Disconnect `sound0` | Disable the loopback input |
+| `loopback` | Disconnect `sound0` | Enable the loopback input. When the guest has no loopback input, the step exits 66 |
+| `host` | Connect `sound0` | Disable the loopback input |
+
+- The isolation check allows a connected Mac microphone only for `--mic host`.
+- With `none` and `loopback`, the guest has no audio output to the Mac speakers, because `sound0` carries both directions.
+- `--mic-access granted` sets `Value` to `Allow` under the desktop user's `ConsentStore\microphone` key and its `NonPackaged` subkey. `prompt` changes nothing.
+
+#### Loopback driver: open decision
+
+The guest loopback driver is not chosen yet. The guest is Windows 11 on Arm64. As of 2026-10-24, these are the Arm64 candidates:
+
+| Driver | Version | License | Arm64 | Download source | Checksum source |
+|---|---|---|---|---|---|
+| VB-Audio VB-CABLE | Driver Pack 45 (October 2024) | Donationware. The VB-Audio licensing page says that professional use in a company needs a paid license (per PC, volume prices from 100 licenses) | Native, "XP to WIN11 32/64 bits/Arm64" | https://vb-audio.com/Cable/ (`VBCABLE_Driver_Pack45.zip`) | None published. Pin the SHA-256 of the downloaded zip |
+| Thesycon TVirtAudio | Not checked | Commercial. The free evaluation stops after 60 days | Windows 11 Arm64 listed | https://thesycon.de/eng/virtual_audiodriver.shtml | Not checked |
+| VirtualDrivers Virtual-Audio-Driver | No release (source only, beta) | MIT | Arm64 built in CI with driver validation and signing turned off | https://github.com/VirtualDrivers/Virtual-Audio-Driver | None. A build from source has no published checksum |
+
+- VB-CABLE is the only candidate with a production-signed Arm64 driver and a true cable (playback `CABLE Input` to recording `CABLE Output`). It needs a paid license for company use.
+- Virtual-Audio-Driver is free, but its Arm64 driver is not production signed. It needs `bcdedit /set testsigning on`, which needs Secure Boot off in the base.
+- `LOOPBACK_INPUT_NAME` in `src/platform/win/audio.ts` holds the VB-CABLE recording endpoint name, `CABLE Output (VB-Audio Virtual Cable)`. When the choice is a different driver, change that constant.
+
 ## Environment
 
 `bin/vm` passes only these variables, and `TERM`, `NO_COLOR`, `LANG`, `LC_ALL`, and `VM_CONTRACT_REQUIRED`, to `vm`. It drops every other variable of the caller.

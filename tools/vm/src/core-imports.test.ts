@@ -38,6 +38,7 @@ export const CORE_FILES = [
   'src/platform/win/chrome-policy.ts',
   'src/platform/win/input-core.ts',
   'src/platform/win/capture-core.ts',
+  'src/platform/win/audio.ts',
   'video/cli-core.ts',
   'video/core.ts',
   'video/timeline.ts',

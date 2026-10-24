@@ -13,7 +13,7 @@ export type PrlVm = {uuid: string; name: string; state: PrlState; description: s
 export type PrlSharing = {
   hostShares: readonly {name: string; path: string; writable: boolean}[]
   switches: Readonly<Record<string, boolean>>
-  devices: readonly {kind: string; connected: boolean}[]
+  devices: readonly {kind: string; connected: boolean; type?: string}[]
   macAddress: string
   smbiosUuid: string
   smbiosSerial: string
@@ -70,7 +70,9 @@ const PrlEntry = z
 type PrlEntry = z.infer<typeof PrlEntry>
 
 const HostShare = z.object({path: z.string(), mode: z.string()}).passthrough()
-const HardwareDevice = z.object({enabled: z.boolean(), state: z.string().optional(), mac: z.string().optional(), mixer: z.string().optional()}).passthrough()
+const HardwareDevice = z
+  .object({enabled: z.boolean().optional(), state: z.string().optional(), mac: z.string().optional(), mixer: z.string().optional(), type: z.string().optional()})
+  .passthrough()
 
 const PRL_STATES = new Map<string, PrlState>([
   ['stopped', 'stopped'],
@@ -79,20 +81,31 @@ const PRL_STATES = new Map<string, PrlState>([
   ['paused', 'paused']
 ])
 
-// Deny by default: every on/off value in these sections is a switch, including names that a later Parallels adds.
-const SHARING_SECTIONS = [
-  'Host Shared Folders',
-  'Guest Shared Folders',
-  'Shared Profile',
-  'Shared Applications',
-  'SmartMount',
-  'Miscellaneous Sharing',
-  'USB and Bluetooth',
-  'Print Management',
-  'Advanced'
-]
-const TOP_LEVEL_SWITCHES = ['Host defined sharing']
-const OFF_WORDS = new Set(['off', 'no', 'false', 'disabled'])
+// Deny by default: the parser walks every field of the read-back, so a switch that a later Parallels adds in any section, at
+// any depth, or as a number, is reported. Only these fields stay out: identity fields, the sections parsed on their own, and
+// the settings measured in Task 11 that are on in the base and share nothing with the host.
+const IDENTITY_FIELDS = new Set(['ID', 'Name', 'Description', 'Type', 'State', 'OS', 'Template', 'Uptime', 'Home path', 'Home', 'Hardware'])
+const NOT_SHARING = new Set([
+  'Coherence/Auto-switch to full screen',
+  'EFI Secure boot',
+  'Fullscreen/Activate spaces on click',
+  'Fullscreen/Gamma control',
+  'Fullscreen/Scale view mode',
+  'GuestTools/state',
+  'Modality/Capture mouse clicks',
+  'Modality/Show on all spaces ',
+  'Modality/Stay on top',
+  'Mouse and Keyboard/Smooth scrolling',
+  'Optimization/Adaptive hypervisor',
+  'Optimization/Disabled Windows logo',
+  'Optimization/Faster virtual machine',
+  'Optimization/Show battery status',
+  'Security/TPM enabled',
+  'Time Synchronization/enabled'
+])
+const OFF_WORDS = new Set(['off', 'no', 'false', '0', 'disabled', 'disconnected', 'none'])
+const ON_WORDS = new Set(['on', 'yes', 'true', '1', 'enabled', 'connected', 'unknown'])
+const STATE_FIELD = /enabled|connected|state|shar|sync/i
 
 const parseJson = (text: string): unknown => {
   try {
@@ -122,29 +135,32 @@ const toVm = (entry: PrlEntry): PrlVm => ({
 // Expects the output of `prlctl list -a --info --json`.
 export const parsePrlList = (json: string): PrlVm[] => parseEntries(json).map(toVm)
 
-function switchValue(value: unknown): boolean | undefined {
+function switchValue(field: string, value: unknown): boolean | undefined {
   if (typeof value === 'boolean') return value
-  if (typeof value !== 'string' || value.trim() === '') return undefined
-  return !OFF_WORDS.has(value.trim().toLowerCase())
+  if (typeof value === 'number') return value === 1 ? true : value === 0 ? false : undefined
+  if (typeof value !== 'string') return undefined
+  const word = value.trim().toLowerCase()
+  if (OFF_WORDS.has(word) || word === '') return false
+  return ON_WORDS.has(word) || STATE_FIELD.test(field) ? true : undefined
 }
 
-const sectionSwitches = (entry: PrlEntry, section: string): [string, boolean][] => {
-  const fields = Section.safeParse(entry[section])
-  if (!fields.success) return []
-  return Object.entries(fields.data).flatMap(([key, value]) => {
-    const on = switchValue(value)
-    return on === undefined ? [] : [[`${section}/${key}`, on]]
-  })
-}
+const isShare = (path: string, value: unknown) => path.startsWith('Host Shared Folders/') && HostShare.safeParse(value).success
 
-const topLevelSwitches = (entry: PrlEntry): [string, boolean][] =>
-  TOP_LEVEL_SWITCHES.flatMap(name => {
-    const on = switchValue(entry[name])
-    return on === undefined ? [] : [[name, on]]
-  })
+function fieldSwitches(path: string, value: unknown): [string, boolean][] {
+  if (isShare(path, value)) return []
+  if (Array.isArray(value)) return value.flatMap((item, index) => fieldSwitches(`${path}/${index}`, item))
+  if (typeof value === 'object' && value !== null) return Object.entries(value).flatMap(([key, item]) => fieldSwitches(`${path}/${key}`, item))
+  if (NOT_SHARING.has(path)) return []
+  const on = switchValue(path.split('/').at(-1) ?? path, value)
+  return on === undefined ? [] : [[path, on]]
+}
 
 const parseSwitches = (entry: PrlEntry): Record<string, boolean> =>
-  Object.fromEntries([...SHARING_SECTIONS.flatMap(section => sectionSwitches(entry, section)), ...topLevelSwitches(entry)])
+  Object.fromEntries(
+    Object.entries(entry)
+      .filter(([key]) => !IDENTITY_FIELDS.has(key))
+      .flatMap(([key, value]) => fieldSwitches(key, value))
+  )
 
 const parseHostShares = (entry: PrlEntry): PrlSharing['hostShares'] =>
   Object.entries(entry['Host Shared Folders'] ?? {}).flatMap(([name, value]) => {
@@ -153,17 +169,19 @@ const parseHostShares = (entry: PrlEntry): PrlSharing['hostShares'] =>
   })
 
 const hardwareDevices = (entry: PrlEntry) =>
-  Object.entries(entry.Hardware ?? {}).flatMap(([kind, value]) => {
-    const device = HardwareDevice.safeParse(value)
-    return device.success ? [{kind, device: device.data}] : []
+  Object.entries(entry.Hardware ?? {}).map(([kind, value]) => {
+    const parsed = HardwareDevice.safeParse(value)
+    return {kind, device: parsed.success ? parsed.data : {}}
   })
 
+// An entry with no enabled field counts as connected, so a device kind a later Parallels adds is checked, not dropped.
 // A sound device's mixer is the host input it records from, so it shows as its own entry: <kind>/input is the host microphone.
 const parseDevices = (entry: PrlEntry): PrlSharing['devices'] =>
   hardwareDevices(entry).flatMap(({kind, device}) => {
-    const connected = device.enabled && device.state !== 'disconnected'
+    const connected = device.enabled !== false && device.state !== 'disconnected'
+    const type = /^net\d+$/.test(kind) && device.type !== undefined ? {type: device.type} : {}
     const input = device.mixer === undefined || device.mixer === '' ? [] : [{kind: `${kind}/input`, connected}]
-    return [{kind, connected}, ...input]
+    return [{kind, connected, ...type}, ...input]
   })
 
 const parseMacAddress = (entry: PrlEntry): string =>

@@ -78,15 +78,69 @@ describe('parsePrlSharing', () => {
       'Advanced/Share host location': true
     })
     expect(sharing.devices).toEqual([
+      {kind: 'cpu', connected: true},
+      {kind: 'memory', connected: true},
+      {kind: 'video', connected: true},
+      {kind: 'memory_quota', connected: true},
       {kind: 'hdd0', connected: true},
       {kind: 'cdrom0', connected: false},
       {kind: 'usb', connected: true},
-      {kind: 'net0', connected: true},
+      {kind: 'net0', connected: true, type: 'shared'},
       {kind: 'sound0', connected: true},
       {kind: 'sound0/input', connected: true}
     ])
     expect(sharing.macAddress).toBe('001C42000001')
     expect(sharing.smbiosUuid).toBe('00000000-0000-4000-8000-000000000002')
+  })
+
+  test('a switch in a section the parser does not know is reported', () => {
+    const json = withEntry(fixture('prlctl-list-info-suspended.json'), entry => (entry['Host Bridge 2027'] = {'Share host keychain': 'on'}))
+    expect(parsePrlSharing(json, fixture('config-suspended.pvs')).switches['Host Bridge 2027/Share host keychain']).toBe(true)
+  })
+
+  test('a new top-level switch is reported, and Unknown reads as on', () => {
+    const json = withEntry(fixture('prlctl-list-info-suspended.json'), entry => (entry['Host sharing 2027'] = 'Unknown'))
+    expect(parsePrlSharing(json, fixture('config-suspended.pvs')).switches['Host sharing 2027']).toBe(true)
+  })
+
+  test('a nested switch inside a known section is reported with its full path', () => {
+    const json = withEntry(fixture('prlctl-list-info-suspended.json'), entry => {
+      entry['Miscellaneous Sharing'] = {'Shared clipboard mode': 'off', 'Shared cloud': 'off', Drives: {'iCloud Drive': 'on'}}
+    })
+    expect(parsePrlSharing(json, fixture('config-suspended.pvs')).switches['Miscellaneous Sharing/Drives/iCloud Drive']).toBe(true)
+  })
+
+  test('a numeric 1 is on and a numeric 0 is off', () => {
+    const json = withEntry(fixture('prlctl-list-info-suspended.json'), entry => {
+      entry['Miscellaneous Sharing'] = {'Shared clipboard mode': 1, 'Shared cloud': 0}
+    })
+    const switches = parsePrlSharing(json, fixture('config-suspended.pvs')).switches
+    expect([switches['Miscellaneous Sharing/Shared clipboard mode'], switches['Miscellaneous Sharing/Shared cloud']]).toEqual([true, false])
+  })
+
+  test('a hardware entry with no enabled field counts as connected', () => {
+    const json = withEntry(fixture('prlctl-list-info-suspended.json'), entry => {
+      entry['Hardware'] = {camera0: {device: 'FaceTime HD Camera'}}
+    })
+    expect(parsePrlSharing(json, fixture('config-suspended.pvs')).devices).toEqual([{kind: 'camera0', connected: true}])
+  })
+
+  test('a network adapter carries its type, and a missing type stays missing', () => {
+    const json = withEntry(fixture('prlctl-list-info-suspended.json'), entry => {
+      entry['Hardware'] = {net0: {enabled: true, type: 'bridged'}, net1: {enabled: true}}
+    })
+    expect(parsePrlSharing(json, fixture('config-suspended.pvs')).devices).toEqual([
+      {kind: 'net0', connected: true, type: 'bridged'},
+      {kind: 'net1', connected: true}
+    ])
+  })
+
+  test('settings that share nothing are not reported, and identity fields are not switches', () => {
+    const switches = parsePrlSharing(fixture('prlctl-list-info-suspended.json'), fixture('config-suspended.pvs')).switches
+    const on = Object.entries(switches).filter(([, value]) => value).map(([name]) => name)
+    expect(on).not.toContain('Security/TPM enabled')
+    expect(on).not.toContain('Time Synchronization/enabled')
+    expect(on).not.toContain('State')
   })
 
   test('a sound device with no mixer has no host microphone entry', () => {

@@ -12,7 +12,8 @@ export const ANCHOR_NAME = 'com.vm.win'
 export const ANCHOR_PATH = `com.apple/${ANCHOR_NAME}`
 export const ANCHOR_FILE = `/etc/pf.anchors/${ANCHOR_NAME}`
 
-const PRIVATE_RANGES = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', 'fc00::/7', 'fe80::/10']
+// 100.64.0.0/10 is CGNAT, where tailnet peers live: the host routes to them, so the guest must not reach them through it.
+const PRIVATE_RANGES = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '169.254.0.0/16', 'fc00::/7', 'fe80::/10']
 const DNS_PORT = 53
 const DHCP_PORT = 67
 

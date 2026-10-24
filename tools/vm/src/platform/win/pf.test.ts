@@ -7,6 +7,7 @@ import {anchorMatches, parseInterfaces, parseSharedNetwork, pfRules, renderPfAnc
 const GATEWAY = '10.211.55.1'
 const HOST_ADDRESSES = ['10.211.55.2', '192.168.1.20', '2001:db8::20']
 const PRIVATE_RANGES = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', 'fc00::/7', 'fe80::/10']
+const CGNAT = '100.64.0.0/10'
 
 const rules = () => pfRules({hostAddresses: HOST_ADDRESSES, gateway: GATEWAY})
 const blocked = (list: readonly PfRule[]) => list.filter(rule => rule.action === 'block').map(rule => rule.to)
@@ -15,6 +16,10 @@ const passed = (list: readonly PfRule[]) => list.filter(rule => rule.action === 
 describe('pfRules', () => {
   test('blocks each private range', () => {
     expect(blocked(rules())).toEqual(expect.arrayContaining(PRIVATE_RANGES))
+  })
+
+  test('blocks the CGNAT range, so tailnet peers behind the host stay out of reach', () => {
+    expect(blocked(rules())).toContain(CGNAT)
   })
 
   test('blocks every host address', () => {

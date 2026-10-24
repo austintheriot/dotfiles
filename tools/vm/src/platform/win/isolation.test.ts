@@ -14,7 +14,7 @@ function sharing(overrides: Partial<PrlSharing> = {}): PrlSharing {
     switches: {'Miscellaneous Sharing/Shared clipboard mode': false, 'Shared Profile/enabled': false},
     devices: [
       {kind: 'hdd0', connected: true},
-      {kind: 'net0', connected: true},
+      {kind: 'net0', connected: true, type: 'shared'},
       {kind: 'sound0', connected: true},
       {kind: 'sound0/input', connected: false}
     ],
@@ -70,6 +70,37 @@ describe('isolationDecision', () => {
     expect(isolationDecision(devices, NO_MIC)).toEqual({ok: false, enabled: ['device serial0']})
   })
 
+  test('a connected bridged or host-only adapter fails and names its type', () => {
+    const adapter = (type: string) => sharing({devices: sharing().devices.map(device => (device.kind === 'net0' ? {...device, type} : device))})
+    expect(isolationDecision(adapter('bridged'), NO_MIC)).toEqual({ok: false, enabled: ['network adapter net0 (bridged)']})
+    expect(isolationDecision(adapter('host-only'), NO_MIC)).toEqual({ok: false, enabled: ['network adapter net0 (host-only)']})
+  })
+
+  test('a connected adapter with no type fails', () => {
+    const untyped = sharing({devices: sharing().devices.map(device => (device.kind === 'net0' ? {kind: 'net0', connected: true} : device))})
+    expect(isolationDecision(untyped, NO_MIC)).toEqual({ok: false, enabled: ['network adapter net0 (no type)']})
+  })
+
+  test('a second adapter net1 that is not shared fails, and a disconnected one passes', () => {
+    const second = (connected: boolean) => sharing({devices: [...sharing().devices, {kind: 'net1', connected, type: 'bridged'}]})
+    expect(isolationDecision(second(true), NO_MIC)).toEqual({ok: false, enabled: ['network adapter net1 (bridged)']})
+    expect(isolationDecision(second(false), NO_MIC)).toEqual({ok: true})
+  })
+
+  test('a switch in a section the code does not know fails, read through the parser', () => {
+    const json = JSON.stringify([{...JSON.parse(fixture('prlctl-list-info-stopped-copy-one-pass.json'))[0], 'Host Bridge 2027': {'Share host keychain': 'on'}}])
+    const decision = isolationDecision(parsePrlSharing(json, fixture('config-stopped.pvs')), {shareName: 'vm-xfer', mic: 'host'})
+    expect(decision.ok ? [] : decision.enabled).toContain('Host Bridge 2027/Share host keychain')
+  })
+
+  test('a hardware entry with no enabled field fails as a connected device', () => {
+    expect(isolationDecision(sharing({devices: [...sharing().devices, {kind: 'camera0', connected: true}]}), NO_MIC)).toEqual({ok: false, enabled: ['device camera0']})
+  })
+
+  test('Shared Applications/enabled fails: the allowance names only the host folder switch and the one share', () => {
+    expect(isolationDecision(withSwitch('Shared Applications/enabled', true), NO_MIC)).toEqual({ok: false, enabled: ['Shared Applications/enabled']})
+  })
+
   test('predefined host shares fail, including the Unknown value Parallels prints after a running share change', () => {
     expect(isolationDecision(withSwitch('Host defined sharing', true), NO_MIC)).toEqual({ok: false, enabled: ['Host defined sharing']})
   })
@@ -103,15 +134,15 @@ describe('the measured base', () => {
     )
   })
 
-  test('after one pass of the changes, the copy still fails on the gamepad switch the real prlctl left on', () => {
+  test('after one pass of the changes, the copy still fails on the gamepad switch the real prlctl left on and on Shared Applications', () => {
     const copy = parsePrlSharing(fixture('prlctl-list-info-stopped-copy-one-pass.json'), fixture('config-stopped.pvs'))
-    expect(isolationDecision(copy, {shareName: 'vm-xfer', mic: 'host'})).toEqual({ok: false, enabled: ['USB and Bluetooth/Automatic sharing gamepads']})
+    expect(isolationDecision(copy, {shareName: 'vm-xfer', mic: 'host'})).toEqual({ok: false, enabled: ['USB and Bluetooth/Automatic sharing gamepads', 'Shared Applications/enabled']})
   })
 
-  test('after the measured second gamepad change, the copy passes everything but the host microphone', () => {
+  test('after the measured second gamepad change, the copy fails only on the measured findings: Shared Applications and the host input', () => {
     const copy = parsePrlSharing(fixture('prlctl-list-info-stopped-copy-one-pass.json'), fixture('config-stopped.pvs'))
     const retried = applied(copy, ISOLATION_CHANGES.filter(change => change.switch === 'USB and Bluetooth/Automatic sharing gamepads'))
-    expect(isolationDecision(retried, NO_MIC)).toEqual({ok: false, enabled: ['host microphone sound0/input']})
+    expect(isolationDecision(retried, NO_MIC)).toEqual({ok: false, enabled: ['Shared Applications/enabled', 'host microphone sound0/input']})
   })
 })
 

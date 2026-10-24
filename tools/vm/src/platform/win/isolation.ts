@@ -6,7 +6,7 @@ export type IsolationDecision = {ok: true} | {ok: false; enabled: string[]}
 export type SharingReadBack = {
   hostShares: readonly {name: string}[]
   switches: Readonly<Record<string, boolean>>
-  devices: readonly {kind: string; connected: boolean}[]
+  devices: readonly {kind: string; connected: boolean; type?: string}[]
 }
 export type SwitchOff = {kind: 'switch'; switch: string; on: false}
 
@@ -42,12 +42,14 @@ const SWITCHES_OFF = [
 
 export const ISOLATION_CHANGES: readonly SwitchOff[] = SWITCHES_OFF.map(name => ({kind: 'switch', switch: name, on: false}))
 
-// Task 11 measured both: no prlctl set flag turns off Shared Applications/enabled (its two directions are checked on their own),
-// and Host Shared Folders/enabled reads true once the one allowed share is in use. Each named share is checked on its own.
-const ALLOWED_ON = new Set(['Shared Applications/enabled', 'Host Shared Folders/enabled'])
+// Host Shared Folders/enabled reads true once the one allowed share is in use (Task 2). Each named share is checked on its own.
+const ALLOWED_ON = new Set(['Host Shared Folders/enabled'])
 
 const HOST_MICROPHONE = /^sound\d+\/input$/
-const ALLOWED_DEVICE = /^(?:hdd|cdrom|net|sound)\d+$|^usb$/
+const NETWORK_ADAPTER = /^net\d+$/
+// The pf anchor filters only the Parallels shared network, so any other adapter type puts the guest past it.
+const SHARED_NETWORK = 'shared'
+const ALLOWED_DEVICE = /^(?:hdd|cdrom|sound)\d+$|^(?:usb|cpu|memory|memory_quota|video)$/
 
 const disallowedShares = (sharing: SharingReadBack, allowance: Allowance): string[] =>
   sharing.hostShares.filter(share => share.name !== allowance.shareName).map(share => `host share ${share.name}`)
@@ -57,14 +59,16 @@ const enabledSwitches = (sharing: SharingReadBack): string[] =>
     .filter(([name, on]) => on && !ALLOWED_ON.has(name))
     .map(([name]) => name)
 
-function deviceRefusal(kind: string, allowance: Allowance): string | undefined {
+function deviceRefusal(device: SharingReadBack['devices'][number], allowance: Allowance): string | undefined {
+  const {kind, type} = device
   if (HOST_MICROPHONE.test(kind)) return allowance.mic === 'host' ? undefined : `host microphone ${kind}`
+  if (NETWORK_ADAPTER.test(kind)) return type === SHARED_NETWORK ? undefined : `network adapter ${kind} (${type ?? 'no type'})`
   return ALLOWED_DEVICE.test(kind) ? undefined : `device ${kind}`
 }
 
 const connectedDevices = (sharing: SharingReadBack, allowance: Allowance): string[] =>
   sharing.devices.flatMap(device => {
-    const refusal = device.connected ? deviceRefusal(device.kind, allowance) : undefined
+    const refusal = device.connected ? deviceRefusal(device, allowance) : undefined
     return refusal === undefined ? [] : [refusal]
   })
 

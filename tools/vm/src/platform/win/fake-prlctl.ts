@@ -87,7 +87,7 @@ export function fakeVm(overrides: Partial<FakeVm> & {name: string}): FakeVm {
     hostShares: [],
     switches: {},
     devices: [
-      {kind: 'net0', connected: true},
+      {kind: 'net0', connected: true, type: 'shared'},
       {kind: 'sound0', connected: true}
     ],
     macAddress: '001C42000001',

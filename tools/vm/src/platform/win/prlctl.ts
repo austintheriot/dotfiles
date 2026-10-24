@@ -35,6 +35,9 @@ export type PrlChange =
   | {kind: 'share-remove'; name: string}
   | {kind: 'switch'; switch: string; on: boolean}
   | {kind: 'device'; device: string; connected: boolean}
+  | {kind: 'setting'; setting: BaseSetting; on: boolean}
+// VM settings the image steps set that grant the guest nothing from the host, so the isolation read-back does not need them.
+export type BaseSetting = 'tools-autoupdate' | 'pause-idle' | 'high-resolution'
 export type PrlStopMode = 'kill' | 'drop-state' | 'graceful'
 
 export interface IPrlctl {
@@ -338,7 +341,17 @@ function setArgs(change: PrlChange): string[] {
     }
     case 'device':
       return [change.connected ? '--device-connect' : '--device-disconnect', change.device]
+    case 'setting': {
+      const values = SETTING_VALUES[change.setting]
+      return [`--${change.setting}`, change.on ? values.on : values.off]
+    }
   }
+}
+
+const SETTING_VALUES: Readonly<Record<BaseSetting, {on: string; off: string}>> = {
+  'tools-autoupdate': {on: 'yes', off: 'no'},
+  'pause-idle': {on: 'on', off: 'off'},
+  'high-resolution': {on: 'on', off: 'off'}
 }
 
 const STOP_FLAGS: Readonly<Record<PrlStopMode, readonly string[]>> = {kill: ['--kill'], 'drop-state': ['--drop-state'], graceful: []}

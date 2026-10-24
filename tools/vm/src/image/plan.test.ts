@@ -1,6 +1,7 @@
 import {describe, expect, test} from 'bun:test'
 import {planImageBuild, stepWarnings} from './plan'
 import {MAC_STEPS, type StepPolicy} from './steps'
+import {WIN_STEPS} from '../platform/win/steps'
 
 const now = new Date('2026-10-14T12:00:00.000Z')
 const marker = (inputs: Record<string, string> = {}, at = '2026-10-14T10:00:00.000Z') => ({at, inputs})
@@ -133,5 +134,45 @@ describe('stepWarnings takes its text from the table', () => {
 
   test('a row with a warning puts the marker state into its text', () => {
     expect(stepWarnings([{step: 'x', rerun: 'when-due', maxAgeDays: 1, warning: 'x is {state}'}], {x: marker({}, daysBefore(3))}, now)).toEqual(['x is 3 days old'])
+  })
+})
+
+describe('planImageBuild over WIN_STEPS', () => {
+  const winDone = {
+    provision: marker({pwsh: '7.6.6'}),
+    isolate: marker(),
+    display: marker(),
+    logon: marker(),
+    prompts: marker(),
+    audio: marker({driver: 'none'}),
+    warm: marker({lock: 'aa'}),
+    signin: marker()
+  }
+  const winCurrent = {provision: {pwsh: '7.6.6'}, audio: {driver: 'none'}, warm: {lock: 'aa'}}
+  const winPlan = (markers: Parameters<typeof planImageBuild>[1], inputs: Parameters<typeof planImageBuild>[2], planOptions = options) =>
+    planImageBuild(WIN_STEPS, markers, inputs, planOptions)
+
+  test('a fresh base runs every step in the spec order', () => {
+    expect(winPlan({}, {})).toEqual({run: ['provision', 'isolate', 'display', 'logon', 'prompts', 'audio', 'signin', 'warm'], skipped: []})
+  })
+
+  test('a changed provision input makes every later step due', () => {
+    expect(winPlan({...winDone, provision: marker({pwsh: '7.5.12'})}, winCurrent).run).toEqual(['provision', 'isolate', 'display', 'logon', 'prompts', 'audio', 'signin', 'warm'])
+  })
+
+  test('signin is due on a current base', () => {
+    expect(winPlan(winDone, winCurrent)).toEqual({run: ['signin'], skipped: []})
+  })
+
+  test('warm is skipped with a named reason without a checkout', () => {
+    expect(winPlan({}, {}, {checkout: false, now})).toEqual({
+      run: ['provision', 'isolate', 'display', 'logon', 'prompts', 'audio', 'signin'],
+      skipped: [{step: 'warm', reason: 'no --checkout given'}]
+    })
+  })
+
+  test('takes no rule from the mac table: Windows has no approve step and no age rule', () => {
+    expect(WIN_STEPS.map(policy => policy.step)).not.toContain('approve')
+    expect(WIN_STEPS.filter(policy => policy.maxAgeDays !== undefined)).toEqual([])
   })
 })

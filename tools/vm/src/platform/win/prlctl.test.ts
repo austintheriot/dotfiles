@@ -292,4 +292,22 @@ describe('createRealPrlctl', () => {
     expect(error.message).toContain(`${PRLCTL_EXEC_TIMEOUT_MS / 1000} s`)
     expect(bounds).toEqual([PRLCTL_EXEC_TIMEOUT_MS])
   })
+
+  test('the image settings map to the prlctl set flags the spec names', () => {
+    const commands: string[][] = []
+    const recording: Runner = command => {
+      commands.push(command)
+      return {code: 0, stdout: '', stderr: ''}
+    }
+    const prlctl = createRealPrlctl(recording)
+    const uuid = '00000000-0000-4000-8000-000000000001'
+    prlctl.set(uuid, {kind: 'setting', setting: 'tools-autoupdate', on: false})
+    prlctl.set(uuid, {kind: 'setting', setting: 'pause-idle', on: false})
+    prlctl.set(uuid, {kind: 'setting', setting: 'high-resolution', on: false})
+    expect(commands).toEqual([
+      ['prlctl', 'set', uuid, '--tools-autoupdate', 'no'],
+      ['prlctl', 'set', uuid, '--pause-idle', 'off'],
+      ['prlctl', 'set', uuid, '--high-resolution', 'off']
+    ])
+  })
 })

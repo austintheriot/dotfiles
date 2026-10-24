@@ -1,0 +1,337 @@
+import {describe, expect, test} from 'bun:test'
+import {createHash} from 'node:crypto'
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import type {AdmissionLock} from '../../admission-lock'
+import {EXIT} from '../../config'
+import {VmError} from '../../errors'
+import {readBaseImageState} from '../../image/host-state'
+import {createMemorySlots} from '../../test-support/memory-leases'
+import {createFakeSignals} from '../../test-support/signal-host'
+import type {ImageProfile, ImageRequest} from '../types'
+import {memoryBundleStore, type MemoryBundleStore} from './bundles'
+import type {Pin, ProvisionPins} from './constants'
+import type {RunOutput} from './exec'
+import {fakePrlctl, fakeVm, memoryGuest, type FakeBundle, type GuestProgram, type IFakeDisk} from './fake-prlctl'
+import {winImage, SNAPSHOT_SCRIPT, type WinImageDeps} from './image'
+import {LOGON_READ_SCRIPT} from './logon'
+import {PWSH_EXIT_FILE, provisionInputs} from './provision'
+import type {PrlSharing} from './prlctl'
+import {pvsElement} from './pvs'
+import {XFER_SHARE_NAME, type Share} from './share'
+import type {IStepGuest, StepRun} from './step-guest'
+
+const BASE = 'pr-qa-base-win-1'
+const CLONE_DIR = '/vms'
+const BASE_HOME = join(CLONE_DIR, `${BASE}.pvm`)
+const FIXTURE = readFileSync(join(import.meta.dir, 'fixtures', 'config-suspended.pvs'), 'utf8').replace(/<VmName>[^<]*<\/VmName>/, `<VmName>${BASE}</VmName>`)
+const DESKTOP_USER = 'austin'
+const IDLE_SNAPSHOT = JSON.stringify({tasks: [], processes: ['C:\\Windows\\explorer.exe'], shares: [`\\\\Mac\\${XFER_SHARE_NAME}\\${BASE}`]})
+
+const encoder = new TextEncoder()
+const output = (code: number, stdout = '', stderr = ''): RunOutput => ({code, stdout: encoder.encode(stdout), stderr: encoder.encode(stderr)})
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
+
+const pin = (name: string, bytes: string): Pin => ({version: `${name}-1`, url: `https://example.com/${name}`, file: `${name}.bin`, sha256: sha256(bytes)})
+const PINS: ProvisionPins = {pwsh: pin('pwsh', 'pwsh'), git: pin('git', 'git'), node: pin('node', 'node'), chrome: pin('chrome', 'chrome'), ffmpeg: pin('ffmpeg', 'ffmpeg')}
+
+const PROFILE: ImageProfile = {mediaOrigins: [], provisionFiles: [], warm: undefined, worktreePaths: [], signin: {tabs: [], steps: []}, keepCookies: []}
+const REQUEST: ImageRequest = {checkout: undefined, profile: PROFILE}
+
+// Parallels reads the name and the suspended state from the bundle at register, as in hypervisor.test.ts.
+function diskOver(store: MemoryBundleStore, sharing: PrlSharing): IFakeDisk {
+  return {
+    read: (home): FakeBundle | undefined => {
+      const files = store.files(home)
+      const config = files?.['config.pvs']
+      if (files === undefined || config === undefined) return undefined
+      const suspended = Object.keys(files).some(name => name.endsWith('.sav'))
+      return {name: pvsElement(config, 'VmName'), description: '', state: suspended ? 'suspended' : 'stopped', home, os: 'windows', sharing}
+    },
+    remove: home => store.remove(home)
+  }
+}
+
+type GuestState = {registry: Map<string, string>; accounts: Map<string, string>; scripts: StepRun[]; snapshot: string}
+type ScriptHandler = (run: StepRun, state: GuestState) => RunOutput | undefined
+
+type WorldOptions = {
+  handlers?: readonly ScriptHandler[]
+  terminal?: boolean
+  withShare?: boolean
+  downloads?: Readonly<Record<string, string>>
+  loopbackDriver?: Pin
+  slotHeld?: boolean
+  programs?: Readonly<Record<string, GuestProgram>>
+  switches?: Readonly<Record<string, boolean>>
+}
+
+function setup(options: WorldOptions = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'vm-win-image-'))
+  const xferRoot = join(root, 'xfer')
+  const stateFile = join(root, 'image-state.json')
+  const store = memoryBundleStore()
+  store.seed(BASE_HOME, {'config.pvs': FIXTURE, [`${BASE}.sav`]: '', 'disk.hdd': 'original'})
+  const template = fakeVm({name: BASE})
+  const hostShares = options.withShare === false ? [] : [{name: XFER_SHARE_NAME, path: xferRoot, writable: true}]
+  const sharing: PrlSharing = {...template.sharing, hostShares, switches: options.switches ?? {}}
+  const base = fakeVm({name: BASE, state: 'suspended', home: BASE_HOME, sharing})
+  const share: Share = {hostDir: join(xferRoot, BASE), guestUnc: `\\\\Mac\\${XFER_SHARE_NAME}\\${BASE}`}
+  mkdirSync(share.hostDir, {recursive: true})
+  const prlctl = fakePrlctl([base], {disk: diskOver(store, sharing), guest: memoryGuest({programs: options.programs ?? {}})})
+  const guestState: GuestState = {
+    registry: new Map([
+      ['AutoAdminLogon', '1'],
+      ['DefaultUserName', DESKTOP_USER],
+      ['DefaultPassword', 'kept-secret']
+    ]),
+    accounts: new Map([[DESKTOP_USER, 'account-password']]),
+    scripts: [],
+    snapshot: IDLE_SNAPSHOT
+  }
+  const defaults: ScriptHandler[] = [
+    (run, state) => (run.body === SNAPSHOT_SCRIPT ? output(0, state.snapshot) : undefined),
+    (run, state) =>
+      run.body === LOGON_READ_SCRIPT
+        ? output(0, JSON.stringify({autoAdminLogon: state.registry.get('AutoAdminLogon') ?? null, defaultUserName: state.registry.get('DefaultUserName') ?? null, desktopUser: DESKTOP_USER}))
+        : undefined
+  ]
+  const stepGuest: IStepGuest = {
+    run: run => {
+      guestState.scripts.push(run)
+      store.seed(BASE_HOME, {...store.files(BASE_HOME), 'disk.hdd': 'changed by a step'})
+      const handled = [...(options.handlers ?? []), ...defaults].map(handler => handler(run, guestState)).find(result => result !== undefined)
+      return handled ?? output(0)
+    }
+  }
+  const slots = createMemorySlots(options.slotHeld === true ? [{slot: 1, vm: 'pr-qa-7-win'}] : [])
+  const locks: string[] = []
+  const lockBase =
+    (name: string): AdmissionLock =>
+    async body => {
+      locks.push(name)
+      return body()
+    }
+  const signals = createFakeSignals()
+  const logs: string[] = []
+  const time = {nowMs: 0}
+  const downloads = options.downloads ?? {pwsh: 'pwsh', git: 'git', node: 'node', chrome: 'chrome', ffmpeg: 'ffmpeg'}
+  const deps: WinImageDeps = {
+    prlctl,
+    bundles: store,
+    slots: slots.store,
+    lockBase,
+    owner: {pid: 4242, started: 'Sat Oct 24 08:00:00 2026'},
+    signals: signals.host,
+    stateFile,
+    probe: () => ({agentReady: () => true}),
+    guest: () => stepGuest,
+    checkout: {copyCheckout: () => undefined},
+    provisionHost: {
+      buildTools: async outDir => {
+        mkdirSync(outDir, {recursive: true})
+        const tool = (name: string) => {
+          writeFileSync(join(outDir, `${name}.exe`), name)
+          return {path: join(outDir, `${name}.exe`), sha256: sha256(name)}
+        }
+        return {'vm-launcher': tool('vm-launcher'), 'vm-relay': tool('vm-relay'), 'vm-session': tool('vm-session'), 'vm-recorder': tool('vm-recorder')}
+      },
+      download: async (url, path) => {
+        const name = url.slice(url.lastIndexOf('/') + 1)
+        const bytes = downloads[name] ?? ''
+        writeFileSync(path, bytes)
+        return sha256(bytes)
+      }
+    },
+    share: () => share,
+    xferRoot,
+    clock: () => time.nowMs,
+    sleep: async ms => void (time.nowMs += ms),
+    isTerminal: () => options.terminal ?? false,
+    waitForEnter: async () => undefined,
+    log: line => void logs.push(line),
+    now: () => new Date('2026-10-24T08:00:00.000Z'),
+    pins: PINS,
+    loopbackDriver: options.loopbackDriver,
+    readSecrets: names => names.map(name => `${name}-value`)
+  }
+  const image = winImage(deps)
+  const baseVm = () => prlctl.vms().find(vm => vm.name === BASE)
+  return {
+    image,
+    prlctl,
+    store,
+    share,
+    guestState,
+    slots,
+    locks,
+    logs,
+    runStep: (step: string, request: ImageRequest = REQUEST) => image.runStep(BASE, step, request),
+    baseState: () => baseVm()?.state,
+    baseDisk: () => store.files(BASE_HOME)?.['disk.hdd'],
+    backups: () => store.directories().filter(path => path !== BASE_HOME),
+    markers: () => readBaseImageState(BASE, stateFile).steps,
+    scriptsRun: () => guestState.scripts.map(run => run.body)
+  }
+}
+
+async function failure(action: () => Promise<unknown>): Promise<VmError> {
+  try {
+    await action()
+  } catch (error) {
+    if (error instanceof VmError) return error
+    throw error
+  }
+  throw new Error('expected a VmError, but the action returned')
+}
+
+const failingDisplay: ScriptHandler = run => (run.body.includes('ChangeDisplaySettingsEx') ? output(1, '', 'the display mode was refused') : undefined)
+
+describe('winImage', () => {
+  test('lists the Windows steps', () => {
+    expect(setup().image.steps.map(policy => policy.step)).toEqual(['provision', 'isolate', 'display', 'logon', 'prompts', 'audio', 'signin', 'warm'])
+  })
+
+  test('a failed step restores the base copy and leaves the base suspended', async () => {
+    const world = setup({handlers: [failingDisplay]})
+    const error = await failure(() => world.runStep('display'))
+    expect(error.message).toContain('the display mode was refused')
+    expect(world.baseState()).toBe('suspended')
+    expect(world.baseDisk()).toBe('original')
+    expect(world.backups()).toEqual([])
+    expect(world.markers().display).toBeUndefined()
+  })
+
+  test('a step that passes suspends the base after the quiescence check and records its marker', async () => {
+    const world = setup()
+    await world.runStep('logon')
+    expect(world.baseState()).toBe('suspended')
+    expect(world.scriptsRun().at(-1)).toBe(SNAPSHOT_SCRIPT)
+    expect(world.backups()).toEqual([])
+    expect(world.markers().logon).toEqual({at: '2026-10-24T08:00:00.000Z', inputs: {}})
+  })
+
+  test('a failed quiescence check refuses to suspend, names the reason, and restores the base', async () => {
+    const world = setup()
+    world.guestState.snapshot = JSON.stringify({tasks: [], processes: ['C:\\ProgramData\\vm\\ffmpeg.exe -i x'], shares: []})
+    const error = await failure(() => world.runStep('logon'))
+    expect(error.message).toContain('ffmpeg is running')
+    expect(world.baseState()).toBe('suspended')
+    expect(world.baseDisk()).toBe('original')
+    expect(world.markers().logon).toBeUndefined()
+  })
+
+  test('logon on a base with automatic sign-in off fails and leaves the fake guest account and password values unchanged', async () => {
+    const world = setup()
+    world.guestState.registry.set('AutoAdminLogon', '0')
+    const error = await failure(() => world.runStep('logon'))
+    expect(error.exitCode).toBe(EXIT.config)
+    expect(error.message).toContain('turn on automatic sign-in for austin in the base')
+    expect(world.scriptsRun()).toEqual([LOGON_READ_SCRIPT])
+    expect(world.guestState.registry.get('DefaultPassword')).toBe('kept-secret')
+    expect(world.guestState.accounts.get(DESKTOP_USER)).toBe('account-password')
+  })
+
+  test('takes the base lock and slot 1 for the step, and releases the slot after', async () => {
+    const world = setup()
+    await world.runStep('logon')
+    expect(world.locks).toEqual([BASE])
+    expect(world.slots.files.size).toBe(0)
+  })
+
+  test('refuses a step while a clone holds the base slot, without touching the base', async () => {
+    const world = setup({slotHeld: true})
+    const error = await failure(() => world.runStep('logon'))
+    expect(error.exitCode).toBe(EXIT.inUse)
+    expect(world.scriptsRun()).toEqual([])
+    expect(world.baseState()).toBe('suspended')
+  })
+
+  test('refuses a step name that is not in the Windows table', async () => {
+    const error = await failure(() => setup().runStep('approve'))
+    expect(error.exitCode).toBe(EXIT.usage)
+  })
+
+  test('signin without a terminal exits 69 before it resumes the base', async () => {
+    const world = setup({terminal: false})
+    const error = await failure(() => world.runStep('signin'))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(world.scriptsRun()).toEqual([])
+    expect(world.backups()).toEqual([])
+  })
+
+  test('audio without a pinned loopback driver allows the microphone, skips by name, and writes no marker', async () => {
+    const world = setup()
+    await world.runStep('audio')
+    expect(world.scriptsRun().some(body => body.includes('ConsentStore\\microphone') && body.includes("'Allow'"))).toBe(true)
+    expect(world.logs).toContain('skipping audio: no loopback driver pinned')
+    expect(world.markers().audio).toBeUndefined()
+    expect(world.baseState()).toBe('suspended')
+  })
+
+  test('audio with a pinned loopback driver installs it, disables its endpoint, and records the driver version', async () => {
+    const driver = pin('cable', 'cable')
+    const world = setup({loopbackDriver: driver, downloads: {cable: 'cable'}})
+    await world.runStep('audio')
+    expect(world.scriptsRun().some(body => body.includes('pnputil'))).toBe(true)
+    expect(world.scriptsRun().some(body => body.includes('Disable-PnpDevice'))).toBe(true)
+    expect(world.markers().audio?.inputs).toEqual({driver: 'cable-1'})
+  })
+
+  test('isolate turns off every switch prlctl can set and names the one it cannot as an open finding', async () => {
+    const world = setup({switches: {'Shared Applications/enabled': true, 'Shared Profile/enabled': true, 'USB and Bluetooth/Automatic sharing gamepads': true}})
+    await world.runStep('isolate')
+    const uuid = world.prlctl.list()[0]?.uuid ?? ''
+    expect(world.prlctl.sharing(uuid).switches).toMatchObject({'Shared Applications/enabled': true, 'Shared Profile/enabled': false, 'USB and Bluetooth/Automatic sharing gamepads': false})
+    expect(world.logs.some(line => line.includes('open finding') && line.includes('Shared Applications/enabled'))).toBe(true)
+    expect(world.baseState()).toBe('suspended')
+    expect(world.markers().isolate).toBeDefined()
+  })
+
+  test('provision refuses a download whose SHA-256 differs from the pin and restores the base', async () => {
+    const world = setup({downloads: {pwsh: 'pwsh', git: 'tampered', node: 'node', chrome: 'chrome', ffmpeg: 'ffmpeg'}})
+    const error = await failure(() => world.runStep('provision'))
+    expect(error.message).toContain(PINS.git.url)
+    expect(world.baseDisk()).toBe('original')
+    expect(world.markers().provision).toBeUndefined()
+  })
+
+  test('provision bootstraps pwsh and the guest tools, installs the pins, and records their versions', async () => {
+    const world = setup({
+      programs: {
+        'powershell.exe': () => {
+          writeFileSync(join(world.share.hostDir, 'provision', PWSH_EXIT_FILE), '0')
+          return {code: 0}
+        }
+      }
+    })
+    await world.runStep('provision')
+    expect(world.markers().provision?.inputs).toEqual(provisionInputs(PINS))
+    expect(world.scriptsRun().some(body => body.includes('git-1') || body.includes('git.bin'))).toBe(true)
+    expect(world.scriptsRun().some(body => body.includes("Join-Path $env:USERPROFILE 'wt'"))).toBe(true)
+    expect(existsSync(join(world.share.hostDir, 'provision'))).toBe(false)
+  })
+
+  test('warm sends the secrets over system exec stdin only, and deletes the secrets file even when an install fails', async () => {
+    const execs: {argv: readonly string[]; stdin: string}[] = []
+    const secretsFile = {present: false}
+    const pwsh: GuestProgram = ({argv, stdin}) => {
+      execs.push({argv, stdin: new TextDecoder().decode(stdin ?? new Uint8Array())})
+      const command = argv.join(' ')
+      if (command.includes('WriteAllText')) secretsFile.present = true
+      if (command.includes('Remove-Item')) secretsFile.present = false
+      return {code: 0}
+    }
+    const world = setup({programs: {'C:\\Program Files\\PowerShell\\7\\pwsh.exe': pwsh}, handlers: [run => (run.body.includes('npm ci') ? output(1, '', 'install failed') : undefined)]})
+    const checkout = mkdtempSync(join(tmpdir(), 'vm-win-checkout-'))
+    writeFileSync(join(checkout, 'package-lock.json'), '{}')
+    const warm = {installs: [{dir: '.', command: 'npm ci', lockfile: 'package-lock.json', required: true}], secretEnv: ['NPM_TOKEN']}
+    const error = await failure(() => world.runStep('warm', {checkout, profile: {...PROFILE, warm}}))
+    expect(error.message).toContain('install failed')
+    expect(secretsFile.present).toBe(false)
+    expect(execs.some(exec => exec.stdin.includes('NPM_TOKEN-value'))).toBe(true)
+    expect(world.scriptsRun().some(body => body.includes('NPM_TOKEN-value'))).toBe(false)
+    expect(execs.every(exec => !exec.argv.join(' ').includes('NPM_TOKEN-value'))).toBe(true)
+  })
+})

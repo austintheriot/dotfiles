@@ -38,7 +38,17 @@ import {
   type PrlVm
 } from './prlctl'
 
-export type FakeVm = {uuid: string; name: string; state: PrlState; description: string; home: string; os: GuestOs; sharing: PrlSharing; window: boolean}
+export type FakeVm = {
+  uuid: string
+  name: string
+  state: PrlState
+  description: string
+  home: string
+  os: GuestOs
+  sharing: PrlSharing
+  window: boolean
+  settings?: Readonly<Record<string, boolean>>
+}
 // A bundle on disk that is not registered yet, such as a `cp -c -R` copy of a base. It keeps the source's SMBIOS UUID and MAC.
 export type FakeBundle = Omit<FakeVm, 'uuid' | 'window'>
 
@@ -178,6 +188,8 @@ function changed(vm: FakeVm, change: PrlChange, others: readonly FakeVm[]): Fake
     case 'device':
       if (!sharing.devices.some(device => device.kind === change.device)) throw refuse(`the device "${change.device}" does not exist`)
       return {...vm, sharing: {...sharing, devices: sharing.devices.map(device => (device.kind === change.device ? {...device, connected: change.connected} : device))}}
+    case 'setting':
+      return {...vm, settings: {...vm.settings, [change.setting]: change.on}}
   }
 }
 

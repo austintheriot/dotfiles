@@ -11,7 +11,10 @@ export type BuiltWinTool = {path: string; sha256: string}
 
 export type WinBunTarget = 'bun-windows-x64' | 'bun-windows-aarch64'
 
-export const targetFor = (name: WinToolName): WinBunTarget => (name === 'vm-launcher' ? 'bun-windows-x64' : 'bun-windows-aarch64')
+// vm-session reaches user32 through bun:ffi for input, and the aarch64 Windows build has no bun:ffi ("TinyCC is disabled").
+const X64_TOOLS: ReadonlySet<WinToolName> = new Set(['vm-launcher', 'vm-session'])
+
+export const targetFor = (name: WinToolName): WinBunTarget => (X64_TOOLS.has(name) ? 'bun-windows-x64' : 'bun-windows-aarch64')
 
 // vm-relay runs as SYSTEM in session 0, which has no desktop, so it needs no window guard, and prlctl carries stdio only for a console program.
 export const subsystemFor = (name: WinToolName): PeSubsystem => (name === 'vm-relay' ? 'console' : 'gui')

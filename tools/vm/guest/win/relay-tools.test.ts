@@ -3,7 +3,10 @@ import {existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs'
 import {createServer, type Server, type Socket} from 'node:net'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {EXIT} from '../../src/config'
+import {actedLine, eventsLine, failedLine, helloLine, parseHello, parseReply, sendInputEvents, type SendInputEvent} from '../../src/platform/win/input-core'
 import {parsePipeName, pipePath} from '../../src/platform/win/relay-core'
+import {serveInput, type InputSystem} from './input-service'
 import {serveBrowser} from './vm-session'
 
 // The tools name the pipe \\.\pipe\<name>. On macOS that path is a relative Unix socket file name, so each test runs both
@@ -184,4 +187,99 @@ test('the browser service leaves a Chrome that already answers alone', async () 
 
   expect(result.hostRead).toBe(`${JSON.stringify({cdp: true})}\nPING\n`)
   expect(result.chromeStarted).toBe(false)
+}, 30_000)
+
+// The input service runs in-process, so the test hands it a fake user32 in place of SendInput and GetSystemMetrics.
+type InputWorld = {relay: ReturnType<typeof Bun.spawn<'pipe', 'pipe', 'pipe'>>; served: Promise<number>; hostRead: Promise<string>; sent: SendInputEvent[]; dir: string}
+type FakeUser32 = {inserted?: (events: readonly SendInputEvent[]) => number; fails?: string}
+
+const INPUT_SCREEN = {width: 2560, height: 1600}
+const ACTED_AT = 1761200000.5
+
+async function startInputService(user32: FakeUser32 = {}): Promise<InputWorld> {
+  const pipe = parsePipeName(PIPE)
+  if (pipe === undefined) throw new Error(`${PIPE} is not a pipe name`)
+  const dir = mkdtempSync(join(tmpdir(), 'vm-input-service-'))
+  const sent: SendInputEvent[] = []
+  const system = (): InputSystem => {
+    if (user32.fails !== undefined) throw new Error(user32.fails)
+    return {
+      screen: () => INPUT_SCREEN,
+      send: events => {
+        sent.push(...events)
+        return user32.inserted?.(events) ?? events.length
+      },
+      now: () => ACTED_AT
+    }
+  }
+  const listener = createServer({pauseOnConnect: true, allowHalfOpen: true})
+  await new Promise<void>(resolve => listener.listen(join(dir, pipePath(pipe)), resolve))
+  const served = new Promise<number>(resolve =>
+    listener.once('connection', client => {
+      listener.close()
+      resolve(serveInput(client, system))
+    })
+  )
+  const relay = Bun.spawn([process.execPath, RELAY_TOOL, PIPE], {cwd: dir, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe'})
+  return {relay, served, hostRead: new Response(relay.stdout).text(), sent, dir}
+}
+
+async function inputSession(world: InputWorld, hostBytes: string): Promise<{served: number; relayCode: number; hostRead: string}> {
+  world.relay.stdin.write(hostBytes)
+  await world.relay.stdin.flush()
+  world.relay.stdin.end()
+  const [served, relayCode, hostRead] = await Promise.all([world.served, world.relay.exited, world.hostRead])
+  rmSync(world.dir, {recursive: true, force: true})
+  return {served, relayCode, hostRead}
+}
+
+const CLICK_EVENTS = sendInputEvents({kind: 'click', point: {x: 1280, y: 800}, button: 'left', double: false, modifiers: []}, INPUT_SCREEN) ?? []
+
+test('the input service says hello with its screen, sends the host events, and replies with the time it acted', async () => {
+  const world = await startInputService()
+
+  const result = await inputSession(world, eventsLine(CLICK_EVENTS))
+
+  expect(result.hostRead).toBe(`${helloLine(INPUT_SCREEN)}${actedLine(ACTED_AT)}`)
+  expect(world.sent).toEqual(CLICK_EVENTS)
+  expect([result.served, result.relayCode]).toEqual([0, 0])
+}, 30_000)
+
+test('the input service refuses a malformed events line and sends no input', async () => {
+  const world = await startInputService()
+
+  const result = await inputSession(world, '{"events":[{"kind":"wheel"}]}\n')
+
+  const reply = parseReply(result.hostRead.split('\n')[1] ?? '')
+  expect(reply).toEqual({ok: false, reason: expect.stringContaining('malformed input events')})
+  expect(world.sent).toEqual([])
+  expect(result.served).toBe(EXIT.dataErr)
+}, 30_000)
+
+test('the input service reports SendInput inserting fewer events than it was given', async () => {
+  const world = await startInputService({inserted: () => 0})
+
+  const result = await inputSession(world, eventsLine(CLICK_EVENTS))
+
+  expect(result.hostRead).toBe(`${helloLine(INPUT_SCREEN)}${failedLine(`SendInput inserted 0 of ${CLICK_EVENTS.length} events`)}`)
+  expect(result.served).toBe(EXIT.unavailable)
+}, 30_000)
+
+test('host EOF before any events ends the input service with no input', async () => {
+  const world = await startInputService()
+
+  const result = await inputSession(world, '')
+
+  expect(result.hostRead).toBe(helloLine(INPUT_SCREEN))
+  expect(world.sent).toEqual([])
+  expect([result.served, result.relayCode]).toEqual([0, 0])
+}, 30_000)
+
+test('an input service that cannot load user32 sends the reason in place of the hello', async () => {
+  const world = await startInputService({fails: 'cannot load user32.dll'})
+
+  const result = await inputSession(world, eventsLine(CLICK_EVENTS))
+
+  expect(parseHello(result.hostRead.split('\n')[0] ?? '')).toEqual({ok: false, reason: 'the guest cannot start input: cannot load user32.dll'})
+  expect(result.served).toBe(EXIT.unavailable)
 }, 30_000)

@@ -13,6 +13,7 @@ import type {HostStdio} from './chrome'
 import {RELAY_TOOL_PATH, SESSION_TOOL_PATH, type RelayService} from './relay'
 import {BROWSER_SERVER_EXIT_GRACE_MS, parseRelayArgv, parseSessionArgv} from './relay-core'
 import {BROWSER_RELAY_CLOSE_TIMEOUT_MS} from './chrome'
+import {actedLine, helloLine, parseEventsLine, sendInputEvents, type SendInputEvent} from './input-core'
 import {fileShareFiles} from './share'
 
 const VM = 'pr-qa-1-win'
@@ -493,6 +494,68 @@ describe('browser', () => {
     )
 
     expect(error).toMatchObject({exitCode: EXIT.unavailable, message: expect.stringContaining('cannot connect')})
+  })
+})
+
+async function firstLine(input: ReadableStream<Uint8Array>): Promise<string> {
+  const decoder = new TextDecoder()
+  const reader = input.getReader()
+  const read = async (text: string): Promise<string> => {
+    if (text.includes('\n')) return text.slice(0, text.indexOf('\n'))
+    const {value, done} = await reader.read()
+    return done ? text : read(text + decoder.decode(value, {stream: true}))
+  }
+  return read('')
+}
+
+type InputSession = {service: RelayService; events: SendInputEvent[] | undefined}
+
+// The relay pair stands in for vm-relay and the vm-session input service: hello with the screen, read one events line, reply.
+function inputGuest(screen: {width: number; height: number}, actedAt: number) {
+  const services = new Map<string, RelayService>()
+  const sessions: InputSession[] = []
+  const sessionArgv: string[][] = []
+  const start: GuestProgram = ({argv}) => {
+    sessionArgv.push([...argv])
+    const parsed = parseSessionArgv(argv.slice(1))
+    if (!parsed.ok) return {code: EXIT.usage, stderr: parsed.reason}
+    services.set(parsed.pipe, parsed.service)
+    return {code: 0}
+  }
+  const relay: GuestServer = (input, argv) => {
+    const parsed = parseRelayArgv(argv.slice(1))
+    const service = parsed.ok ? services.get(parsed.pipe) : undefined
+    if (service === undefined) return {output: closedInput(), exited: Promise.resolve(EXIT.unavailable), stderr: Promise.resolve('vm-relay: cannot connect\n')}
+    const session: InputSession = {service, events: undefined}
+    sessions.push(session)
+    const exited = Promise.withResolvers<number>()
+    const output = new ReadableStream<Uint8Array>({
+      start: async controller => {
+        controller.enqueue(new TextEncoder().encode(helloLine(screen)))
+        const line = parseEventsLine(await firstLine(input))
+        session.events = line.ok ? line.events : undefined
+        controller.enqueue(new TextEncoder().encode(actedLine(actedAt)))
+        controller.close()
+        exited.resolve(0)
+      }
+    })
+    return {output, exited: exited.promise}
+  }
+  return {sessions, sessionArgv, extras: {programs: {[SESSION_TOOL_PATH]: start}, servers: {[RELAY_TOOL_PATH]: relay}}}
+}
+
+describe('performOs', () => {
+  test('performOs sends the mapped events through the input relay and returns the time the guest acted', async () => {
+    const screen = {width: 2560, height: 1600}
+    const guest = inputGuest(screen, 1761200000.25)
+    const world = makeWorld({}, guest.extras)
+    const action = {kind: 'type', text: 'Notiz öffnen 😀', submit: true} as const
+
+    const actedAt = await world.guest.performOs(VM, action)
+
+    expect(actedAt).toBe(1761200000.25)
+    expect(guest.sessions).toEqual([{service: {kind: 'input'}, events: sendInputEvents(action, screen)}])
+    expect(guest.sessionArgv.flat().some(arg => arg.includes('Notiz'))).toBe(false)
   })
 })
 

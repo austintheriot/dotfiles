@@ -12,8 +12,9 @@ import {copyFd, type Share} from './share'
 import {createTerminalTailer} from './tail'
 import type {ForwardOutcome} from './cdp-forward'
 import {BROWSER_RELAY_CLOSE_TIMEOUT_MS, runBrowser, type HostStdio} from './chrome'
+import {performInput} from './input'
 import {stderrTail} from './prlctl'
-import {openRelay} from './relay'
+import {openRelay, RELAY_CLOSE_TIMEOUT_MS} from './relay'
 import {isPort} from './relay-core'
 
 export type WinGuestDeps = RunDeps & {
@@ -172,7 +173,9 @@ export function createWinGuest(deps: WinGuestDeps): IGuest {
       // The text and the 66 for "no page with that URL" match mac importCookies, so callers see one contract on both platforms.
       if (forwarded.code !== 0) throw new VmError(`${failure}: ${stderrTail(forwarded.stderr).trim()}`, forwarded.code === EXIT.noInput ? EXIT.noInput : EXIT.unavailable)
     },
-    performOs: notImplemented('performOs'),
+    performOs(vm, action) {
+      return performInput(vm, () => openRelay(deps.prlctl, deps.uuidOf(vm), {kind: 'input'}, {randomBytes: deps.randomBytes, closeTimeoutMs: RELAY_CLOSE_TIMEOUT_MS}), action)
+    },
     browser(vm) {
       const relayDeps = {randomBytes: deps.randomBytes, closeTimeoutMs: BROWSER_RELAY_CLOSE_TIMEOUT_MS}
       return runBrowser(() => openRelay(deps.prlctl, deps.uuidOf(vm), {kind: 'browser'}, relayDeps), deps.hostStdio)

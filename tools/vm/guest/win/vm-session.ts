@@ -5,6 +5,7 @@ import type {Writable} from 'node:stream'
 import {EXIT} from '../../src/config'
 import {BROWSER_LOG_PATH, CDP_VERSION_URL, CHROME_ARGS, CHROME_EXE, mcpServerArgv} from '../../src/platform/win/chrome-policy'
 import {BROWSER_SERVER_EXIT_GRACE_MS, decodeFrames, parseSessionArgv, pipePath, SESSION_ACCEPT_DEADLINE_MS, type RelayService} from '../../src/platform/win/relay-core'
+import {serveInput, windowsInputSystem} from './input-service'
 
 // The pipe has the default descriptor, as the brief requires: the SYSTEM relay in session 0 can connect to it.
 function acceptOneClient(path: string, deadlineMs: number): Promise<Socket | undefined> {
@@ -184,14 +185,6 @@ export async function serveBrowser(client: Socket, plan: BrowserPlan): Promise<n
   return carryToServer(client, plan)
 }
 
-// Task 14 fills input. Until then the session refuses the client and writes nothing to it,
-// so a caller reads an empty stream instead of bytes it cannot parse.
-async function refuse(client: Socket, kind: string): Promise<number> {
-  process.stderr.write(`vm-session: the ${kind} service is not built yet\n`)
-  client.destroy()
-  return EXIT.unavailable
-}
-
 function serve(client: Socket, service: RelayService): Promise<number> {
   switch (service.kind) {
     case 'cdp':
@@ -199,7 +192,7 @@ function serve(client: Socket, service: RelayService): Promise<number> {
     case 'browser':
       return serveBrowser(client, BROWSER_PLAN)
     case 'input':
-      return refuse(client, service.kind)
+      return serveInput(client, windowsInputSystem)
   }
 }
 

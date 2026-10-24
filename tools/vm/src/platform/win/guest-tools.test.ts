@@ -26,11 +26,11 @@ const skipReason = async (): Promise<string | undefined> => {
 }
 
 describe('targetFor', () => {
-  test('builds the launcher for x64 and every other tool for aarch64', () => {
+  test('builds the launcher and the session for x64, because only the x64 build has bun:ffi, and the others for aarch64', () => {
     expect(WIN_TOOL_NAMES.map(name => [name, targetFor(name)])).toEqual([
       ['vm-launcher', 'bun-windows-x64'],
       ['vm-relay', 'bun-windows-aarch64'],
-      ['vm-session', 'bun-windows-aarch64'],
+      ['vm-session', 'bun-windows-x64'],
       ['vm-recorder', 'bun-windows-aarch64']
     ])
   })

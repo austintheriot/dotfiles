@@ -2,7 +2,8 @@ import {randomBytes as cryptoRandomBytes} from 'node:crypto'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
 import {newRunId} from './exec-core'
-import type {IPrlctl, PrlExecStream} from './prlctl'
+import {readVmState} from './exec'
+import {stderrTail, type IPrlctl, type PrlExecStream} from './prlctl'
 import {isPort, parsePipeName, sessionToolArgs, type PipeName, type RelayService} from './relay-core'
 
 export type {RelayService} from './relay-core'
@@ -27,12 +28,18 @@ function freshPipeName(randomBytes: (count: number) => Uint8Array): PipeName {
   return pipe
 }
 
+const startFailure = (uuid: string, attempt: number, why: string) => new VmError(`vm-session did not start in ${uuid} after ${attempt} prlctl exec calls: ${why}`, EXIT.unavailable)
+
+// A VM that is not running fails every attempt the same way, so only a running VM gets a second attempt.
 async function startSession(prlctl: IPrlctl, uuid: string, service: RelayService, randomBytes: (count: number) => Uint8Array, attempt = 1): Promise<PipeName> {
   const pipe = freshPipeName(randomBytes)
   const result = await prlctl.exec(uuid, 'desktop', [SESSION_TOOL_PATH, ...sessionToolArgs(pipe, service)])
   if (result.hostCode === 0) return pipe
+  const why = result.stderr.trim() || `host exit ${result.hostCode}`
+  const vm = readVmState(prlctl, uuid)
+  if (vm.state !== 'running') throw startFailure(uuid, attempt, `${vm.name} is ${vm.state} (${why})`)
   if (attempt < SESSION_START_ATTEMPTS) return startSession(prlctl, uuid, service, randomBytes, attempt + 1)
-  throw new VmError(`vm-session did not start in ${uuid} after ${attempt} prlctl exec calls: ${result.stderr.trim() || `host exit ${result.hostCode}`}`, EXIT.unavailable)
+  throw startFailure(uuid, attempt, why)
 }
 
 function checkedService(service: RelayService): RelayService {
@@ -40,20 +47,50 @@ function checkedService(service: RelayService): RelayService {
   return service
 }
 
-async function endRelay(stream: PrlExecStream, abort: AbortController, timeoutMs: number): Promise<void> {
-  stream.stdin.end()
-  const timer = setTimeout(() => abort.abort(), timeoutMs)
+type RelayLife = {stream: PrlExecStream; abort: AbortController; closing: boolean; failure: Promise<VmError | undefined>}
+
+function relayFailure(code: number, stderr: string, stoppedAfterMs: number | undefined): VmError {
+  const cause = stoppedAfterMs === undefined ? `vm-relay exited with exit ${code}` : `vm-relay did not exit within ${stoppedAfterMs} ms after close, so vm stopped it (exit ${code})`
+  const tail = stderrTail(stderr).trim()
+  return new VmError(tail === '' ? cause : `${cause}: ${tail}`, EXIT.unavailable)
+}
+
+function watchRelay(stream: PrlExecStream, abort: AbortController, closeTimeoutMs: number): RelayLife {
+  const failure = stream.exited.then(async code => (code === 0 ? undefined : relayFailure(code, await stream.stderr, abort.signal.aborted ? closeTimeoutMs : undefined)))
+  return {stream, abort, closing: false, failure}
+}
+
+// The host reads end-of-stream as "no more bytes", so a relay that died before close must surface as an error, not as an empty reply.
+function guardedReadable(life: RelayLife): ReadableStream<Uint8Array> {
+  const reader = life.stream.stdout.getReader()
+  return new ReadableStream<Uint8Array>({
+    pull: async controller => {
+      const {value, done} = await reader.read()
+      if (!done) return controller.enqueue(value)
+      const error = life.closing ? undefined : await life.failure
+      if (error === undefined) controller.close()
+      else controller.error(error)
+    },
+    cancel: reason => reader.cancel(reason)
+  })
+}
+
+async function endRelay(life: RelayLife, timeoutMs: number): Promise<void> {
+  life.closing = true
+  life.stream.stdin.end()
+  const timer = setTimeout(() => life.abort.abort(), timeoutMs)
   try {
-    await stream.exited
+    const error = await life.failure
+    if (error !== undefined) throw error
   } finally {
     clearTimeout(timer)
   }
 }
 
-function closeOnce(stream: PrlExecStream, abort: AbortController, timeoutMs: number): () => Promise<void> {
+function closeOnce(life: RelayLife, timeoutMs: number): () => Promise<void> {
   const state: {closing: Promise<void> | undefined} = {closing: undefined}
   return () => {
-    state.closing ??= endRelay(stream, abort, timeoutMs)
+    state.closing ??= endRelay(life, timeoutMs)
     return state.closing
   }
 }
@@ -62,6 +99,6 @@ export async function openRelay(prlctl: IPrlctl, uuid: string, service: RelaySer
   const checked = checkedService(service)
   const pipe = await startSession(prlctl, uuid, checked, deps.randomBytes)
   const abort = new AbortController()
-  const stream = prlctl.execStream(uuid, 'system', [RELAY_TOOL_PATH, pipe], abort.signal)
-  return {write: bytes => stream.stdin.write(bytes), readable: stream.stdout, close: closeOnce(stream, abort, deps.closeTimeoutMs)}
+  const life = watchRelay(prlctl.execStream(uuid, 'system', [RELAY_TOOL_PATH, pipe], abort.signal), abort, deps.closeTimeoutMs)
+  return {write: bytes => life.stream.stdin.write(bytes), readable: guardedReadable(life), close: closeOnce(life, deps.closeTimeoutMs)}
 }

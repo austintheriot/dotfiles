@@ -1,6 +1,6 @@
 import {connect, type Socket} from 'node:net'
 import {EXIT} from '../../src/config'
-import {parseRelayArgv, pipePath, RELAY_CONNECT_DEADLINE_MS} from '../../src/platform/win/relay-core'
+import {encodeFrames, END_FRAME, parseRelayArgv, pipePath, RELAY_CONNECT_DEADLINE_MS} from '../../src/platform/win/relay-core'
 
 const RETRY_MS = 200
 
@@ -21,15 +21,33 @@ function connectWithin(path: string, deadline: number): Promise<Socket | undefin
   })
 }
 
+function sendHostBytes(socket: Socket): void {
+  process.stdin.on('data', (chunk: Buffer) => {
+    const flowing = encodeFrames(new Uint8Array(chunk)).map(frame => socket.write(frame)).every(Boolean)
+    if (flowing) return
+    process.stdin.pause()
+    socket.once('drain', () => process.stdin.resume())
+  })
+  process.stdin.once('end', () => socket.write(END_FRAME))
+}
+
 // stdout carries only the session's bytes: the host reads it as the relay stream, so every message goes to stderr.
+// Every exit path ends stdout first, so the bytes already read from the pipe reach the host.
 function carry(socket: Socket): Promise<number> {
   return new Promise(resolve => {
-    process.stdin.pipe(socket)
+    const state = {finished: false}
+    const finish = (code: number) => {
+      if (state.finished) return
+      state.finished = true
+      process.stdout.end(() => resolve(code))
+    }
+    sendHostBytes(socket)
     socket.pipe(process.stdout, {end: false})
-    socket.once('end', () => process.stdout.end(() => resolve(0)))
+    socket.once('end', () => finish(0))
+    socket.once('close', hadError => finish(hadError ? EXIT.unavailable : 0))
     socket.once('error', error => {
       process.stderr.write(`vm-relay: ${error.message}\n`)
-      resolve(EXIT.unavailable)
+      finish(EXIT.unavailable)
     })
   })
 }

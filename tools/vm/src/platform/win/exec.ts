@@ -101,9 +101,9 @@ const decide = (observation: Observation, heartbeat: HeartbeatWatch | undefined,
     guestRebooted: heartbeatStale(heartbeat, now)
   })
 
-type VmState = {name: string; state: string}
+export type VmState = {name: string; state: string}
 
-function readVmState(prlctl: IPrlctl, uuid: string): VmState {
+export function readVmState(prlctl: IPrlctl, uuid: string): VmState {
   try {
     const vm = prlctl.list().find(entry => entry.uuid === uuid)
     return vm === undefined ? {name: uuid, state: 'not registered'} : {name: vm.name, state: vm.state}

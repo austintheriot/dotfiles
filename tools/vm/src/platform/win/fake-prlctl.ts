@@ -24,6 +24,7 @@ import {
 import {
   ABORTED_EXIT_CODE,
   boundedExecArgv,
+  stderrTail,
   switchFlag,
   type IByteSink,
   type IPrlctl,
@@ -43,12 +44,12 @@ export type FakeBundle = Omit<FakeVm, 'uuid' | 'window'>
 
 export interface IFakeGuest {
   run(user: PrlUser, argv: readonly string[], stdin: Uint8Array | undefined): PrlExecResult
-  serve(argv: readonly string[]): {toGuest: IByteSink; fromGuest: ReadableStream<Uint8Array>; exited: Promise<number>}
+  serve(argv: readonly string[]): {toGuest: IByteSink; fromGuest: ReadableStream<Uint8Array>; stderr: Promise<string>; exited: Promise<number>}
 }
 
 export type GuestCall = {user: PrlUser; argv: readonly string[]; stdin: Uint8Array | undefined; share: Map<string, Uint8Array>}
 export type GuestProgram = (call: GuestCall) => {code: number; stdout?: Uint8Array; stderr?: string}
-export type GuestServer = (input: ReadableStream<Uint8Array>, argv: readonly string[]) => {output: ReadableStream<Uint8Array>; exited: Promise<number>}
+export type GuestServer = (input: ReadableStream<Uint8Array>, argv: readonly string[]) => {output: ReadableStream<Uint8Array>; exited: Promise<number>; stderr?: Promise<string>}
 
 // before-guest is the measured flake (the guest command never started). after-guest is the harder case: the guest ran.
 export type ExecFlake = 'before-guest' | 'after-guest'
@@ -97,12 +98,21 @@ export function fakeVm(overrides: Partial<FakeVm> & {name: string}): FakeVm {
   return {uuid, state: 'stopped', description: '', home: `/vms/${overrides.name}.pvm`, os: 'windows', sharing, window: false, ...overrides}
 }
 
+// A real pipe hands a large write to the reader in pieces, so the fake does too, in both directions.
+const PIPE_CHUNK_BYTES = 16 * 1024
+
+const pieces = (bytes: Uint8Array): Uint8Array[] =>
+  Array.from({length: Math.ceil(bytes.length / PIPE_CHUNK_BYTES)}, (_, index) => bytes.slice(index * PIPE_CHUNK_BYTES, (index + 1) * PIPE_CHUNK_BYTES))
+
+const inPieces = (stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> =>
+  stream.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({transform: (chunk, controller) => pieces(chunk).forEach(piece => controller.enqueue(piece))}))
+
 function bytePipe(): {sink: IByteSink; stream: ReadableStream<Uint8Array>} {
   const controls: ReadableStreamDefaultController<Uint8Array>[] = []
   const state = {ended: false}
   const stream = new ReadableStream<Uint8Array>({start: controller => void controls.push(controller)})
   const sink: IByteSink = {
-    write: bytes => controls.forEach(controller => controller.enqueue(bytes.slice())),
+    write: bytes => controls.forEach(controller => pieces(bytes).forEach(piece => controller.enqueue(piece))),
     end: () => {
       if (state.ended) return
       state.ended = true
@@ -133,9 +143,9 @@ export function memoryGuest(setup: {
   const serve = (argv: readonly string[]) => {
     const pipe = bytePipe()
     const server = lookup(setup.servers ?? {}, argv[0])
-    if (server === undefined) return {toGuest: pipe.sink, fromGuest: closedStream(), exited: Promise.resolve(1)}
-    const {output, exited} = server(pipe.stream, argv)
-    return {toGuest: pipe.sink, fromGuest: output, exited}
+    if (server === undefined) return {toGuest: pipe.sink, fromGuest: closedStream(), stderr: Promise.resolve(`'${argv[0] ?? ''}' is not recognized\n`), exited: Promise.resolve(1)}
+    const {output, exited, stderr} = server(pipe.stream, argv)
+    return {toGuest: pipe.sink, fromGuest: inPieces(output), stderr: stderr ?? Promise.resolve(''), exited}
   }
   return {run, serve, share}
 }
@@ -242,9 +252,11 @@ export function fakePrlctl(seed: readonly FakeVm[], options: FakePrlctlOptions =
 
   const execStream = (uuid: string, _user: 'system', argv: readonly string[], signal?: AbortSignal): PrlExecStream => {
     boundedExecArgv(argv)
-    if (vms.get(uuid)?.state !== 'running') return {stdin: ignoredSink, stdout: closedStream(), exited: Promise.resolve(255)}
-    const {toGuest, fromGuest, exited} = guest.serve(argv)
-    if (signal === undefined) return {stdin: toGuest, stdout: fromGuest, exited}
+    if (vms.get(uuid)?.state !== 'running') return {stdin: ignoredSink, stdout: closedStream(), stderr: Promise.resolve(notRunning(uuid).stderr), exited: Promise.resolve(255)}
+    const served = guest.serve(argv)
+    const {toGuest, fromGuest, exited} = served
+    const stderr = served.stderr.then(stderrTail)
+    if (signal === undefined) return {stdin: toGuest, stdout: fromGuest, stderr, exited}
     const aborted = new Promise<number>(resolve => {
       const stop = () => {
         toGuest.end()
@@ -253,7 +265,7 @@ export function fakePrlctl(seed: readonly FakeVm[], options: FakePrlctlOptions =
       if (signal.aborted) stop()
       else signal.addEventListener('abort', stop, {once: true})
     })
-    return {stdin: toGuest, stdout: fromGuest, exited: Promise.race([exited, aborted])}
+    return {stdin: toGuest, stdout: fromGuest, stderr, exited: Promise.race([exited, aborted])}
   }
 
   return {

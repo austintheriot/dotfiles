@@ -1,12 +1,12 @@
 import {connect, createServer, type Socket} from 'node:net'
 import {EXIT} from '../../src/config'
-import {parseSessionArgv, pipePath, SESSION_ACCEPT_DEADLINE_MS, type RelayService} from '../../src/platform/win/relay-core'
+import {decodeFrames, parseSessionArgv, pipePath, SESSION_ACCEPT_DEADLINE_MS, type RelayService} from '../../src/platform/win/relay-core'
 
-// Bun names pipes through libuv, which creates the first instance with FILE_FLAG_FIRST_PIPE_INSTANCE and the default
-// descriptor. A second session for the same name fails to listen, which is what makes the host's start retry safe.
+// The pipe has the default descriptor, as the brief requires: the SYSTEM relay in session 0 can connect to it.
 function acceptOneClient(path: string, deadlineMs: number): Promise<Socket | undefined> {
   return new Promise(resolve => {
-    const server = createServer({pauseOnConnect: true})
+    // allowHalfOpen: the session, not the socket, decides when to end the pipe toward the relay.
+    const server = createServer({pauseOnConnect: true, allowHalfOpen: true})
     const timer = setTimeout(() => {
       server.close()
       resolve(undefined)
@@ -25,26 +25,57 @@ function acceptOneClient(path: string, deadlineMs: number): Promise<Socket | und
   })
 }
 
-// After the client's EOF, the port gets this long to flush its last bytes and close, so a half-open port cannot keep the session alive.
+// After the host's end frame, the port gets this long to send its last bytes and close. Then the session stops reading the port
+// and ends the pipe, so a half-open port cannot keep the session alive.
 const CLIENT_EOF_GRACE_MS = 2000
 
+// The session ends the pipe and never destroys it on a clean close: a destroy drops the bytes still queued for the relay.
+// It exits once the pipe is closed, which happens when the relay has read everything and exited.
 function carryToPort(client: Socket, port: number): Promise<number> {
   return new Promise(resolve => {
     const upstream = connect({host: '127.0.0.1', port})
-    const finish = (code: number) => {
+    const state: {pending: Uint8Array<ArrayBufferLike>; hostEnded: boolean} = {pending: new Uint8Array(), hostEnded: false}
+    const fail = (reason: string) => {
+      process.stderr.write(`vm-session: ${reason}\n`)
       client.destroy()
       upstream.destroy()
-      resolve(code)
+      resolve(EXIT.unavailable)
+    }
+    const endUpstream = () => {
+      if (state.hostEnded) return
+      state.hostEnded = true
+      upstream.end()
+      setTimeout(() => {
+        upstream.destroy()
+        client.end()
+      }, CLIENT_EOF_GRACE_MS)
+    }
+    const fromHost = (chunk: Uint8Array) => {
+      if (state.hostEnded) return
+      const step = decodeFrames(state.pending, chunk)
+      if (!step.ok) return fail(step.reason)
+      state.pending = step.pending
+      const flowing = step.payloads.map(payload => upstream.write(payload)).every(Boolean)
+      if (step.ended) return endUpstream()
+      if (!flowing) {
+        client.pause()
+        upstream.once('drain', () => client.resume())
+      }
     }
     upstream.once('connect', () => {
-      client.pipe(upstream)
       upstream.pipe(client)
+      client.on('data', fromHost)
       client.resume()
     })
-    client.once('end', () => setTimeout(() => finish(0), CLIENT_EOF_GRACE_MS))
-    upstream.once('close', hadError => finish(hadError ? EXIT.unavailable : 0))
+    // A closed destination unpipes from upstream. The client keeps reading so it sees the relay's EOF and closes.
+    upstream.once('close', hadError => (hadError ? fail(`the port 127.0.0.1:${port} failed`) : client.resume()))
     upstream.once('error', error => process.stderr.write(`vm-session: 127.0.0.1:${port}: ${error.message}\n`))
-    client.once('error', () => finish(EXIT.unavailable))
+    client.once('end', endUpstream)
+    client.once('error', error => fail(`the pipe failed: ${error.message}`))
+    client.once('close', () => {
+      upstream.destroy()
+      resolve(0)
+    })
   })
 }
 

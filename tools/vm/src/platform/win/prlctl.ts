@@ -24,7 +24,8 @@ export interface IByteSink {
   write(bytes: Uint8Array): void
   end(): void
 }
-export type PrlExecStream = {stdin: IByteSink; stdout: ReadableStream<Uint8Array>; exited: Promise<number>}
+// stderr resolves to the last STDERR_TAIL_BYTES of the guest's stderr once it closes.
+export type PrlExecStream = {stdin: IByteSink; stdout: ReadableStream<Uint8Array>; stderr: Promise<string>; exited: Promise<number>}
 export type PrlChange =
   | {kind: 'name'; name: string}
   | {kind: 'description'; text: string}
@@ -381,7 +382,7 @@ function readConfigPvs(home: string): string {
 
 const execArgs = (uuid: string, user: PrlUser, argv: readonly string[]) => ['exec', uuid, ...userArgs(user), ...boundedExecArgv(argv)]
 
-function spawnPrlctl<Stdin extends 'pipe' | 'ignore' | Uint8Array>(args: readonly string[], stdin: Stdin, stderr: 'pipe' | 'ignore', signal?: AbortSignal) {
+function spawnPrlctl<Stdin extends 'pipe' | 'ignore' | Uint8Array, Stderr extends 'pipe' | 'ignore'>(args: readonly string[], stdin: Stdin, stderr: Stderr, signal?: AbortSignal) {
   try {
     return Bun.spawn(['prlctl', ...args], {stdin, stdout: 'pipe', stderr, ...(signal === undefined ? {} : {signal})})
   } catch (error) {
@@ -406,10 +407,28 @@ async function execAsync(uuid: string, user: PrlUser, argv: readonly string[], s
   }
 }
 
+export const STDERR_TAIL_BYTES = 4096
+
+const tailDecoder = new TextDecoder()
+const lastBytes = (bytes: Uint8Array): Uint8Array => (bytes.length > STDERR_TAIL_BYTES ? bytes.slice(bytes.length - STDERR_TAIL_BYTES) : bytes)
+
+export const stderrTail = (text: string): string => tailDecoder.decode(lastBytes(encoder.encode(text)))
+
+// The stream is read to its end, because an unread stderr pipe would stall prlctl once it fills. Only the tail is kept.
+async function collectStderrTail(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const kept: {bytes: Uint8Array<ArrayBufferLike>} = {bytes: new Uint8Array()}
+  for await (const chunk of stream) {
+    const joined = new Uint8Array(kept.bytes.length + chunk.length)
+    joined.set(kept.bytes, 0)
+    joined.set(chunk, kept.bytes.length)
+    kept.bytes = lastBytes(joined)
+  }
+  return tailDecoder.decode(kept.bytes)
+}
+
 // The relay is long-lived, so it has no time bound. The caller ends it with stdin.end() or the abort signal.
-// stderr is ignored: an unread stderr pipe would stall prlctl once it fills.
 function execDuplex(uuid: string, argv: readonly string[], signal?: AbortSignal): PrlExecStream {
-  const child = spawnPrlctl(execArgs(uuid, 'system', argv), 'pipe', 'ignore', signal)
+  const child = spawnPrlctl(execArgs(uuid, 'system', argv), 'pipe', 'pipe', signal)
   const stdin: IByteSink = {
     write: bytes => {
       child.stdin.write(bytes)
@@ -417,7 +436,7 @@ function execDuplex(uuid: string, argv: readonly string[], signal?: AbortSignal)
     },
     end: () => void child.stdin.end()
   }
-  return {stdin, stdout: child.stdout, exited: child.exited}
+  return {stdin, stdout: child.stdout, stderr: collectStderrTail(child.stderr), exited: child.exited}
 }
 
 export function createRealPrlctl(runner: Runner = run): IPrlctl {

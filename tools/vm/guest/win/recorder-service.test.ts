@@ -429,7 +429,8 @@ test('a browser click through the tap is marked on the clock the recorder stamps
     sleep: () => new Promise<void>(() => {}),
     warn: line => {
       throw new Error(line)
-    }
+    },
+    probeNonce: 'test'
   })
   const started = await world.start()
   clock.ms += 2500

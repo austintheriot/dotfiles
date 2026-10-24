@@ -19,6 +19,8 @@ export type McpTapDeps = {
   toServer: (line: string) => void
   sleep: (ms: number) => Promise<void>
   warn: (line: string) => void
+  // Part of every probe id, so a client cannot send an id that a probe reply would answer.
+  probeNonce: string
 }
 
 // fromServer returns the line for the client, or undefined for a probe reply that only the tap reads.
@@ -29,6 +31,7 @@ export type McpTap = {
 }
 
 export const PROBE_ID_PREFIX = 'qa-video-probe-'
+export const MAX_PENDING_INPUTS = 256
 const PROBE_TIMEOUT_MS = 5000
 const CDP_INPUT_KINDS: ReadonlySet<TimelineEvent['kind']> = new Set(['click', 'type', 'key'])
 
@@ -72,7 +75,7 @@ export function createMcpTap(deps: McpTapDeps): McpTap {
 
   const probe = async (target: string): Promise<Probe | undefined> => {
     counter.probes += 1
-    const id = `${PROBE_ID_PREFIX}${counter.probes}`
+    const id = `${PROBE_ID_PREFIX}${deps.probeNonce}-${counter.probes}`
     const reply = new Promise<Message | undefined>(resolve => {
       probeReplies.set(id, resolve)
       void deps.sleep(PROBE_TIMEOUT_MS).then(() => resolve(undefined))
@@ -90,15 +93,36 @@ export function createMcpTap(deps: McpTapDeps): McpTap {
     return probes
   }
 
+  const warnMark = (tool: string, reason: unknown) => deps.warn(`vm-session: could not mark ${tool}: ${String(reason)}`)
+
+  // A probe reply is page data, so an event that cannot be built from it leaves the call unmarked and never ends the tap.
+  const eventOf = (pending: PendingInput, endAt: number): TimelineEvent | undefined => {
+    try {
+      return eventFor(pending.tool, pending.args, pending.probes, {at: pending.at, endAt})
+    } catch (error) {
+      warnMark(pending.tool, error)
+      return undefined
+    }
+  }
+
+  const remember = (id: string | number, pending: PendingInput) => {
+    pendingInputs.set(id, pending)
+    if (pendingInputs.size <= MAX_PENDING_INPUTS) return
+    const [oldest] = pendingInputs.keys()
+    if (oldest === undefined) return
+    pendingInputs.delete(oldest)
+    deps.warn(`vm-session: no reply to ${MAX_PENDING_INPUTS} browser calls, so the call with id ${oldest} will not be marked`)
+  }
+
   const mark = (pending: PendingInput, endAt: number) => {
-    const event = eventFor(pending.tool, pending.args, pending.probes, {at: pending.at, endAt})
+    const event = eventOf(pending, endAt)
     if (event === undefined) return
     const marked = CDP_INPUT_KINDS.has(event.kind) ? {...event, synthetic: true} : event
     marks.tail = marks.tail
       .then(() => deps.log.mark(marked))
       .then(
-        reason => (reason === undefined ? undefined : deps.warn(`vm-session: could not mark ${pending.tool}: ${reason}`)),
-        (error: unknown) => deps.warn(`vm-session: could not mark ${pending.tool}: ${String(error)}`)
+        reason => (reason === undefined ? undefined : warnMark(pending.tool, reason)),
+        (error: unknown) => warnMark(pending.tool, error)
       )
   }
 
@@ -108,7 +132,7 @@ export function createMcpTap(deps: McpTapDeps): McpTap {
       const call = message === undefined ? undefined : toolCallOf(message)
       if (call !== undefined && deps.log.recording()) {
         try {
-          pendingInputs.set(call.id, {tool: call.tool, args: call.args, probes: await measure(call), at: deps.log.now()})
+          remember(call.id, {tool: call.tool, args: call.args, probes: await measure(call), at: deps.log.now()})
         } catch (error) {
           deps.warn(`vm-session: could not measure the target of ${call.tool}, so it is not marked: ${String(error)}`)
         }
@@ -118,8 +142,9 @@ export function createMcpTap(deps: McpTapDeps): McpTap {
     fromServer(line) {
       const message = parseMessage(line)
       const id = message?.id
-      if (typeof id === 'string' && id.startsWith(PROBE_ID_PREFIX)) {
-        probeReplies.get(id)?.(message)
+      const probeReply = typeof id === 'string' ? probeReplies.get(id) : undefined
+      if (probeReply !== undefined) {
+        probeReply(message)
         return undefined
       }
       const pending = id === undefined ? undefined : pendingInputs.get(id)

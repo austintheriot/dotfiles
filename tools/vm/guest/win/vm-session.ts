@@ -1,4 +1,5 @@
 import {spawn} from 'node:child_process'
+import {randomUUID} from 'node:crypto'
 import {closeSync, openSync} from 'node:fs'
 import {connect, createServer, type Socket} from 'node:net'
 import {Transform, type Writable} from 'node:stream'
@@ -178,7 +179,8 @@ function tapStreams(log: McpLog): {tap: McpTap; toServer: Transform; toClient: T
     log,
     toServer: line => void sink.toServer?.push(`${line}\n`),
     sleep: ms => Bun.sleep(ms),
-    warn: line => void process.stderr.write(`${line}\n`)
+    warn: line => void process.stderr.write(`${line}\n`),
+    probeNonce: randomUUID()
   })
   const toServer = byLine(line => tap.fromClient(line))
   sink.toServer = toServer

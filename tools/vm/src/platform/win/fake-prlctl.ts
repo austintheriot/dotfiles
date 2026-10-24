@@ -48,7 +48,7 @@ export interface IFakeGuest {
 
 export type GuestCall = {user: PrlUser; argv: readonly string[]; stdin: Uint8Array | undefined; share: Map<string, Uint8Array>}
 export type GuestProgram = (call: GuestCall) => {code: number; stdout?: Uint8Array; stderr?: string}
-export type GuestServer = (input: ReadableStream<Uint8Array>) => {output: ReadableStream<Uint8Array>; exited: Promise<number>}
+export type GuestServer = (input: ReadableStream<Uint8Array>, argv: readonly string[]) => {output: ReadableStream<Uint8Array>; exited: Promise<number>}
 
 // before-guest is the measured flake (the guest command never started). after-guest is the harder case: the guest ran.
 export type ExecFlake = 'before-guest' | 'after-guest'
@@ -134,7 +134,7 @@ export function memoryGuest(setup: {
     const pipe = bytePipe()
     const server = lookup(setup.servers ?? {}, argv[0])
     if (server === undefined) return {toGuest: pipe.sink, fromGuest: closedStream(), exited: Promise.resolve(1)}
-    const {output, exited} = server(pipe.stream)
+    const {output, exited} = server(pipe.stream, argv)
     return {toGuest: pipe.sink, fromGuest: output, exited}
   }
   return {run, serve, share}

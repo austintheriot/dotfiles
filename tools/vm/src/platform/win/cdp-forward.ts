@@ -3,7 +3,8 @@ import {join} from 'node:path'
 import {EXIT} from '../../config'
 import {errorText, VmError} from '../../errors'
 import {realPrlctl} from './prlctl'
-import {openRelay, type Relay, type RelayService} from './relay'
+import {CALL_TIMEOUT_MS} from '../../../guest/cdp-session'
+import {openRelay, RELAY_CLOSE_TIMEOUT_MS, RELAY_OPEN_BOUND_MS, type Relay, type RelayService} from './relay'
 import {isPort} from './relay-core'
 
 // Runs on the host, as a child of vm, so WinGuest.injectSession can stay synchronous (Bun.spawnSync).
@@ -14,6 +15,17 @@ const CDP_SESSION_PATH = join(TOOL_ROOT, 'guest', 'cdp-session.ts')
 // The caller's working directory is often a PR worktree. Bun reads bunfig.toml (preload scripts) and .env from the working
 // directory, so each child runs in the tool root with vm's own config and no .env, as bin/vm runs vm itself.
 const bunArgv = (script: string, args: readonly string[]): string[] => [process.execPath, `--config=${join(TOOL_ROOT, 'bunfig.toml')}`, '--no-env-file', script, ...args]
+
+export {CALL_TIMEOUT_MS as CDP_SESSION_CALL_TIMEOUT_MS} from '../../../guest/cdp-session'
+
+// cdp-session import opens two host connections in turn: the /json/list fetch, then the page WebSocket. Each one costs at most
+// one relay open and one relay close. CALL_TIMEOUT_MS bounds the one CDP call. cdp-session's fetch and WebSocket connect have no
+// bound of their own, so this bound is the only one on them. The margin covers the Bun start of both children.
+const CDP_IMPORT_CONNECTIONS = 2
+const INJECT_SESSION_MARGIN_MS = 15_000
+export const INJECT_SESSION_TIMEOUT_MS = CDP_IMPORT_CONNECTIONS * (RELAY_OPEN_BOUND_MS + RELAY_CLOSE_TIMEOUT_MS) + CALL_TIMEOUT_MS + INJECT_SESSION_MARGIN_MS
+
+export type ForwardOutcome = {kind: 'exited'; code: number; stderr: string} | {kind: 'timed-out'; afterMs: number}
 
 export type ForwardRequest = {uuid: string; guestPort: number; session: readonly string[]}
 export type ForwardArgv = {ok: true; request: ForwardRequest} | {ok: false; reason: string}
@@ -40,7 +52,14 @@ const socketSink = (socket: Socket): WritableStream<Uint8Array> =>
 
 // One relay session carries one TCP connection, because the guest session connects once to the Chrome port.
 // The reply is read from the moment the relay opens, since close() drains an unread reply into nothing.
+// The end and close listeners go on before the open, which takes seconds: a socket that closes during the open must still
+// release its relay, or stop() waits for it forever.
 async function carryConnection(socket: Socket, open: () => Promise<Relay>, warn: (line: string) => void): Promise<void> {
+  const hostDone = new Promise<void>(resolve => {
+    socket.once('end', resolve)
+    socket.once('close', resolve)
+  })
+  socket.on('error', error => warn(`cdp-forward: a host connection failed: ${error.message}`))
   const relay = await open().catch((error: unknown) => {
     warn(`cdp-forward: the cdp relay did not open: ${errorText(error)}`)
     socket.destroy()
@@ -48,12 +67,17 @@ async function carryConnection(socket: Socket, open: () => Promise<Relay>, warn:
   })
   if (relay === undefined) return
   const replied = relay.readable.pipeTo(socketSink(socket)).finally(() => socket.end())
-  const hostDone = new Promise<void>(resolve => {
-    socket.once('end', resolve)
-    socket.once('close', resolve)
+  // The socket reads its next chunk only after the relay has taken this one, so a fast host cannot fill vm's memory.
+  socket.on('data', (chunk: Buffer) => {
+    socket.pause()
+    relay.write(new Uint8Array(chunk)).then(
+      () => socket.resume(),
+      (error: unknown) => {
+        warn(`cdp-forward: the cdp relay refused host bytes: ${errorText(error)}`)
+        socket.destroy()
+      }
+    )
   })
-  socket.on('data', (chunk: Buffer) => relay.write(new Uint8Array(chunk)))
-  socket.on('error', error => warn(`cdp-forward: a host connection failed: ${error.message}`))
   socket.resume()
   await hostDone
   const outcomes = await Promise.allSettled([relay.close(), replied])
@@ -104,9 +128,10 @@ async function runCdpSession(args: readonly string[]): Promise<number> {
 }
 
 // WinGuest.injectSession's runCdpForward in production. stdin carries the cookie JSON, so cookie values never reach argv.
-export function spawnCdpForwardSync(args: readonly string[], stdin: Uint8Array): {code: number; stderr: string} {
-  const child = Bun.spawnSync(bunArgv(CDP_FORWARD_PATH, args), {cwd: TOOL_ROOT, stdin, stdout: 'ignore', stderr: 'pipe'})
-  return {code: child.exitCode ?? EXIT.software, stderr: child.stderr.toString()}
+export function spawnCdpForwardSync(args: readonly string[], stdin: Uint8Array): ForwardOutcome {
+  const child = Bun.spawnSync(bunArgv(CDP_FORWARD_PATH, args), {cwd: TOOL_ROOT, stdin, stdout: 'ignore', stderr: 'pipe', timeout: INJECT_SESSION_TIMEOUT_MS})
+  if (child.exitedDueToTimeout === true) return {kind: 'timed-out', afterMs: INJECT_SESSION_TIMEOUT_MS}
+  return {kind: 'exited', code: child.exitCode ?? EXIT.software, stderr: child.stderr.toString()}
 }
 
 async function main(argv: readonly string[]): Promise<number> {

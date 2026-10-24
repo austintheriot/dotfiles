@@ -1,4 +1,10 @@
 import type {Relay} from './relay'
+import {BROWSER_SERVER_EXIT_GRACE_MS} from './relay-core'
+
+// Covers the end frame's trip through prlctl exec to the guest, and the relay's exit after the guest kills a slow server.
+const BROWSER_CLOSE_MARGIN_MS = 5000
+// The guest kill bound must govern a slow server exit, so the host waits longer than the guest grace.
+export const BROWSER_RELAY_CLOSE_TIMEOUT_MS = BROWSER_SERVER_EXIT_GRACE_MS + BROWSER_CLOSE_MARGIN_MS
 
 // The MCP client's side of vm browser: its stdin feeds the relay, and the relay's bytes go to its stdout.
 export type HostStdio = {input: () => ReadableStream<Uint8Array>; output: () => WritableStream<Uint8Array>}
@@ -12,7 +18,7 @@ async function forwardInput(reader: ReadableStreamDefaultReader<Uint8Array>, rel
   for (;;) {
     const {value, done} = await reader.read()
     if (done) return
-    relay.write(value)
+    await relay.write(value)
   }
 }
 

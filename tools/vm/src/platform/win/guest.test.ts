@@ -11,7 +11,8 @@ import {FAKE_EFFECTS_FILE, fakePrlctl, fakeTime, fakeVm, launcherModel, memoryGu
 import {CHECKOUT_SCRIPT, PULL_SCRIPT, PUSH_SCRIPT, createWinGuest, type WinGuestDeps} from './guest'
 import type {HostStdio} from './chrome'
 import {RELAY_TOOL_PATH, SESSION_TOOL_PATH, type RelayService} from './relay'
-import {parseRelayArgv, parseSessionArgv} from './relay-core'
+import {BROWSER_SERVER_EXIT_GRACE_MS, parseRelayArgv, parseSessionArgv} from './relay-core'
+import {BROWSER_RELAY_CLOSE_TIMEOUT_MS} from './chrome'
 import {fileShareFiles} from './share'
 
 const VM = 'pr-qa-1-win'
@@ -125,7 +126,7 @@ function makeWorld(overrides: GuestOverrides = {}, extras: WorldExtras = {}) {
     shareFor: () => share,
     warn: line => void warnings.push(line),
     hostStdio: extras.hostStdio ?? NO_STDIO,
-    runCdpForward: extras.runCdpForward ?? (() => ({code: EXIT.software, stderr: 'the test gave no cdp-forward\n'}))
+    runCdpForward: extras.runCdpForward ?? (() => ({kind: 'exited', code: EXIT.software, stderr: 'the test gave no cdp-forward\n'}))
   })
 
   const inboxFile = (name: string, bytes: string) => {
@@ -454,6 +455,10 @@ function hostStdio(input: readonly string[], open = false) {
 }
 
 describe('browser', () => {
+  test('the host waits longer for the browser relay to close than the guest gives the server to exit', () => {
+    expect(BROWSER_RELAY_CLOSE_TIMEOUT_MS).toBeGreaterThan(BROWSER_SERVER_EXIT_GRACE_MS)
+  })
+
   test('browser exits when host stdin ends', async () => {
     const guest = browserGuest('upper-echo')
     const host = hostStdio(['{"method":"tools/list"}\n'])
@@ -493,7 +498,7 @@ describe('browser', () => {
 
 const COOKIE = {name: 'SID', value: 'secret-value', domain: '.google.com', path: '/', expires: -1, httpOnly: true, secure: true, session: true}
 
-function forwardRecorder(result: {code: number; stderr: string}) {
+function forwardRecorder(result: ReturnType<WinGuestDeps['runCdpForward']>) {
   const calls: {args: readonly string[]; stdin: unknown}[] = []
   const runCdpForward: WinGuestDeps['runCdpForward'] = (args, stdin) => {
     calls.push({args, stdin: JSON.parse(new TextDecoder().decode(stdin))})
@@ -504,7 +509,7 @@ function forwardRecorder(result: {code: number; stderr: string}) {
 
 describe('injectSession', () => {
   test('injectSession runs cdp-forward with the VM uuid, the guest port, and the cookies on stdin only', () => {
-    const forward = forwardRecorder({code: 0, stderr: ''})
+    const forward = forwardRecorder({kind: 'exited', code: 0, stderr: ''})
     const world = makeWorld({}, {runCdpForward: forward.runCdpForward})
 
     world.guest.injectSession(VM, [COOKIE], {port: 9333, url: 'example.com'})
@@ -513,7 +518,7 @@ describe('injectSession', () => {
   })
 
   test('injectSession with no url leaves --url out', () => {
-    const forward = forwardRecorder({code: 0, stderr: ''})
+    const forward = forwardRecorder({kind: 'exited', code: 0, stderr: ''})
     const world = makeWorld({}, {runCdpForward: forward.runCdpForward})
 
     world.guest.injectSession(VM, [COOKIE], {port: 9333, url: undefined})
@@ -521,18 +526,38 @@ describe('injectSession', () => {
     expect(forward.calls.map(call => call.args)).toEqual([[world.vm.uuid, '9333', 'import']])
   })
 
-  test('a cdp-forward failure exits 69 with its stderr', () => {
-    const forward = forwardRecorder({code: EXIT.noInput, stderr: "no page on port 41234 with 'example.com' in its URL\n"})
+  test('a page that does not match the url exits 66 with the message mac gives', () => {
+    const forward = forwardRecorder({kind: 'exited', code: EXIT.noInput, stderr: "no page on port 41234 with 'example.com' in its URL\n"})
     const world = makeWorld({}, {runCdpForward: forward.runCdpForward})
 
     const error = vmErrorFrom(() => world.guest.injectSession(VM, [COOKIE], {port: 9333, url: 'example.com'}))
 
+    expect(error.exitCode).toBe(EXIT.noInput)
+    expect(error.message).toBe(`could not write cookies to port 9333 in ${VM}: no page on port 41234 with 'example.com' in its URL`)
+  })
+
+  test('any other cdp-forward failure exits 69 with its stderr', () => {
+    const forward = forwardRecorder({kind: 'exited', code: EXIT.unavailable, stderr: 'nothing answers CDP on port 41234\n'})
+    const world = makeWorld({}, {runCdpForward: forward.runCdpForward})
+
+    const error = vmErrorFrom(() => world.guest.injectSession(VM, [COOKIE], {port: 9333, url: undefined}))
+
     expect(error.exitCode).toBe(EXIT.unavailable)
-    expect(error.message).toContain("no page on port 41234 with 'example.com' in its URL")
+    expect(error.message).toBe(`could not write cookies to port 9333 in ${VM}: nothing answers CDP on port 41234`)
+  })
+
+  test('a cdp-forward that runs past its bound exits 69 and names the bound', () => {
+    const forward = forwardRecorder({kind: 'timed-out', afterMs: 155_000})
+    const world = makeWorld({}, {runCdpForward: forward.runCdpForward})
+
+    const error = vmErrorFrom(() => world.guest.injectSession(VM, [COOKIE], {port: 9333, url: undefined}))
+
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toBe(`could not write cookies to port 9333 in ${VM}: cdp-forward did not finish within 155000 ms, so vm stopped it`)
   })
 
   test('a guest port out of range exits 64 and starts no cdp-forward', () => {
-    const forward = forwardRecorder({code: 0, stderr: ''})
+    const forward = forwardRecorder({kind: 'exited', code: 0, stderr: ''})
     const world = makeWorld({}, {runCdpForward: forward.runCdpForward})
 
     const error = vmErrorFrom(() => world.guest.injectSession(VM, [COOKIE], {port: 70000, url: undefined}))

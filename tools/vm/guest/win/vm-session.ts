@@ -4,7 +4,7 @@ import {connect, createServer, type Socket} from 'node:net'
 import type {Writable} from 'node:stream'
 import {EXIT} from '../../src/config'
 import {BROWSER_LOG_PATH, CDP_VERSION_URL, CHROME_ARGS, CHROME_EXE, mcpServerArgv} from '../../src/platform/win/chrome-policy'
-import {decodeFrames, parseSessionArgv, pipePath, SESSION_ACCEPT_DEADLINE_MS, type RelayService} from '../../src/platform/win/relay-core'
+import {BROWSER_SERVER_EXIT_GRACE_MS, decodeFrames, parseSessionArgv, pipePath, SESSION_ACCEPT_DEADLINE_MS, type RelayService} from '../../src/platform/win/relay-core'
 
 // The pipe has the default descriptor, as the brief requires: the SYSTEM relay in session 0 can connect to it.
 function acceptOneClient(path: string, deadlineMs: number): Promise<Socket | undefined> {
@@ -98,8 +98,6 @@ export type BrowserPlan = {cdpVersionUrl: string; chrome: readonly string[]; ser
 const CHROME_START_DEADLINE_MS = 15_000
 const CDP_POLL_MS = 100
 const CDP_PROBE_TIMEOUT_MS = 1000
-// After the host's end frame, the server gets this long to exit on its own stdin EOF. The spike measured a clean exit.
-const SERVER_EXIT_GRACE_MS = 5000
 
 export const BROWSER_PLAN: BrowserPlan = {
   cdpVersionUrl: CDP_VERSION_URL,
@@ -161,7 +159,7 @@ function carryToServer(client: Socket, plan: BrowserPlan): Promise<number> {
     }
     const endServer = () => {
       stdin.end()
-      setTimeout(() => server.kill(), SERVER_EXIT_GRACE_MS).unref()
+      setTimeout(() => server.kill(), BROWSER_SERVER_EXIT_GRACE_MS).unref()
     }
     // A server that never started may never emit close, so the start failure settles the session itself.
     server.once('error', error => {

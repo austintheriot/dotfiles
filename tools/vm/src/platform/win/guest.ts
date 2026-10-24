@@ -10,9 +10,10 @@ import {runToExit, type RunDeps, type RunOutput} from './exec'
 import {parseGuestPath, segmentProblem, windowsPath, type GuestPath} from './guest-paths'
 import {copyFd, type Share} from './share'
 import {createTerminalTailer} from './tail'
-import {runBrowser, type HostStdio} from './chrome'
+import type {ForwardOutcome} from './cdp-forward'
+import {BROWSER_RELAY_CLOSE_TIMEOUT_MS, runBrowser, type HostStdio} from './chrome'
 import {stderrTail} from './prlctl'
-import {openRelay, RELAY_CLOSE_TIMEOUT_MS} from './relay'
+import {openRelay} from './relay'
 import {isPort} from './relay-core'
 
 export type WinGuestDeps = RunDeps & {
@@ -21,7 +22,7 @@ export type WinGuestDeps = RunDeps & {
   shareFor: (vm: string) => Share
   warn: (line: string) => void
   hostStdio: HostStdio
-  runCdpForward: (args: readonly string[], stdin: Uint8Array) => {code: number; stderr: string}
+  runCdpForward: (args: readonly string[], stdin: Uint8Array) => ForwardOutcome
 }
 
 const TRANSFER_DIR = 'xfer'
@@ -166,11 +167,14 @@ export function createWinGuest(deps: WinGuestDeps): IGuest {
       if (!isPort(target.port)) throw new VmError(`vm: the session target port must be from 1 to 65535, got ${target.port}`, EXIT.usage)
       const args = [deps.uuidOf(vm), `${target.port}`, 'import', ...(target.url === undefined ? [] : ['--url', target.url])]
       const forwarded = deps.runCdpForward(args, encoder.encode(JSON.stringify(cookies.map(toCookieParam))))
-      if (forwarded.code !== 0) throw new VmError(`vm: could not write cookies to port ${target.port} in ${vm}: ${stderrTail(forwarded.stderr).trim()}`, EXIT.unavailable)
+      const failure = `could not write cookies to port ${target.port} in ${vm}`
+      if (forwarded.kind === 'timed-out') throw new VmError(`${failure}: cdp-forward did not finish within ${forwarded.afterMs} ms, so vm stopped it`, EXIT.unavailable)
+      // The text and the 66 for "no page with that URL" match mac importCookies, so callers see one contract on both platforms.
+      if (forwarded.code !== 0) throw new VmError(`${failure}: ${stderrTail(forwarded.stderr).trim()}`, forwarded.code === EXIT.noInput ? EXIT.noInput : EXIT.unavailable)
     },
     performOs: notImplemented('performOs'),
     browser(vm) {
-      const relayDeps = {randomBytes: deps.randomBytes, closeTimeoutMs: RELAY_CLOSE_TIMEOUT_MS}
+      const relayDeps = {randomBytes: deps.randomBytes, closeTimeoutMs: BROWSER_RELAY_CLOSE_TIMEOUT_MS}
       return runBrowser(() => openRelay(deps.prlctl, deps.uuidOf(vm), {kind: 'browser'}, relayDeps), deps.hostStdio)
     }
   }

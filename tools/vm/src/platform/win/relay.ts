@@ -1,7 +1,7 @@
 import {randomBytes as cryptoRandomBytes} from 'node:crypto'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
-import {newRunId} from './exec-core'
+import {newRunId, PRLCTL_EXEC_TIMEOUT_MS} from './exec-core'
 import {readVmState} from './exec'
 import {stderrTail, type IPrlctl, type PrlExecStream} from './prlctl'
 import {isPort, parsePipeName, sessionToolArgs, type PipeName, type RelayService} from './relay-core'
@@ -12,7 +12,7 @@ export const SESSION_TOOL_PATH = 'C:\\ProgramData\\vm\\vm-session.exe'
 export const RELAY_TOOL_PATH = 'C:\\ProgramData\\vm\\vm-relay.exe'
 export const RELAY_CLOSE_TIMEOUT_MS = 5000
 
-export type Relay = {write(bytes: Uint8Array): void; readable: ReadableStream<Uint8Array>; close(): Promise<void>}
+export type Relay = {write(bytes: Uint8Array): Promise<void>; readable: ReadableStream<Uint8Array>; close(): Promise<void>}
 export type RelayDeps = {randomBytes: (count: number) => Uint8Array; closeTimeoutMs: number}
 
 const defaultDeps: RelayDeps = {randomBytes: count => new Uint8Array(cryptoRandomBytes(count)), closeTimeoutMs: RELAY_CLOSE_TIMEOUT_MS}
@@ -20,6 +20,8 @@ const defaultDeps: RelayDeps = {randomBytes: count => new Uint8Array(cryptoRando
 // The spike measured an 8.7 % flake rate on these calls. Each attempt names a fresh pipe, so a session left by a start that
 // reached the guest after all never meets the relay, and waits out its accept deadline alone.
 const SESSION_START_ATTEMPTS = 2
+// The longest openRelay can take: every session start attempt runs to the prlctl exec bound.
+export const RELAY_OPEN_BOUND_MS = SESSION_START_ATTEMPTS * PRLCTL_EXEC_TIMEOUT_MS
 
 function freshPipeName(randomBytes: (count: number) => Uint8Array): PipeName {
   const runId = newRunId(randomBytes)
@@ -108,5 +110,5 @@ export async function openRelay(prlctl: IPrlctl, uuid: string, service: RelaySer
   const abort = new AbortController()
   const life = watchRelay(prlctl.execStream(uuid, 'system', [RELAY_TOOL_PATH, pipe], abort.signal), abort, deps.closeTimeoutMs)
   const readable = guardedReadable(life)
-  return {write: bytes => life.stream.stdin.write(bytes), readable, close: closeOnce(life, readable, deps.closeTimeoutMs)}
+  return {write: async bytes => await life.stream.stdin.write(bytes), readable, close: closeOnce(life, readable, deps.closeTimeoutMs)}
 }

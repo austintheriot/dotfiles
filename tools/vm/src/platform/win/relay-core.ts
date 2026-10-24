@@ -16,6 +16,9 @@ export type RelayArgv = {ok: true; pipe: PipeName} | {ok: false; reason: string}
 export const RELAY_CONNECT_DEADLINE_MS = 15_000
 // A session whose relay never connects exits on its own, so a flaked relay start leaves no server behind.
 export const SESSION_ACCEPT_DEADLINE_MS = 30_000
+// After the host's end frame, the browser service gives the MCP server this long to exit on its own stdin EOF, then kills it.
+// The host's browser close bound is derived from it, so the guest kill always comes before the host gives up.
+export const BROWSER_SERVER_EXIT_GRACE_MS = 5000
 
 const MAX_PORT = 65535
 const PORT_TEXT = /^[1-9][0-9]{0,4}$/

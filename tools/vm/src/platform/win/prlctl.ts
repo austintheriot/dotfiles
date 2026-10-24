@@ -21,7 +21,8 @@ export type PrlSharing = {
 export type PrlUser = 'desktop' | 'system'
 export type PrlExecResult = {hostCode: number; stdout: Uint8Array; stderr: string}
 export interface IByteSink {
-  write(bytes: Uint8Array): void
+  // A promise resolves once the bytes have left vm's own buffer, so a caller can wait before it reads more input.
+  write(bytes: Uint8Array): void | Promise<void>
   end(): void
 }
 // stderr resolves to the last STDERR_TAIL_BYTES of the guest's stderr once it closes.
@@ -430,9 +431,9 @@ async function collectStderrTail(stream: ReadableStream<Uint8Array>): Promise<st
 function execDuplex(uuid: string, argv: readonly string[], signal?: AbortSignal): PrlExecStream {
   const child = spawnPrlctl(execArgs(uuid, 'system', argv), 'pipe', 'pipe', signal)
   const stdin: IByteSink = {
-    write: bytes => {
+    write: async bytes => {
       child.stdin.write(bytes)
-      void child.stdin.flush()
+      await child.stdin.flush()
     },
     end: () => void child.stdin.end()
   }

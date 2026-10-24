@@ -14,6 +14,7 @@ import {memoryBundleStore, type MemoryBundleStore} from './bundles'
 import type {Pin, ProvisionPins} from './constants'
 import type {RunOutput} from './exec'
 import {fakePrlctl, fakeVm, memoryGuest, type FakeBundle, type GuestProgram, type IFakeDisk} from './fake-prlctl'
+import {DESKTOP_USER_DEADLINE_MS, DESKTOP_USER_QUERY} from './desktop-user'
 import {DISPLAY_INPUTS} from './display'
 import {winImage, SNAPSHOT_SCRIPT, type WinImageDeps} from './image'
 import {PROMPTS_INPUTS} from './prompts'
@@ -69,6 +70,8 @@ type WorldOptions = {
   switches?: Readonly<Record<string, boolean>>
   stickySwitches?: readonly string[]
   failRestore?: boolean
+  signalDuringCopy?: boolean
+  desktopUser?: string
 }
 
 function setup(options: WorldOptions = {}) {
@@ -83,7 +86,16 @@ function setup(options: WorldOptions = {}) {
   const base = fakeVm({name: BASE, state: 'suspended', home: BASE_HOME, sharing})
   const share: Share = {hostDir: join(xferRoot, BASE), guestUnc: `\\\\Mac\\${XFER_SHARE_NAME}\\${BASE}`}
   mkdirSync(share.hostDir, {recursive: true})
-  const prlctl = fakePrlctl([base], {disk: diskOver(store, sharing), guest: memoryGuest({programs: options.programs ?? {}}), ignoreFirstSwitchSet: options.stickySwitches ?? []})
+  // Windows PowerShell answers the signed-in user query, and any other powershell.exe call goes to the test's own program.
+  const powershell: GuestProgram = call =>
+    call.argv.includes(DESKTOP_USER_QUERY)
+      ? {code: 0, stdout: encoder.encode(`${options.desktopUser ?? `PC\\${DESKTOP_USER}`}\r\n`)}
+      : (options.programs?.['powershell.exe']?.(call) ?? {code: 1, stderr: 'no powershell.exe program in this test'})
+  const prlctl = fakePrlctl([base], {
+    disk: diskOver(store, sharing),
+    guest: memoryGuest({programs: {...options.programs, 'powershell.exe': powershell}}),
+    ignoreFirstSwitchSet: options.stickySwitches ?? []
+  })
   const guestState: GuestState = {
     registry: new Map([
       ['AutoAdminLogon', '1'],
@@ -123,9 +135,17 @@ function setup(options: WorldOptions = {}) {
   const downloads = options.downloads ?? {pwsh: 'pwsh', git: 'git', node: 'node', chrome: 'chrome', ffmpeg: 'ffmpeg'}
   const deps: WinImageDeps = {
     prlctl,
-    bundles: options.failRestore === true ? {...store, renameNew: () => {
-        throw new VmError('the rename was refused', EXIT.ioErr)
-      }} : store,
+    bundles: {
+      ...store,
+      renameNew: (from, to) => {
+        if (options.failRestore === true) throw new VmError('the rename was refused', EXIT.ioErr)
+        store.renameNew(from, to)
+      },
+      copyOnWrite: (from, to) => {
+        if (options.signalDuringCopy === true) signals.deliver('SIGINT')
+        store.copyOnWrite(from, to)
+      }
+    },
     slots: slots.store,
     lockBase,
     owner: {pid: 4242, started: 'Sat Oct 24 08:00:00 2026'},
@@ -179,7 +199,8 @@ function setup(options: WorldOptions = {}) {
     baseDisk: () => store.files(BASE_HOME)?.['disk.hdd'],
     backups: () => store.directories().filter(path => path !== BASE_HOME),
     markers: () => readBaseImageState(BASE, stateFile).steps,
-    scriptsRun: () => guestState.scripts.map(run => run.body)
+    scriptsRun: () => guestState.scripts.map(run => run.body),
+    clockMs: () => time.nowMs
   }
 }
 
@@ -420,5 +441,42 @@ describe('winImage', () => {
     expect(world.signals.exits).toEqual([130])
     expect(world.logs.some(line => line.includes('the rename was refused') && line.includes(`${BASE_HOME}.backup-${process.pid}`))).toBe(true)
     expect(world.slots.files.size).toBe(0)
+  })
+
+  test('a signal during the copy of the base releases the slot and exits 130, with no copy left', async () => {
+    const world = setup({signalDuringCopy: true})
+    const thrown = await world.runStep('logon').then(
+      () => undefined,
+      (error: unknown) => error
+    )
+    expect(thrown).toBeInstanceOf(SignalExit)
+    expect(world.signals.exits).toEqual([130])
+    expect(world.slots.files.size).toBe(0)
+    expect(world.backups()).toEqual([])
+    expect(world.baseState()).toBe('suspended')
+    expect(world.scriptsRun()).toEqual([])
+  })
+
+  test('provision waits a bounded time for the signed-in desktop user, then fails with exit 69 and restores the base', async () => {
+    const world = setup({desktopUser: ''})
+    const error = await failure(() => world.runStep('provision'))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toContain('no desktop user signed in')
+    expect(world.clockMs()).toBeGreaterThanOrEqual(DESKTOP_USER_DEADLINE_MS)
+    expect(world.baseDisk()).toBe('original')
+    expect(world.markers().provision).toBeUndefined()
+  })
+
+  test('warm waits for the signed-in desktop user before it writes the secrets, and gives up with exit 69', async () => {
+    const execs: string[] = []
+    const pwsh: GuestProgram = ({argv}) => (execs.push(argv.join(' ')), {code: 0})
+    const world = setup({desktopUser: '', programs: {'C:\\Program Files\\PowerShell\\7\\pwsh.exe': pwsh}})
+    const checkout = mkdtempSync(join(tmpdir(), 'vm-win-checkout-'))
+    writeFileSync(join(checkout, 'package-lock.json'), '{}')
+    const warm = {installs: [{dir: '.', command: 'npm ci', lockfile: 'package-lock.json', required: true}], secretEnv: ['NPM_TOKEN']}
+    const error = await failure(() => world.runStep('warm', {checkout, profile: {...PROFILE, warm}}))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toContain('no desktop user signed in')
+    expect(execs.some(command => command.includes('WriteAllText'))).toBe(false)
   })
 })

@@ -150,7 +150,7 @@ async function startBrowserService(setup: {port: number; chrome: (dir: string) =
   const served = new Promise<number>(resolve =>
     listener.once('connection', client => {
       listener.close()
-      resolve(serveBrowser(client, {cdpVersionUrl, chrome: setup.chrome(dir), server: [process.execPath, '-e', FAKE_MCP, cdpVersionUrl], chromeDeadlineMs: 10_000, serverLog: undefined}))
+      resolve(serveBrowser(client, {cdpVersionUrl, chrome: setup.chrome(dir), server: [process.execPath, '-e', FAKE_MCP, cdpVersionUrl], chromeDeadlineMs: 10_000, serverLog: undefined, serverCwd: undefined}))
     })
   )
   const relay = Bun.spawn([process.execPath, RELAY_TOOL, PIPE], {cwd: dir, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe'})

@@ -1,5 +1,8 @@
 import {describe, expect, test} from 'bun:test'
 import type {Pin} from './constants'
+import {BROWSER_PLAN} from '../../../guest/win/vm-session'
+import {CHROME_ARGS, DESKTOP_WRITABLE_DIRS} from './chrome-policy'
+import {psLiteral} from './exec-core'
 import {bootstrapScript, PWSH_INSTALL_FILE, pwshInstallScript} from './provision'
 
 const UNC = '\\\\Mac\\vm-xfer\\pr-qa-base-win-1'
@@ -29,5 +32,19 @@ describe('the provision bootstrap', () => {
 
   test('the bootstrap limits C:\\ProgramData\\vm to read and run for Users', () => {
     expect(bootstrapScript(UNC, PWSH)).toContain("icacls 'C:\\ProgramData\\vm' /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' 'Users:(OI)(CI)RX'")
+  })
+
+  test('every path a desktop-user process writes under C:\\ProgramData\\vm lies in a folder the bootstrap grants to that user', () => {
+    const inside = (path: string) => DESKTOP_WRITABLE_DIRS.some(dir => path.toLowerCase() === dir.toLowerCase() || path.toLowerCase().startsWith(`${dir.toLowerCase()}\\`))
+    const flagValue = (args: readonly string[], flag: string) => args.find(arg => arg.startsWith(`${flag}=`))?.slice(flag.length + 1) ?? ''
+    const outputDir = BROWSER_PLAN.server[BROWSER_PLAN.server.indexOf('--output-dir') + 1] ?? ''
+    const written = [flagValue(CHROME_ARGS, '--user-data-dir'), outputDir, BROWSER_PLAN.serverLog ?? '', BROWSER_PLAN.serverCwd ?? '']
+    expect(written.filter(path => !inside(path))).toEqual([])
+  })
+
+  test('the bootstrap grants the desktop user Modify on exactly the writable folders', () => {
+    const grantLine = bootstrapScript(UNC, PWSH).split('\n').find(line => line.startsWith('foreach ($vmFolder in')) ?? ''
+    expect(grantLine).toBe(`foreach ($vmFolder in @(${DESKTOP_WRITABLE_DIRS.map(psLiteral).join(', ')})) {`)
+    expect(bootstrapScript(UNC, PWSH)).toContain("icacls $vmFolder /grant:r ($vmUser + ':(OI)(CI)M')")
   })
 })

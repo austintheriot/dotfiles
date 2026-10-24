@@ -4,12 +4,13 @@ import {EXIT} from '../../config'
 import {VmError} from '../../errors'
 import type {StepInputs} from '../../image/steps'
 import {GUEST_FFMPEG_PATH} from './capture-core'
-import {BROWSER_OUTPUT_DIR, CHROME_PROFILE_DIR, NODE_EXE, PLAYWRIGHT_MCP_CLI} from './chrome-policy'
+import {DESKTOP_WRITABLE_DIRS, NODE_EXE, PLAYWRIGHT_MCP_CLI} from './chrome-policy'
 import {PLAYWRIGHT_MCP_VERSION, type Pin, type ProvisionPins, type UnverifiedPin} from './constants'
 import {LAUNCHER_PATH} from './exec'
 import type {BuiltWinTool, WinToolName} from './guest-tools'
 import type {IPrlctl, PrlChange, PrlSharing} from './prlctl'
 import {XFER_SHARE_NAME, type Share} from './share'
+import {waitForDesktopUser} from './desktop-user'
 import {psLiteral} from './exec-core'
 import {runChecked, type IStepGuest} from './step-guest'
 
@@ -66,13 +67,13 @@ async function fetchPin(deps: ProvisionDeps, pin: Pin | UnverifiedPin, dir: stri
 }
 
 // The elevated launcher runs from this folder, so Users may read and run here but not write: a warm install runs npm
-// lifecycle scripts with the standard token. Chrome, run by the desktop user, writes only its own two folders.
+// lifecycle scripts with the standard token. The desktop user writes only in DESKTOP_WRITABLE_DIRS.
 const lockDownToolsDir = (): string[] => [
   `icacls ${psLiteral(GUEST_TOOLS_DIR)} /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' 'Users:(OI)(CI)RX' | Out-Null`,
   `if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('vm: icacls could not limit ${GUEST_TOOLS_DIR}'); exit ${EXIT.unavailable} }`,
   '$vmUser = (Get-CimInstance Win32_ComputerSystem).UserName',
   `if (-not $vmUser) { [Console]::Error.WriteLine('vm: no desktop user is signed in to own the Chrome folders'); exit ${EXIT.unavailable} }`,
-  `foreach ($vmFolder in @(${psLiteral(CHROME_PROFILE_DIR)}, ${psLiteral(BROWSER_OUTPUT_DIR)})) {`,
+  `foreach ($vmFolder in @(${DESKTOP_WRITABLE_DIRS.map(psLiteral).join(', ')})) {`,
   '  New-Item -ItemType Directory -Force -Path $vmFolder | Out-Null',
   "  icacls $vmFolder /grant:r ($vmUser + ':(OI)(CI)M') | Out-Null",
   `  if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('vm: icacls could not give the desktop user ' + $vmFolder); exit ${EXIT.unavailable} }`,
@@ -177,6 +178,7 @@ export async function provisionStep(deps: ProvisionDeps, uuid: string, share: Sh
     for (const pin of [deps.pins.pwsh, deps.pins.git, deps.pins.node, deps.pins.chrome, deps.pins.ffmpeg]) await fetchPin(deps, pin, dir)
     writeFileSync(join(dir, PWSH_INSTALL_FILE), pwshInstallScript(share.guestUnc, deps.pins.pwsh))
     writeFileSync(join(dir, BOOTSTRAP_FILE), bootstrapScript(share.guestUnc, deps.pins.pwsh))
+    await waitForDesktopUser(deps, uuid)
     bootstrap(deps, uuid, share)
     await waitForPwsh(deps, join(dir, PWSH_EXIT_FILE))
     runChecked(guest, {body: installScript(share.guestUnc, deps.pins), token: 'elevated', cwd: 'home', timeoutMs: INSTALL_TIMEOUT_MS}, 'installing the pinned tools')

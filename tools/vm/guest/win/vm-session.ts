@@ -3,7 +3,7 @@ import {closeSync, openSync} from 'node:fs'
 import {connect, createServer, type Socket} from 'node:net'
 import type {Writable} from 'node:stream'
 import {EXIT} from '../../src/config'
-import {BROWSER_LOG_PATH, CDP_VERSION_URL, CHROME_ARGS, CHROME_EXE, mcpServerArgv} from '../../src/platform/win/chrome-policy'
+import {BROWSER_LOG_PATH, BROWSER_SERVER_CWD, CDP_VERSION_URL, CHROME_ARGS, CHROME_EXE, mcpServerArgv} from '../../src/platform/win/chrome-policy'
 import {BROWSER_SERVER_EXIT_GRACE_MS, decodeFrames, parseSessionArgv, pipePath, SESSION_ACCEPT_DEADLINE_MS, type RelayService} from '../../src/platform/win/relay-core'
 import {serveInput, windowsInputSystem} from './input-service'
 
@@ -93,7 +93,7 @@ function carryToPort(client: Socket, port: number): Promise<number> {
 }
 
 // chrome and server are full argv lists, program first. serverLog receives the server's stderr, when the session can open it.
-export type BrowserPlan = {cdpVersionUrl: string; chrome: readonly string[]; server: readonly string[]; chromeDeadlineMs: number; serverLog: string | undefined}
+export type BrowserPlan = {cdpVersionUrl: string; chrome: readonly string[]; server: readonly string[]; chromeDeadlineMs: number; serverLog: string | undefined; serverCwd: string | undefined}
 
 // The spike measured CDP up 220 ms after the Chrome start. The bound only ends the wait for a Chrome that never opens the port.
 const CHROME_START_DEADLINE_MS = 15_000
@@ -105,7 +105,8 @@ export const BROWSER_PLAN: BrowserPlan = {
   chrome: [CHROME_EXE, ...CHROME_ARGS],
   server: mcpServerArgv(),
   chromeDeadlineMs: CHROME_START_DEADLINE_MS,
-  serverLog: BROWSER_LOG_PATH
+  serverLog: BROWSER_LOG_PATH,
+  serverCwd: BROWSER_SERVER_CWD
 }
 
 const cdpAnswers = (url: string): Promise<boolean> => fetch(url, {signal: AbortSignal.timeout(CDP_PROBE_TIMEOUT_MS)}).then(response => response.ok, () => false)
@@ -145,7 +146,7 @@ function carryToServer(client: Socket, plan: BrowserPlan): Promise<number> {
   return new Promise(resolve => {
     const [program = '', ...args] = plan.server
     const log = openServerLog(plan.serverLog)
-    const server = spawn(program, args, {stdio: ['pipe', 'pipe', log], windowsHide: true})
+    const server = spawn(program, args, {stdio: ['pipe', 'pipe', log], windowsHide: true, ...(plan.serverCwd === undefined ? {} : {cwd: plan.serverCwd})})
     if (typeof log === 'number') closeSync(log)
     const exited = new Promise<number>(settle => server.once('close', code => settle(code ?? EXIT.unavailable)))
     const fail = (reason: string) => {

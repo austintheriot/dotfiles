@@ -122,7 +122,7 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
       }
       case 'warm':
         if (warm === undefined) throw new VmError('the warm step needs a checkout and a warm step in the vm profile', EXIT.usage)
-        return plain(async ({base, uuid, guest}) => done(warmStep(deps, base, uuid, guest, warm, request.profile.worktreePaths)))
+        return plain(async ({base, uuid, guest}) => done(await warmStep(deps, base, uuid, guest, warm, request.profile.worktreePaths)))
       default:
         return step satisfies never
     }
@@ -196,41 +196,45 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
     return failure instanceof VmError ? failure : new VmError(errorText(failure), EXIT.software, {cause: failure})
   }
 
-  // The process ends inside the signal listener, so no finally below it runs: the listener restores the base and frees
-  // the slot itself. The flock ends with the process.
+  // The process ends inside the signal listener, so no finally below it runs: the listener frees the slot itself, and
+  // restores the base once the copy exists. It goes in before the copy, so a signal during the copy still frees the slot.
+  // The flock ends with the process.
   const steppedBase = async (base: string, step: WinStep, definition: StepDefinition, releaseSlot: () => void): Promise<void> => {
-    const vm = findBase(base)
-    const backup = backupBundlePath(vm.home, process.pid)
-    deps.bundles.copyOnWrite(vm.home, backup)
-    const interrupted = {restored: false}
+    const progress: {copy: {vm: PrlVm; backup: string} | undefined; interrupted: boolean} = {copy: undefined, interrupted: false}
     const stopListening = onTeardownSignal(deps.signals, () => {
-      interrupted.restored = true
+      progress.interrupted = true
       try {
-        restore(vm, backup)
+        if (progress.copy !== undefined) restore(progress.copy.vm, progress.copy.backup)
       } catch (restoreError) {
-        deps.log(restoreFailure(base, backup, restoreError))
+        if (progress.copy !== undefined) deps.log(restoreFailure(base, progress.copy.backup, restoreError))
       } finally {
         releaseSlot()
       }
     })
     try {
-      await boot(vm, definition)
-      await deps.signals.checkpoint()
-      const share = deps.share(base)
-      const guest = deps.guest(vm.uuid, share)
-      const outcome = await definition.run({base, uuid: vm.uuid, share, guest})
-      await deps.signals.checkpoint()
-      checkQuiescent(base, guest)
-      deps.prlctl.suspend(vm.uuid)
-      if (outcome.kind === 'done') recordMarker(base, step, {at: deps.now().toISOString(), inputs: outcome.inputs}, deps.stateFile)
-      else deps.log(`skipping ${step}: ${outcome.reason}`)
-    } catch (error) {
-      if (interrupted.restored) throw error
-      throw restoreAfter(base, vm, backup, error)
+      const vm = findBase(base)
+      const backup = backupBundlePath(vm.home, process.pid)
+      deps.bundles.copyOnWrite(vm.home, backup)
+      progress.copy = {vm, backup}
+      try {
+        await boot(vm, definition)
+        await deps.signals.checkpoint()
+        const share = deps.share(base)
+        const guest = deps.guest(vm.uuid, share)
+        const outcome = await definition.run({base, uuid: vm.uuid, share, guest})
+        await deps.signals.checkpoint()
+        checkQuiescent(base, guest)
+        deps.prlctl.suspend(vm.uuid)
+        if (outcome.kind === 'done') recordMarker(base, step, {at: deps.now().toISOString(), inputs: outcome.inputs}, deps.stateFile)
+        else deps.log(`skipping ${step}: ${outcome.reason}`)
+      } catch (error) {
+        if (progress.interrupted) throw error
+        throw restoreAfter(base, vm, backup, error)
+      }
+      deps.bundles.remove(backup)
     } finally {
       stopListening()
     }
-    deps.bundles.remove(backup)
   }
 
   const withSlot = async (base: string, step: WinStep, body: (releaseSlot: () => void) => Promise<void>): Promise<void> => {

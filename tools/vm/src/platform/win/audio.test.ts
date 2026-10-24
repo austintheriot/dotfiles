@@ -1,9 +1,8 @@
-import {psLiteral as audioPsLiteral} from './audio'
-import {psLiteral} from './exec-core'
 import {describe, expect, test} from 'bun:test'
 import type {Audio} from '../../lease'
 import {loopbackDeviceScript, LOOPBACK_INPUT_NAME, MIC_CONSENT_KEYS, micAccessScript, micChanges, HOST_SOUND_DEVICE} from './audio'
-import type {CommandBody} from './exec-core'
+import {psLiteral as audioPsLiteral} from './audio'
+import {psLiteral, type CommandBody} from './exec-core'
 import {isolationDecision, type SharingReadBack} from './isolation'
 import type {PrlChange} from './prlctl'
 

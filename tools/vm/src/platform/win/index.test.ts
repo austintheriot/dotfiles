@@ -154,7 +154,7 @@ describe('the win doctor facts', () => {
       world.mark('pr-qa-base-win-1', 'warm', {at: '2026-10-21T11:00:00Z', inputs: {}})
       const facts = world.platform.doctorFacts()
       const bases = facts.platform === 'win' && !('error' in facts.facts.bases) ? facts.facts.bases : []
-      expect(bases.map(base => [base.slot, base.state, base.suspendedDays, base.activation])).toEqual([[1, 'suspended', 3, 'unknown']])
+      expect(bases.map(base => [base.slot, base.state, base.suspendedDays, base.activation])).toEqual([[1, 'suspended', 3, 'not-running']])
     })
   })
 

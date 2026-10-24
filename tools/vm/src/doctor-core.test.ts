@@ -335,7 +335,7 @@ describe('the ffmpeg 7.0 or later row', () => {
 })
 
 describe('diagnose for Windows', () => {
-  const winBase = {slot: 1, exists: true, state: 'suspended' as const, suspendedDays: 2, activation: 'activated' as const, isolation: {ok: true as const}, loopbackDriver: 'present' as const}
+  const winBase = {slot: 1, exists: true, state: 'suspended' as const, suspendedDays: 2, activation: 'not-running' as const, isolation: {ok: true as const}, loopbackDriver: 'present' as const}
   const winHealthy: WinHostFacts = {
     parallels: {version: '27.0.3', edition: 'pro'},
     bases: [winBase],
@@ -381,13 +381,21 @@ describe('diagnose for Windows', () => {
     expect(row({...winHealthy, bases: [{...winBase, activation: 'unknown'}]}, 'activation of win base 1')?.ok).toBe(false)
   })
 
-  test('a base that an image step holds reports activation busy, with the fix to run doctor again later', () => {
-    expect(row({...winHealthy, bases: [{...winBase, activation: 'busy'}]}, 'activation of win base 1')).toMatchObject({
-      ok: false,
-      detail: 'busy: an image step holds the base, so vm did not query it',
-      fix: 'run vm doctor again when the image step finishes',
-      exit: EXIT.tempFail
+  test('a base that an image step holds gives a note, not a failure', () => {
+    expect(row({...winHealthy, bases: [{...winBase, state: 'running', activation: 'busy'}]}, 'activation of win base 1')).toEqual({
+      name: 'activation of win base 1',
+      ok: true,
+      detail: 'not checked: an image step holds the base',
+      fix: 'run vm doctor again when the image step finishes'
     })
+  })
+
+  test('a licensed capacity gives a suspended base a note, because doctor queries only a running base', () => {
+    expect(row({...winHealthy, bases: [{...winBase, activation: 'not-running'}]}, 'activation of win base 1')).toMatchObject({ok: true, detail: 'not checked: base not running'})
+  })
+
+  test('a licensed capacity fails a running base whose query says not activated', () => {
+    expect(row({...winHealthy, bases: [{...winBase, state: 'running', activation: 'not-activated'}]}, 'activation of win base 1')).toMatchObject({ok: false, exit: EXIT.noInput})
   })
 
   test('a missing pf anchor fails with the fix vm setup network', () => {

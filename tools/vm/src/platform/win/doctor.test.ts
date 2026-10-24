@@ -40,7 +40,7 @@ const facts = (overrides: Partial<WinDoctorDeps> = {}): WinHostFacts => {
 
 describe('winDoctorFacts', () => {
   test('reads a suspended base with its isolation and driver marker, and does not query its activation', () => {
-    expect(basesOf(facts())).toEqual([{slot: 1, exists: true, state: 'suspended', suspendedDays: 3, activation: 'unknown', isolation: {ok: true}, loopbackDriver: 'present'}])
+    expect(basesOf(facts())).toEqual([{slot: 1, exists: true, state: 'suspended', suspendedDays: 3, activation: 'not-running', isolation: {ok: true}, loopbackDriver: 'present'}])
   })
 
   test('queries a running base under its base lock and releases the lock after the query', () => {

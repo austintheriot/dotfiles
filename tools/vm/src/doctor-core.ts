@@ -25,8 +25,9 @@ export type MacHostFacts = {
   sessionStored: boolean
 }
 
-// busy means an image step holds the base lock, so doctor did not run the query in the base.
-export type WinActivation = 'activated' | 'not-activated' | 'unknown' | 'busy'
+// Doctor queries only a running base. not-running and busy mean it did not query: the base was not running, or an image step
+// held the base lock. unknown means it queried a running base and got no answer.
+export type WinActivation = 'activated' | 'not-activated' | 'unknown' | 'busy' | 'not-running'
 
 // not-pinned means the build pins no loopback driver, so no base can hold one.
 export type WinBaseFacts = {
@@ -175,7 +176,8 @@ const ACTIVATION_DETAIL: Record<WinActivation, string> = {
   activated: 'activated',
   'not-activated': 'not activated',
   unknown: 'could not read the activation state',
-  busy: 'busy: an image step holds the base, so vm did not query it'
+  busy: 'not checked: an image step holds the base',
+  'not-running': 'not checked: base not running'
 }
 
 function activationCheck(base: WinBaseFacts, capacity: WinCapacity): Check {
@@ -183,7 +185,8 @@ function activationCheck(base: WinBaseFacts, capacity: WinCapacity): Check {
   const detail = ACTIVATION_DETAIL[base.activation]
   const fix = 'activate Windows in the base by hand, then run vm doctor again'
   if (capacity.kind === 'unlicensed') return {name, ok: true, detail: `${detail} (the profile has no Windows licenses, so vm runs unlicensed)`, fix}
-  if (base.activation === 'busy') return check(name, false, detail, 'run vm doctor again when the image step finishes', EXIT.tempFail)
+  if (base.activation === 'busy') return {name, ok: true, detail, fix: 'run vm doctor again when the image step finishes'}
+  if (base.activation === 'not-running') return {name, ok: true, detail, fix: 'start the base, then run vm doctor again'}
   return check(name, base.activation === 'activated', detail, fix, EXIT.noInput)
 }
 

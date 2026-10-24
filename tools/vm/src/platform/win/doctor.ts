@@ -55,7 +55,7 @@ function loopbackOf(deps: WinDoctorDeps, base: string): WinBaseFacts['loopbackDr
 }
 
 function activationOf(deps: WinDoctorDeps, vm: PrlVm): WinActivation {
-  if (vm.state !== 'running') return 'unknown'
+  if (vm.state !== 'running') return 'not-running'
   const release = deps.tryLockBase(vm.name)
   if (release === undefined) return 'busy'
   try {

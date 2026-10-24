@@ -340,7 +340,7 @@ describe('diagnose for Windows', () => {
     parallels: {version: '27.0.3', edition: 'pro'},
     bases: [winBase],
     capacity: {kind: 'licensed', count: 1},
-    networkReady: true,
+    network: {ready: true},
     tools: {built: true, stale: false}
   }
   const diagnoseWin = (win: WinHostFacts) =>
@@ -398,8 +398,17 @@ describe('diagnose for Windows', () => {
     expect(row({...winHealthy, bases: [{...winBase, state: 'running', activation: 'not-activated'}]}, 'activation of win base 1')).toMatchObject({ok: false, exit: EXIT.noInput})
   })
 
-  test('a missing pf anchor fails with the fix vm setup network', () => {
-    expect(row({...winHealthy, networkReady: false}, 'pf anchor')).toMatchObject({ok: false, fix: 'vm setup network', exit: EXIT.unavailable})
+  test('a missing pf anchor fails with its reason and the fix vm setup network', () => {
+    const network = {ready: false as const, cause: 'not-loaded' as const, reason: 'pf is not enabled'}
+    expect(row({...winHealthy, network}, 'pf anchor')).toMatchObject({ok: false, detail: 'pf is not enabled', fix: 'vm setup network', exit: EXIT.unavailable})
+  })
+
+  test('a pf state that vm cannot read without root fails with that reason, and its fix does not send the person to vm setup network', () => {
+    const network = {ready: false as const, cause: 'no-root' as const, reason: 'vm cannot read the pf state without root'}
+    const pf = row({...winHealthy, network}, 'pf anchor')
+    expect(pf).toMatchObject({ok: false, detail: 'vm cannot read the pf state without root', exit: EXIT.unavailable})
+    expect(pf?.fix).not.toContain('vm setup network')
+    expect(pf?.fix).toContain('network status service')
   })
 
   test('an enabled clipboard on a base fails its isolation row and names the clipboard', () => {
@@ -437,7 +446,7 @@ describe('diagnose for Windows', () => {
   })
 
   test('a failed source read gives a failed row that names the error', () => {
-    const win: WinHostFacts = {...winHealthy, parallels: {error: 'no prlctl'}, networkReady: {error: 'pfctl denied'}, tools: {error: 'hash failed'}}
+    const win: WinHostFacts = {...winHealthy, parallels: {error: 'no prlctl'}, network: {error: 'pfctl denied'}, tools: {error: 'hash failed'}}
     expect(diagnoseWin(win).filter(check => !check.ok).map(check => [check.name, check.detail])).toEqual([
       ['Parallels', 'could not read the Parallels version and edition: no prlctl'],
       ['pf anchor', 'could not read the pf anchor: pfctl denied'],
@@ -449,7 +458,7 @@ describe('diagnose for Windows', () => {
     const broken: WinHostFacts = {
       ...winHealthy,
       parallels: {version: '26.0.0', edition: 'standard'},
-      networkReady: false,
+      network: {ready: false, cause: 'not-loaded', reason: 'pf is not enabled'},
       tools: {built: false, stale: false},
       bases: [{...winBase, activation: 'not-activated', isolation: {ok: false, enabled: ['x']}, loopbackDriver: 'missing'}, {...winBase, slot: 2, exists: false}]
     }
@@ -463,7 +472,7 @@ describe('diagnose for Windows', () => {
     const broken: WinHostFacts = {
       ...winHealthy,
       parallels: {version: '', edition: 'missing'},
-      networkReady: false,
+      network: {ready: false, cause: 'not-loaded', reason: 'pf is not enabled'},
       tools: {built: false, stale: false},
       bases: [{...winBase, activation: 'not-activated', isolation: {ok: false, enabled: ['x']}, loopbackDriver: 'missing'}]
     }

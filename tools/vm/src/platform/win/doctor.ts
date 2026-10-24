@@ -1,5 +1,5 @@
 import {slotCount, type WinCapacity} from '../../admission'
-import type {Readable, WinActivation, WinBaseFacts, WinHostFacts} from '../../doctor-core'
+import type {NetworkStatus, Readable, WinActivation, WinBaseFacts, WinHostFacts} from '../../doctor-core'
 import {errorText} from '../../errors'
 import type {BaseImageState} from '../../image/steps'
 import {baseName} from '../../naming'
@@ -11,7 +11,7 @@ export type WinDoctorDeps = {
   prlctl: IPrlctl
   capacity: WinCapacity
   parallels: () => Extract<WinHostFacts['parallels'], {version: string}>
-  networkReady: () => boolean
+  networkStatus: () => NetworkStatus
   tools: () => Extract<WinHostFacts['tools'], {built: boolean}>
   // Runs only in a running base, under its base lock. Undefined when the guest cannot answer.
   activation: (vm: PrlVm) => boolean | undefined
@@ -92,7 +92,7 @@ export function winDoctorFacts(deps: WinDoctorDeps): PlatformFacts {
         return slots.map(slot => baseFacts(deps, slot, vms))
       }),
       capacity: deps.capacity,
-      networkReady: readOf(deps.networkReady),
+      network: readOf(deps.networkStatus),
       tools: readOf(deps.tools)
     }
   }

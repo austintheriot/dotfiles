@@ -2,7 +2,7 @@ import {describe, expect, test} from 'bun:test'
 import {EXIT} from '../src/config'
 import {vmErrorFrom} from '../src/test-support/vm-error'
 import {fakePfHost} from '../src/platform/win/fake-pf-host'
-import {expectedAnchor, networkReady} from '../src/platform/win/network-check'
+import {expectedAnchor, networkStatus} from '../src/platform/win/network-check'
 import {ANCHOR_FILE, ANCHOR_PATH} from '../src/platform/win/pf'
 import {setupNetwork} from './win-network'
 
@@ -23,7 +23,16 @@ describe('vm setup network', () => {
     expect(host.files().get(ANCHOR_FILE)).toBe(expected)
     expect(host.anchor(ANCHOR_PATH)).toBe(expected)
     expect(host.enabled()).toBe(true)
-    expect(networkReady(host.runner)).toBe(true)
+    expect(networkStatus(host.runner, ROOT).ready).toBe(true)
+  })
+
+  test('says what it did, and says that vm up win and vm doctor, as a normal user, still cannot check the rules', () => {
+    const {run} = world()
+    const printed = run()
+    expect(printed).toContain(`loaded ${ANCHOR_FILE} into the pf anchor ${ANCHOR_PATH}`)
+    expect(printed).toContain('enabled pf')
+    expect(printed).toContain('cannot read pf without root')
+    expect(printed).toContain('vm up win still exits 78')
   })
 
   test('without a terminal it refuses with the usage code and changes nothing', () => {

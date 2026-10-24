@@ -1,8 +1,12 @@
+import type {NetworkStatus} from '../../doctor-core'
 import {errorText} from '../../errors'
 import {run, type Runner} from '../../proc'
 import {ANCHOR_PATH, anchorMatches, parseInterfaces, parseSharedNetwork, pfRules, renderPfAnchor, sharedNetworkFacts} from './pf'
 
-export type NetworkStatus = {ready: true} | {ready: false; reason: string}
+const ROOT_UID = 0
+// /dev/pf is root-only (Task 11), so vm as a normal user cannot read the anchor at all. The status service is parked
+// until the owner's bridge101 probe answers.
+export const NO_ROOT_REASON = `vm cannot read the pf state without root, so it cannot check the pf anchor ${ANCHOR_PATH}. That check needs the network status service, which is pending`
 
 const COMMAND_TIMEOUT_MS = 10_000
 
@@ -22,19 +26,20 @@ export function expectedAnchor(runner: Runner = run): string {
 
 function readStatus(runner: Runner): NetworkStatus {
   const info = output(runner, ['pfctl', '-s', 'info'])
-  if (!/^Status: Enabled\b/m.test(info)) return {ready: false, reason: 'pf is not enabled'}
+  if (!/^Status: Enabled\b/m.test(info)) return {ready: false, cause: 'not-loaded', reason: 'pf is not enabled'}
   const loaded = output(runner, ['pfctl', '-a', ANCHOR_PATH, '-sr'])
-  if (!anchorMatches(loaded, expectedAnchor(runner))) return {ready: false, reason: `the pf anchor ${ANCHOR_PATH} does not hold the rules for this host`}
+  if (!anchorMatches(loaded, expectedAnchor(runner))) return {ready: false, cause: 'not-loaded', reason: `the pf anchor ${ANCHOR_PATH} does not hold the rules for this host`}
   return {ready: true}
 }
 
+const currentUid = (): number => process.getuid?.() ?? -1
+
 // Fails closed: a host fact or a pfctl read that fails gives "not ready", with the failure as the reason.
-export function networkStatus(runner: Runner = run): NetworkStatus {
+export function networkStatus(runner: Runner = run, uid: number = currentUid()): NetworkStatus {
+  if (uid !== ROOT_UID) return {ready: false, cause: 'no-root', reason: NO_ROOT_REASON}
   try {
     return readStatus(runner)
   } catch (error) {
-    return {ready: false, reason: errorText(error)}
+    return {ready: false, cause: 'not-loaded', reason: errorText(error)}
   }
 }
-
-export const networkReady = (runner: Runner = run): boolean => networkStatus(runner).ready

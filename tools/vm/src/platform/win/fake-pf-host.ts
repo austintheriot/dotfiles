@@ -50,7 +50,7 @@ export type FakePfHost = {
 
 const result = (code: number, stdout = '', stderr = ''): RunResult => ({code, stdout, stderr})
 
-// A model of the host commands vm setup network and networkReady use. pfctl -sr prints what -f loaded, unchanged.
+// A model of the host commands vm setup network and networkStatus use. pfctl -sr prints what -f loaded, unchanged.
 export function fakePfHost(setup: {root: boolean; enabled?: boolean; anchors?: Record<string, string>; sharedInfo?: string; interfaces?: string}): FakePfHost {
   const files = new Map<string, string>()
   const anchors = new Map<string, string>(Object.entries(setup.anchors ?? {}))

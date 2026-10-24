@@ -22,7 +22,11 @@ export function setupNetwork(host: SetupNetworkHost): string {
   host.writeFile(ANCHOR_FILE, rules)
   pfctl(host.runner, ['-a', ANCHOR_PATH, '-f', ANCHOR_FILE])
   pfctl(host.runner, ['-E'])
-  const status = networkStatus(host.runner)
+  const status = networkStatus(host.runner, host.uid)
   if (!status.ready) throw new VmError(`vm loaded ${ANCHOR_FILE}, but the check after the load failed: ${status.reason}`, EXIT.unavailable)
-  return `loaded ${ANCHOR_FILE} into the pf anchor ${ANCHOR_PATH}:\n${rules}`
+  return [
+    `loaded ${ANCHOR_FILE} into the pf anchor ${ANCHOR_PATH} and enabled pf. The read-back as root matches the rules for this host:`,
+    rules,
+    'vm up win and vm doctor run as your user, which cannot read pf without root. Until the network status service exists, vm up win still exits 78 and vm doctor shows the pf anchor row as failed.'
+  ].join('\n')
 }

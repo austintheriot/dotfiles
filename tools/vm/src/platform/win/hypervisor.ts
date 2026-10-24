@@ -5,6 +5,7 @@ import {parseVmName} from '../../naming'
 import type {HypervisorVm, StopOutcome} from '../../vm-types'
 import type {IHypervisor} from '../types'
 import {partialBundlePath, type IBundleStore} from './bundles'
+import type {NetworkStatus} from '../../doctor-core'
 import type {Audio} from '../../lease'
 import {micChanges} from './audio'
 import {waitForDesktopUser} from './desktop-user'
@@ -27,7 +28,7 @@ export type WinHypervisorDeps = {
   probe: (uuid: string) => IGuestProbe
   clock: () => number
   sleep: (ms: number) => Promise<void>
-  networkReady: () => boolean
+  networkStatus: () => NetworkStatus
 }
 
 // Task 2 measured new prlctl exec calls failing for about 7 s after resume, and Parallels correcting the guest clock
@@ -220,7 +221,12 @@ export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
   const requireIsolated = (vm: PrlVm, mic: Audio['mic']) => {
     const decision = isolationDecision(prlctl.sharing(vm.uuid), {shareName: TRANSFER_SHARE, mic})
     if (!decision.ok) throw new VmError(`${vm.name} has host sharing turned on, so vm did not start it: ${decision.enabled.join(', ')}. Run vm image build win to isolate the base again`, EXIT.config)
-    if (!deps.networkReady()) throw new VmError(`the pf rules that keep Windows guests off this Mac and the local network are not loaded, so vm did not start ${vm.name}. Run: sudo vm setup network`, EXIT.config)
+    const network = deps.networkStatus()
+    if (!network.ready)
+      throw new VmError(
+        `vm cannot confirm the pf rules that keep Windows guests off this Mac and the local network, so vm did not start ${vm.name}: ${network.reason}${network.cause === 'not-loaded' ? '. Run: sudo vm setup network' : ''}`,
+        EXIT.config
+      )
   }
 
   // prlctl set refuses a suspended VM, so only a stopped clone gets the microphone of the lease before its start. A device

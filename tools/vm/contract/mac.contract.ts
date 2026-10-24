@@ -33,18 +33,18 @@ const exec = (command: string, stdin?: Uint8Array) => runVm(vmArgs('exec', targe
 const shellQuote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const DROP_ROOT = dropRootFor(HOME)
-const pulledPath = (name: string) => join(DROP_ROOT, RESERVED_VM, name)
+const pulledPath = (name: string) => join(DROP_ROOT, RESERVED_VM.mac, name)
 const CLOCK_SLACK_SECONDS = 0.25
 const RENDER_FRAME_SLACK_SECONDS = 0.2
 
 describe.skipIf(skipReason !== undefined)('mac contract: lifecycle', () => {
   test('up then down leaves no VM and no lease', async () => {
     await withVm(target, async () => {
-      expect(tartHasVm(RESERVED_VM)).toBe(true)
-      expect(leaseFileExists()).toBe(true)
+      expect(tartHasVm(RESERVED_VM.mac)).toBe(true)
+      expect(leaseFileExists(target)).toBe(true)
     })
-    expect(tartHasVm(RESERVED_VM)).toBe(false)
-    expect(leaseFileExists()).toBe(false)
+    expect(tartHasVm(RESERVED_VM.mac)).toBe(false)
+    expect(leaseFileExists(target)).toBe(false)
   })
 
   test('vm list --json prints the running VM as a mac row of one data object', async () => {
@@ -53,8 +53,8 @@ describe.skipIf(skipReason !== undefined)('mac contract: lifecycle', () => {
       expect(listed.code).toBe(0)
       const parsed = ListOutput.safeParse(JSON.parse(decode(listed.stdout)))
       expect(parsed.success).toBe(true)
-      const row = parsed.success ? parsed.data.data.find(entry => entry.name === RESERVED_VM) : undefined
-      expect(row).toEqual({name: RESERVED_VM, platform: 'mac', pr: CONTRACT_PR, state: 'running', lease: 'owned', audio: {mic: 'none', access: 'prompt'}, owner: expect.anything()})
+      const row = parsed.success ? parsed.data.data.find(entry => entry.name === RESERVED_VM.mac) : undefined
+      expect(row).toEqual({name: RESERVED_VM.mac, platform: 'mac', pr: CONTRACT_PR, state: 'running', lease: 'owned', audio: {mic: 'none', access: 'prompt'}, owner: expect.anything()})
     })
   })
 
@@ -145,7 +145,7 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
   })
 
   test('push from the inbox then pull back returns the same bytes', async () => {
-    const inbox = inboxDir(RESERVED_VM)
+    const inbox = inboxDir(RESERVED_VM.mac)
     mkdirSync(inbox, {recursive: true})
     const sent = crypto.getRandomValues(new Uint8Array(256 * 1024))
     writeFileSync(join(inbox, 'contract-push.bin'), sent)
@@ -173,12 +173,12 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
   test('pull --to exits 64 and names the drop path', async () => {
     const pulled = await runVm(vmArgs('pull', target, ['/etc/hosts', '--to', PULL_DIR]))
     expect(pulled.code).toBe(EXIT.usage)
-    expect(pulled.stderr).toContain(`It writes the file to ${join(DROP_ROOT, RESERVED_VM, 'hosts')}`)
+    expect(pulled.stderr).toContain(`It writes the file to ${join(DROP_ROOT, RESERVED_VM.mac, 'hosts')}`)
   })
 
   test('a 3 second recording step becomes an MP4 with one video stream', async () => {
     const step = 'contract-step'
-    const output = join(PULL_DIR, `${RESERVED_VM}-step-${step}.mp4`)
+    const output = join(PULL_DIR, `${RESERVED_VM.mac}-step-${step}.mp4`)
     try {
       const beforeStart = Date.now()
       const started = await runVm(vmArgs('record start', target, [step, 'contract caption']))
@@ -189,7 +189,7 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
       const stopped = await runVm(vmArgs('record stop', target, []))
       const afterStop = Date.now()
       expect(stopped.code).toBe(0)
-      const kept = join(videoDir(RESERVED_VM, DROP_ROOT), `step-${step}`)
+      const kept = join(videoDir(RESERVED_VM.mac, DROP_ROOT), `step-${step}`)
       expect(new TextDecoder().decode(stopped.stdout)).toBe(`${kept}\n`)
       const recorded = JSON.parse(readFileSync(join(kept, 'recording.json'), 'utf8')) as {startedAt: number; stoppedAt: number}
       const recordedSpan = recorded.stoppedAt - recorded.startedAt
@@ -209,7 +209,7 @@ describe.skipIf(skipReason !== undefined)('mac contract: guest', () => {
       expect(Math.abs(duration - recordedSpan)).toBeLessThan(RENDER_FRAME_SLACK_SECONDS)
     } finally {
       rmSync(output, {force: true})
-      rmSync(videoDir(RESERVED_VM, DROP_ROOT), {recursive: true, force: true})
+      rmSync(videoDir(RESERVED_VM.mac, DROP_ROOT), {recursive: true, force: true})
     }
   })
 })

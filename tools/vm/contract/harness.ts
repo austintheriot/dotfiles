@@ -2,41 +2,69 @@ import {existsSync, mkdtempSync, rmSync, statfsSync, writeFileSync} from 'node:f
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {z} from 'zod'
+import {DISK, parseCapacity, type WinCapacity} from '../src/admission'
 import {dropRootFor, PULL_DIR, videoDir} from '../src/config'
+import {errorText} from '../src/errors'
 import {HOME, LEASE_DIR} from '../src/host-home'
 import {withinBound} from './bound'
 import {grantsMediaPerClone} from '../src/image/grants'
 import {readBaseImageState} from '../src/image/host-state'
-import {MAC_BASE, vmName} from '../src/naming'
+import {baseName, MAC_BASE, vmName, type PlatformName} from '../src/naming'
+import {enabledPlatformsFor, loadProfile} from '../src/profile'
+import {resolveProfilePath} from '../src/profile-core'
+import {readSlots, SLOT_DIR} from '../src/slots'
+import {isolationDecision, LAUNCH_ALLOWANCE} from '../src/platform/win/isolation'
+import {networkStatus} from '../src/platform/win/network-check'
+import {realPrlctl, type PrlVm} from '../src/platform/win/prlctl'
+import {activationSkipReason, winSkipReason, type WinBaseFact} from './win-core'
 
 export const CONTRACT_PR = 990001
-export type Target = {platform: 'mac' | 'win'}
+export type Target = {platform: PlatformName}
 export type VmResult = {code: number; stdout: Uint8Array; stderr: string}
 
 const VM_ROOT = join(import.meta.dir, '..')
 const VM_BIN = join(VM_ROOT, 'bin', 'vm')
-export const RESERVED_VM = vmName({pr: CONTRACT_PR, platform: 'mac'})
-const BASE_VM = MAC_BASE
-const LEASE_FILE = join(LEASE_DIR, `${RESERVED_VM}.json`)
-const MIN_FREE_BYTES = 60 * 1024 ** 3
+export const RESERVED_VM: Readonly<Record<PlatformName, string>> = {mac: vmName({pr: CONTRACT_PR, platform: 'mac'}), win: vmName({pr: CONTRACT_PR, platform: 'win'})}
+// The slot and isolation refusal cases need a second win clone name. Neither case lets that clone run.
+export const SECOND_WIN_PR = CONTRACT_PR + 1
+export const SECOND_WIN_VM = vmName({pr: SECOND_WIN_PR, platform: 'win'})
+export const WIN_BASE = baseName('win', 1)
+export const SECOND_WIN_BASE = baseName('win', 2)
 const MAC_GUEST_LIMIT = 2
+const MAC_MIN_FREE_BYTES = 60 * 1024 ** 3
+// Two win clones can exist at once: the reserved clone and the refused second clone.
+const WIN_MIN_FREE_BYTES = DISK.thresholdBytes + 2 * DISK.headroomPerCloneBytes.win
+const leaseFile = (vm: string): string => join(LEASE_DIR, `${vm}.json`)
 
 export const vmArgs = (verb: string, target: Target, rest: string[]): string[] => [...verb.split(' '), String(CONTRACT_PR), target.platform, ...rest]
 
 // vm exec, vm pull, and vm record refuse VM_PROFILE (exit 78), because they run outside the agent sandbox. They read
-// the default profile instead. Every other verb reads a profile that does not exist, so it uses the defaults.
+// the default profile instead. Every other verb reads a profile the contract writes: the mac cases read none, so they
+// use the defaults, and the win cases read one that enables win with no license, so win admits one clone on slot 1.
 const UNSANDBOXED_VERBS = ['exec', 'pull', 'record']
+export type ContractProfile = 'none' | 'win' | 'win-two-slots'
+const PROFILE_DIR = mkdtempSync(join(tmpdir(), 'vm-contract-profile-'))
+const PROFILE_PATHS: Readonly<Record<ContractProfile, string>> = {
+  none: join(PROFILE_DIR, 'none.json'),
+  win: join(PROFILE_DIR, 'win.json'),
+  'win-two-slots': join(PROFILE_DIR, 'win-two-slots.json')
+}
+writeFileSync(PROFILE_PATHS.win, JSON.stringify({version: 1, platforms: {mac: {}, win: {licenses: 0}}}))
+writeFileSync(PROFILE_PATHS['win-two-slots'], JSON.stringify({version: 1, platforms: {mac: {}, win: {licenses: 2}}}))
 
-const contractEnv = (args: readonly string[]): Record<string, string> => {
+const defaultProfileFor = (args: readonly string[]): ContractProfile => (args.includes('win') ? 'win' : 'none')
+
+const contractEnv = (args: readonly string[], profile: ContractProfile): Record<string, string> => {
   const env: Record<string, string> = {}
   for (const [name, value] of Object.entries(process.env)) if (value !== undefined && name !== 'VM_PROFILE') env[name] = value
-  return UNSANDBOXED_VERBS.includes(args[0] ?? '') ? env : {...env, VM_PROFILE: join(tmpdir(), 'vm-contract-no-profile.json')}
+  return UNSANDBOXED_VERBS.includes(args[0] ?? '') ? env : {...env, VM_PROFILE: PROFILE_PATHS[profile]}
 }
 
 export type RunningVm = {signal: (signal: NodeJS.Signals) => void; result: Promise<VmResult>}
+export type RunOptions = {stdin?: Uint8Array; profile?: ContractProfile}
 
-function start(command: string[], args: readonly string[], stdin: Uint8Array | 'ignore'): RunningVm {
-  const child = Bun.spawn(command, {stdin, stdout: 'pipe', stderr: 'pipe', env: contractEnv(args)})
+function start(command: string[], args: readonly string[], stdin: Uint8Array | 'ignore', profile: ContractProfile): RunningVm {
+  const child = Bun.spawn(command, {stdin, stdout: 'pipe', stderr: 'pipe', env: contractEnv(args, profile)})
   const result = Promise.all([
     new Response(child.stdout).arrayBuffer().then(buffer => new Uint8Array(buffer)),
     new Response(child.stderr).text(),
@@ -45,13 +73,48 @@ function start(command: string[], args: readonly string[], stdin: Uint8Array | '
   return {signal: signal => child.kill(signal), result}
 }
 
-const collect = (command: string[], args: readonly string[], stdin: Uint8Array | 'ignore'): Promise<VmResult> => start(command, args, stdin).result
+const collect = (command: string[], args: readonly string[], options: RunOptions): Promise<VmResult> =>
+  start(command, args, options.stdin ?? 'ignore', options.profile ?? defaultProfileFor(args)).result
 
-export const startVm = (args: string[]): RunningVm => start([VM_BIN, ...args], args, 'ignore')
+export const startVm = (args: string[], options: RunOptions = {}): RunningVm => start([VM_BIN, ...args], args, options.stdin ?? 'ignore', options.profile ?? defaultProfileFor(args))
 
-export const runVm = (args: string[], options: {stdin?: Uint8Array} = {}): Promise<VmResult> => collect([VM_BIN, ...args], args, options.stdin ?? 'ignore')
+export const runVm = (args: string[], options: RunOptions = {}): Promise<VmResult> => collect([VM_BIN, ...args], args, options)
 
-export const runVmThroughHead = (args: string[]): Promise<VmResult> => collect(['/bin/zsh', '-c', 'set -o pipefail; "$@" | head -1', 'zsh', VM_BIN, ...args], args, 'ignore')
+export const runVmThroughHead = (args: string[]): Promise<VmResult> => collect(['/bin/zsh', '-c', 'set -o pipefail; "$@" | head -1', 'zsh', VM_BIN, ...args], args, {})
+
+// A long-lived vm command that the case talks to over stdin and stdout, such as vm browser.
+export type PipedVm = {write: (text: string) => void; end: () => void; lines: () => Promise<string | undefined>; stderr: Promise<string>; exited: Promise<number>; kill: () => void}
+
+export function startVmPiped(args: string[]): PipedVm {
+  const child = Bun.spawn([VM_BIN, ...args], {stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: contractEnv(args, defaultProfileFor(args))})
+  const reader = child.stdout.getReader()
+  const decoder = new TextDecoder()
+  const buffered = {text: ''}
+  const lines = async (): Promise<string | undefined> => {
+    for (;;) {
+      const newline = buffered.text.indexOf('\n')
+      if (newline >= 0) {
+        const line = buffered.text.slice(0, newline)
+        buffered.text = buffered.text.slice(newline + 1)
+        return line
+      }
+      const {value, done} = await reader.read()
+      if (done) return undefined
+      buffered.text += decoder.decode(value, {stream: true})
+    }
+  }
+  return {
+    write: text => {
+      child.stdin.write(text)
+      void child.stdin.flush()
+    },
+    end: () => void child.stdin.end(),
+    lines,
+    stderr: new Response(child.stderr).text(),
+    exited: child.exited,
+    kill: () => child.kill('SIGKILL')
+  }
+}
 
 const TartList = z.array(z.object({Name: z.string(), State: z.string()}))
 
@@ -70,22 +133,73 @@ const tartRows = (): {name: string; state: string}[] => {
 }
 
 export const tartHasVm = (prefix: string): boolean => tartRows().some(row => row.name.startsWith(prefix))
-export const leaseFileExists = (): boolean => existsSync(LEASE_FILE)
+export const parallelsVm = (name: string): PrlVm | undefined => realPrlctl.list().find(vm => vm.name === name)
+export const leaseFileExists = (target: Target): boolean => existsSync(leaseFile(RESERVED_VM[target.platform]))
+export const secondLeaseFileExists = (): boolean => existsSync(leaseFile(SECOND_WIN_VM))
 
-function refuseLeftovers(): void {
-  if (leaseFileExists() || tartRows().some(row => row.name === RESERVED_VM))
-    throw new Error(`${RESERVED_VM} or its lease is left over from an earlier run. Run: vm down ${CONTRACT_PR} mac`)
+function refuseMacLeftovers(): void {
+  if (leaseFileExists({platform: 'mac'}) || tartRows().some(row => row.name === RESERVED_VM.mac))
+    throw new Error(`${RESERVED_VM.mac} or its lease is left over from an earlier run. Run: vm down ${CONTRACT_PR} mac`)
 }
 
-function skipReason(target: Target): string | undefined {
-  if (target.platform === 'win') return 'win contract not implemented'
+function refuseWinLeftovers(): void {
+  for (const [pr, vm] of [
+    [CONTRACT_PR, RESERVED_VM.win],
+    [SECOND_WIN_PR, SECOND_WIN_VM]
+  ] as const) {
+    if (existsSync(leaseFile(vm)) || parallelsVm(vm) !== undefined) throw new Error(`${vm} or its lease is left over from an earlier run. Run: vm down ${pr} win`)
+  }
+}
+
+function macSkipReason(): string | undefined {
   if (Bun.which('tart') === null) return 'hypervisor missing'
-  if (!Bun.spawnSync(['tart', 'get', BASE_VM]).success) return 'base missing'
-  const stats = statfsSync(HOME)
-  if (stats.bavail * stats.bsize < MIN_FREE_BYTES) return 'disk below threshold'
+  if (!Bun.spawnSync(['tart', 'get', MAC_BASE]).success) return 'base missing'
+  if (hostFreeBytes() < MAC_MIN_FREE_BYTES) return 'disk below threshold'
   const rows = tartRows()
   if (rows.filter(row => row.state === 'running').length >= MAC_GUEST_LIMIT) return 'mac limit reached'
   return undefined
+}
+
+export function hostFreeBytes(): number {
+  const stats = statfsSync(HOME)
+  return stats.bavail * stats.bsize
+}
+
+const DEFAULT_PROFILE_PATH = resolveProfilePath({}, HOME)
+
+function readWinBase(): WinBaseFact {
+  try {
+    const base = parallelsVm(WIN_BASE)
+    if (base === undefined) return {kind: 'missing'}
+    const provisioned = readBaseImageState(WIN_BASE).steps['provision'] !== undefined
+    return {kind: 'present', state: base.state, provisioned, isolation: readIsolation(base)}
+  } catch (error) {
+    return {kind: 'unreadable', reason: errorText(error)}
+  }
+}
+
+function readIsolation(base: PrlVm): {ok: true} | {ok: false; enabled: readonly string[]} {
+  try {
+    return isolationDecision(realPrlctl.sharing(base.uuid), LAUNCH_ALLOWANCE)
+  } catch (error) {
+    return {ok: false, enabled: [`could not read the sharing: ${errorText(error)}`]}
+  }
+}
+
+function winSuiteReason(): string | undefined {
+  const parallels = Bun.which('prlctl') !== null
+  return winSkipReason(
+    {
+      parallels,
+      profile: {path: DEFAULT_PROFILE_PATH, enablesWin: enabledPlatformsFor(DEFAULT_PROFILE_PATH).enabled.includes('win')},
+      base: parallels ? readWinBase() : {kind: 'missing'},
+      network: parallels ? networkStatus() : {ready: false, reason: 'Parallels is missing'},
+      freeBytes: hostFreeBytes(),
+      minFreeBytes: WIN_MIN_FREE_BYTES,
+      slotHolder: readSlots(SLOT_DIR).find(slot => slot.slot === 1)?.vm
+    },
+    WIN_BASE
+  )
 }
 
 function reportSkip(target: Target, suite: string, reason: string | undefined): string | undefined {
@@ -95,8 +209,51 @@ function reportSkip(target: Target, suite: string, reason: string | undefined): 
 }
 
 export function skipUnless(target: Target): string | undefined {
-  if (target.platform === 'mac' && Bun.which('tart') !== null) refuseLeftovers()
-  return reportSkip(target, 'contract suite', skipReason(target))
+  if (target.platform === 'mac') {
+    if (Bun.which('tart') !== null) refuseMacLeftovers()
+    return reportSkip(target, 'contract suite', macSkipReason())
+  }
+  if (Bun.which('prlctl') !== null) refuseWinLeftovers()
+  return reportSkip(target, 'contract suite', winSuiteReason())
+}
+
+// The base facts cases read the base and the host only, so they run while isolation or the pf anchor still blocks vm up.
+export function skipUnlessWinBase(): string | undefined {
+  const reason = (() => {
+    if (Bun.which('prlctl') === null) return 'Parallels missing: prlctl is not on PATH; install Parallels Desktop Pro'
+    const base = readWinBase()
+    if (base.kind === 'missing') return `base missing: ${WIN_BASE} is not registered with Parallels; run vm image build win`
+    return base.kind === 'unreadable' ? `base unreadable: ${base.reason}` : undefined
+  })()
+  return reportSkip({platform: 'win'}, 'contract base facts', reason)
+}
+
+// suiteReason is what skipUnless returned for win, so a skipped suite skips these cases without a second report.
+export function skipUnlessMacToo(suiteReason: string | undefined): string | undefined {
+  if (suiteReason !== undefined) return suiteReason
+  if (Bun.which('tart') !== null) refuseMacLeftovers()
+  return reportSkip({platform: 'mac'}, 'contract parallel case', macSkipReason())
+}
+
+// The activation case needs a license. The capacity comes from the default profile, which says how many the owner holds.
+export function skipUnlessLicensed(suiteReason: string | undefined): string | undefined {
+  if (suiteReason !== undefined) return suiteReason
+  return reportSkip({platform: 'win'}, 'contract activation case', activationSkipReason(defaultWinCapacity()))
+}
+
+export function defaultWinCapacity(): WinCapacity {
+  try {
+    return parseCapacity(loadProfile(DEFAULT_PROFILE_PATH).profile.platforms.win?.licenses ?? 0)
+  } catch {
+    return {kind: 'unlicensed'}
+  }
+}
+
+// The isolation case registers a doctored copy of the base under the slot 2 base name, so that name must be free.
+export function skipUnlessSecondBaseFree(suiteReason: string | undefined): string | undefined {
+  if (suiteReason !== undefined) return suiteReason
+  const taken = parallelsVm(SECOND_WIN_BASE) !== undefined || existsSync(join(HOME, 'Parallels', `${SECOND_WIN_BASE}.pvm`))
+  return reportSkip({platform: 'win'}, 'contract isolation case', taken ? `${SECOND_WIN_BASE} exists: the isolation refusal case needs that name free` : undefined)
 }
 
 // The audio cases need BlackHole parked in the base (vm image audio) and no microphone rows in it (vm image grant
@@ -104,7 +261,7 @@ export function skipUnless(target: Target): string | undefined {
 // skipUnless returned, so a skipped suite skips these cases without a second report.
 export function skipUnlessAudio(target: Target, suiteReason: string | undefined): string | undefined {
   if (suiteReason !== undefined) return suiteReason
-  const {steps} = readBaseImageState(BASE_VM)
+  const {steps} = readBaseImageState(MAC_BASE)
   if (steps['audio'] === undefined) return reportSkip(target, 'contract audio cases', 'base missing audio step')
   return reportSkip(target, 'contract audio cases', grantsMediaPerClone(steps) ? undefined : 'base missing per-clone microphone and camera grant')
 }
@@ -118,11 +275,25 @@ export function makeWorktree(): string {
   return directory
 }
 
-let upCount = 0
+const upCounts: Record<PlatformName, number> = {mac: 0, win: 0}
+const interruptCleanups = new Set<() => void>()
 let trackedUp: RunningVm | undefined
+
+// A case that changes host state outside a VM, such as a registered copy of the base, undoes it here on SIGINT too.
+export function onInterrupt(cleanup: () => void): () => void {
+  interruptCleanups.add(cleanup)
+  return () => void interruptCleanups.delete(cleanup)
+}
+
+export function downSync(pr: number, platform: PlatformName): void {
+  const args = ['down', String(pr), platform]
+  Bun.spawnSync([VM_BIN, ...args], {env: contractEnv(args, defaultProfileFor(args))})
+}
+
 const stopOnSignal = (): void => {
   trackedUp?.signal('SIGKILL')
-  if (upCount > 0) Bun.spawnSync([VM_BIN, 'down', String(CONTRACT_PR)], {env: contractEnv(['down'])})
+  for (const platform of ['mac', 'win'] as const) if (upCounts[platform] > 0) downSync(CONTRACT_PR, platform)
+  for (const cleanup of interruptCleanups) cleanup()
 }
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
@@ -132,23 +303,24 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 }
 
 export async function bringUp(target: Target, upOptions: readonly string[] = []): Promise<void> {
-  upCount += 1
+  upCounts[target.platform] += 1
   const result = await runVm(vmArgs('up', target, ['--headless', ...upOptions, makeWorktree()]))
   if (result.code !== 0) throw new Error(`vm up exited ${result.code}: ${result.stderr}`)
 }
 
 // vm up writes the image summary, and vm pull and vm record write the drop root. Those outlive the VM, so the contract
 // run deletes its own. The drop root is outside the agent sandbox, so this cleanup needs an unsandboxed contract run.
-function removeRunArtifacts(): void {
-  rmSync(join(PULL_DIR, `${RESERVED_VM}-image.txt`), {force: true})
+function removeRunArtifacts(target: Target): void {
+  const vm = RESERVED_VM[target.platform]
+  rmSync(join(PULL_DIR, `${vm}-image.txt`), {force: true})
   const dropRoot = dropRootFor(HOME)
-  for (const dir of [join(dropRoot, RESERVED_VM), videoDir(RESERVED_VM, dropRoot)]) rmSync(dir, {recursive: true, force: true})
+  for (const dir of [join(dropRoot, vm), videoDir(vm, dropRoot)]) rmSync(dir, {recursive: true, force: true})
 }
 
 export async function bringDown(target: Target): Promise<void> {
   const result = await runVm(vmArgs('down', target, []))
-  upCount -= 1
-  removeRunArtifacts()
+  upCounts[target.platform] -= 1
+  removeRunArtifacts(target)
   if (result.code !== 0) throw new Error(`vm down exited ${result.code}: ${result.stderr}`)
 }
 
@@ -177,6 +349,8 @@ const CLONE_POLL_MS = 250
 const INTERRUPT_BOUND_MS = 60_000
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
+const hasVm = (target: Target): boolean => (target.platform === 'mac' ? tartHasVm(RESERVED_VM.mac) : parallelsVm(RESERVED_VM.win) !== undefined)
+
 // The record of what remains is taken the moment vm up ends, before any cleanup, so the cleanup cannot hide a leak.
 export async function interruptUpAfterClone(target: Target): Promise<InterruptedUp> {
   const worktree = makeWorktree()
@@ -187,26 +361,26 @@ export async function interruptUpAfterClone(target: Target): Promise<Interrupted
     return result
   })
   trackedUp = up
-  upCount += 1
+  upCounts[target.platform] += 1
   try {
     let cloneSeen = false
     for (let poll = 0; poll < CLONE_POLLS && !cloneSeen && finished === undefined; poll++) {
-      cloneSeen = tartHasVm(RESERVED_VM)
+      cloneSeen = hasVm(target)
       if (!cloneSeen) await sleep(CLONE_POLL_MS)
     }
     if (cloneSeen && finished === undefined) up.signal('SIGINT')
     else up.signal('SIGKILL')
     const result = await withinBound(ended, INTERRUPT_BOUND_MS)
-    return {cloneSeen, exited: result !== undefined, exitCode: result?.code, stderr: result?.stderr ?? '', vmLeft: tartHasVm(RESERVED_VM), leaseLeft: leaseFileExists()}
+    return {cloneSeen, exited: result !== undefined, exitCode: result?.code, stderr: result?.stderr ?? '', vmLeft: hasVm(target), leaseLeft: leaseFileExists(target)}
   } finally {
     try {
       up.signal('SIGKILL')
       await ended
       trackedUp = undefined
-      if (tartHasVm(RESERVED_VM) || leaseFileExists()) await runVm(vmArgs('down', target, []))
+      if (hasVm(target) || leaseFileExists(target)) await runVm(vmArgs('down', target, []))
     } finally {
-      upCount -= 1
-      removeRunArtifacts()
+      upCounts[target.platform] -= 1
+      removeRunArtifacts(target)
       rmSync(worktree, {recursive: true, force: true})
     }
   }

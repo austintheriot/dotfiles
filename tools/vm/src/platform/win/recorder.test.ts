@@ -27,6 +27,7 @@ type WorldSetup = {
   commands: (share: FakeShare) => (request: string, stdin: Uint8Array | undefined) => FakeCommand
   owner: GuestProgram
   timing?: RecorderTiming
+  worktree?: boolean
 }
 
 function recorderWorld(setup: WorldSetup) {
@@ -34,7 +35,7 @@ function recorderWorld(setup: WorldSetup) {
   const share: FakeShare = {hostDir: join(root, 'xfer', VM), guestUnc: `\\\\Mac\\vm-xfer\\${VM}`}
   mkdirSync(share.hostDir, {recursive: true})
   const answer = setup.commands(share)
-  const model = launcherModel({time: setup.time, shares: [share], commands: ({body, stdin}) => answer(body, stdin)})
+  const model = launcherModel({time: setup.time, shares: [share], commands: ({body, stdin}) => answer(body, stdin), worktree: setup.worktree ?? true})
   const vm = fakeVm({name: VM, state: 'running'})
   const base = fakePrlctl([vm], {guest: memoryGuest({programs: {[LAUNCHER_PATH]: model.program, [RECORDER_TOOL_PATH]: setup.owner}})})
   const wakes = {count: 0}
@@ -86,7 +87,7 @@ const writeStamped = (path: string, bytes: string, atMs: number) => {
 
 // The model is a guest recorder that answers each request at once. It writes the clock stamp and the collected files
 // itself, as the real client does, and stamps them with the fake clock, as the share stamps the host clock on a guest write.
-function modelWorld(answer: (request: RecorderRequest, time: FakeTime) => Answer, options: {ownerCodes?: number[]} = {}) {
+function modelWorld(answer: (request: RecorderRequest, time: FakeTime) => Answer, options: {ownerCodes?: number[]; worktree?: boolean} = {}) {
   const time = fakeTime(1_000_000)
   const seen: RecorderRequest[] = []
   const bodies: string[] = []
@@ -94,6 +95,7 @@ function modelWorld(answer: (request: RecorderRequest, time: FakeTime) => Answer
   const ownerCodes = [...(options.ownerCodes ?? [])]
   const world = recorderWorld({
     time,
+    worktree: options.worktree ?? true,
     owner: ({argv}) => {
       ownerLaunches.push([...argv])
       return {code: ownerCodes.shift() ?? 0, stderr: 'vm-recorder: no desktop session'}
@@ -139,6 +141,76 @@ test('every request runs the fixed recorder script through vm-launcher with the 
   expect(world.bodies).toEqual([RECORDER_SCRIPT])
   expect(world.seen).toEqual([{command: 'mark', mark: {kind: 'note', text: 'Saved; Remove-Item C:\\ -Recurse'}}])
   expect(world.ownerLaunches).toEqual([])
+  world.clean()
+})
+
+test('start, mark, and stop work on a guest with no worktree', () => {
+  const files = [{name: 'recording.json', bytes: 40}, {name: 'timeline.jsonl', bytes: 10}, {name: 'segment-1.mkv', bytes: 300}]
+  const world = modelWorld(
+    (request, time) => {
+      switch (request.command) {
+        case 'probe':
+          return probed(time)
+        case 'stop':
+          return {kind: 'stopped', message: '', files, guestFiles: ['C:\\state\\segment-1.mkv']}
+        case 'collect':
+          return {kind: 'collected', files}
+        default:
+          return {kind: 'done', message: `${request.command} done`}
+      }
+    },
+    {worktree: false}
+  )
+
+  const started = world.recorder.start(VM, STEP, 'Save a note')
+  const marked = world.recorder.mark(VM, 'note', 'Saved')
+  const stopped = world.recorder.stop(VM, world.save)
+
+  expect([started, marked]).toEqual([0, 0])
+  expect(stopped.guestFiles).toEqual(['C:\\state\\segment-1.mkv'])
+  expect(readdirSync(world.sources).sort()).toEqual(['recording.json', 'segment-1.mkv', 'timeline.jsonl'])
+  world.clean()
+})
+
+test('a start request that fails after the owner launched stops and discards that capture, then fails', () => {
+  const world = modelWorld((request, time) => {
+    switch (request.command) {
+      case 'probe':
+        return probed(time)
+      case 'start':
+        return {code: 0, stdout: 'garbled\n'}
+      case 'stop':
+        return {kind: 'stopped', message: '', files: [{name: 'segment-1.mkv', bytes: 3}], guestFiles: ['C:\\state\\segment-1.mkv']}
+      default:
+        return {kind: 'done', message: 'deleted'}
+    }
+  })
+
+  const error = vmErrorFrom(() => world.recorder.start(VM, STEP, 'Save a note'))
+
+  expect(error.exitCode).toBe(EXIT.software)
+  expect(error.message).toBe(`vm-recorder in ${VM} gave no reply to start (exit 0): garbled. vm stopped the capture the recorder had started and deleted its segments`)
+  expect(world.seen.slice(-3)).toEqual([
+    {command: 'start', step: 'save-note', caption: 'Save a note', expected: {width: 2548, height: 2726}},
+    {command: 'stop'},
+    {command: 'discard', files: ['C:\\state\\segment-1.mkv']}
+  ])
+  world.clean()
+})
+
+test('a start request that fails, with a stop that also fails, says to run vm record stop', () => {
+  const world = modelWorld((request, time) => {
+    if (request.command === 'probe') return probed(time)
+    if (request.command === 'start') return {code: 0, stdout: 'garbled\n'}
+    return {kind: 'failed', message: 'the pipe is gone'}
+  })
+
+  const error = vmErrorFrom(() => world.recorder.start(VM, STEP, 'Save a note'))
+
+  expect(error.message).toBe(
+    `vm-recorder in ${VM} gave no reply to start (exit 0): garbled. vm could not stop the recorder (the recorder in ${VM} did not stop cleanly: the pipe is gone); run vm record stop before the next start`
+  )
+  expect(world.seen.at(-1)).toEqual({command: 'stop'})
   world.clean()
 })
 

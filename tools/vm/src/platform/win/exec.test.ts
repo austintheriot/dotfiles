@@ -36,6 +36,7 @@ type WorldOptions = {
   commands?: (call: FakeCommandCall) => FakeCommand
   execFlake?: (call: number) => ExecFlake | undefined
   startDelayMs?: number
+  worktree?: boolean
   randomBytes?: (count: number) => Uint8Array
   // The guest receives this prlctl exec call deliverAfterMs late, and the host sees it return returnAfterMs after that.
   lateCall?: {call: number; deliverAfterMs: number; returnAfterMs: number}
@@ -49,7 +50,7 @@ function world(options: WorldOptions = {}) {
   const start = Date.now()
   const time = fakeTime(start)
   const commands = options.commands ?? (() => ({code: 0}))
-  const model = launcherModel({time, shares: [share], commands, ...(options.startDelayMs === undefined ? {} : {startDelayMs: options.startDelayMs})})
+  const model = launcherModel({time, shares: [share], commands, ...(options.startDelayMs === undefined ? {} : {startDelayMs: options.startDelayMs}), ...(options.worktree === undefined ? {} : {worktree: options.worktree})})
   const vm = fakeVm({name: 'pr-qa-1-win', state: 'running'})
   const prlctl = fakePrlctl([vm], {guest: memoryGuest({programs: {[LAUNCHER_PATH]: model.program}}), ...(options.execFlake === undefined ? {} : {execFlake: options.execFlake})})
   const execCalls = {count: 0}
@@ -84,7 +85,7 @@ function world(options: WorldOptions = {}) {
     return {code, stdout: decode(Uint8Array.from(stdout)), stderr: decode(Uint8Array.from(stderr))}
   }
 
-  const runSync = (body: string, timeoutMs = 600_000) => runToExit(deps, vm.uuid, {share, body: text(body), token: 'standard', stdin: undefined, timeoutMs})
+  const runSync = (body: string, timeoutMs = 600_000, cwd: 'checkout' | 'home' = 'checkout') => runToExit(deps, vm.uuid, {share, body: text(body), cwd, token: 'standard', stdin: undefined, timeoutMs})
 
   const effects = (): string[] => {
     const path = join(share.hostDir, FAKE_EFFECTS_FILE)
@@ -382,6 +383,17 @@ describe('runToExit', () => {
     expect(error.exitCode).toBe(EXIT.unavailable)
     expect(env.model.liveRuns()).toEqual([])
     expect(env.runDirs()).toEqual([])
+  })
+
+  test('runToExit with cwd home runs on a guest with no worktree, and cwd checkout there fails with exit 66', () => {
+    const env = world({worktree: false, commands: () => ({code: 0, stdout: 'ran'})})
+
+    const home = env.runSync('Write-Output ran', 600_000, 'home')
+    const checkout = env.runSync('Write-Output ran', 600_000, 'checkout')
+
+    expect({code: home.code, stdout: decode(home.stdout)}).toEqual({code: 0, stdout: 'ran'})
+    expect(checkout.code).toBe(EXIT.noInput)
+    expect(decode(checkout.stderr)).toContain('vm: the guest worktree is missing')
   })
 
   test('runToExit reads output that becomes visible after the exit file', () => {

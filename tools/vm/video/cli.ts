@@ -199,11 +199,7 @@ async function mark(kind: string, key: string | undefined) {
   const at = now()
   const note = kind === 'note' ? await Bun.stdin.text() : ''
   const marked =
-    kind === 'key' && key
-      ? markEvent({kind: 'key', key}, at)
-      : kind === 'note'
-        ? markEvent({kind: 'note', text: note}, at)
-        : fail('usage: mark key <key> | mark note (text on stdin)')
+    kind === 'key' ? markEvent({kind: 'key', key: key ?? ''}, at) : kind === 'note' ? markEvent({kind: 'note', text: note}, at) : fail(REFUSAL.markUsage)
   if (!marked.ok) fail(marked.reason)
   const event = marked.event
   appendFileSync(timelinePath, `${JSON.stringify(event)}\n`)

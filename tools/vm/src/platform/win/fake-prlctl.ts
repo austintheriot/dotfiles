@@ -6,7 +6,7 @@ import type {GuestOs} from '../../host-guests-core'
 import {
   HEARTBEAT_MS,
   SCRIPT_POSTLUDE,
-  SCRIPT_PRELUDE,
+  scriptPrelude,
   elevatedMayRegister,
   exitRecordFrom,
   heartbeatAfterFailure,
@@ -372,16 +372,22 @@ const DEFAULT_START_DELAY_MS = 400
 const DEFAULT_DURATION_MS = 1000
 const LATE_OUTPUT_DELAY_MS = 30
 
-const scriptBody = (script: Uint8Array): string => {
+const startsWithBytes = (bytes: Uint8Array, prefix: Uint8Array) => bytes.length >= prefix.length && prefix.every((byte, index) => bytes[index] === byte)
+
+const parseScript = (script: Uint8Array): {cwd: 'checkout' | 'home'; body: string} => {
+  const cwd = startsWithBytes(script, scriptPrelude('checkout')) ? 'checkout' : 'home'
+  const start = scriptPrelude(cwd).length
   const end = script.length - SCRIPT_POSTLUDE.length
-  return new TextDecoder().decode(script.subarray(SCRIPT_PRELUDE.length, Math.max(SCRIPT_PRELUDE.length, end)))
+  return {cwd, body: new TextDecoder().decode(script.subarray(start, Math.max(start, end)))}
 }
+
+const NO_WORKTREE: FakeCommand = {code: EXIT.noInput, stderr: "vm: the guest worktree is missing: Cannot find path 'C:\\Users\\qa\\wt' because it does not exist.\n", durationMs: 50}
 
 const bytesOf = (output: string | Uint8Array | undefined): Uint8Array => (typeof output === 'string' ? new TextEncoder().encode(output) : (output ?? NOTHING))
 
 // A model of guest/win/vm-launcher.ts on the share folder. Every guest write stamps the fake clock as the modification time,
 // as the real share stamps the host clock on a guest write.
-export function launcherModel(setup: {time: FakeTime; shares: readonly FakeShare[]; commands: (call: FakeCommandCall) => FakeCommand; startDelayMs?: number}): LauncherModel {
+export function launcherModel(setup: {time: FakeTime; shares: readonly FakeShare[]; commands: (call: FakeCommandCall) => FakeCommand; startDelayMs?: number; worktree?: boolean}): LauncherModel {
   const live = new Map<string, {cancelled: boolean}>()
   const tasks = new Set<RunId>()
   const processes = new Map<number, {creationTime: string; runId: string}>()
@@ -440,9 +446,10 @@ export function launcherModel(setup: {time: FakeTime; shares: readonly FakeShare
     const run = {cancelled: false}
     live.set(runId, run)
     const stdin = existsSync(files.stdin) ? new Uint8Array(readFileSync(files.stdin)) : undefined
-    const body = scriptBody(new Uint8Array(readFileSync(files.script)))
-    appendFileSync(join(share.hostDir, FAKE_EFFECTS_FILE), `${body}\n`)
-    const command = setup.commands({body, stdin, elevated})
+    const {cwd, body} = parseScript(new Uint8Array(readFileSync(files.script)))
+    const runs = cwd === 'home' || setup.worktree !== false
+    if (runs) appendFileSync(join(share.hostDir, FAKE_EFFECTS_FILE), `${body}\n`)
+    const command = runs ? setup.commands({body, stdin, elevated}) : NO_WORKTREE
     append(files.stdout, bytesOf(command.stdout))
     append(files.stderr, bytesOf(command.stderr))
     setup.time.at(setup.time.clock() + HEARTBEAT_MS, () => heartbeat(files, runId, run, 1))

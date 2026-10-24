@@ -88,7 +88,7 @@ export function winRecorder(deps: WinRecorderDeps): IRecorder {
   const request = (vm: string, body: RecorderRequest, timeoutMs: number): RecorderReply => {
     const output = (() => {
       try {
-        return runToExit(deps, deps.uuidOf(vm), {share: deps.shareFor(vm), body: {kind: 'text', text: RECORDER_SCRIPT}, token: 'standard', stdin: encoder.encode(JSON.stringify(body)), timeoutMs})
+        return runToExit(deps, deps.uuidOf(vm), {share: deps.shareFor(vm), body: {kind: 'text', text: RECORDER_SCRIPT}, cwd: 'home', token: 'standard', stdin: encoder.encode(JSON.stringify(body)), timeoutMs})
       } catch (error) {
         if (!(error instanceof VmError)) throw error
         throw new VmError(`vm-recorder in ${vm} gave no reply to ${body.command}: ${error.message}`, error.exitCode, {cause: error})
@@ -179,7 +179,7 @@ export function winRecorder(deps: WinRecorderDeps): IRecorder {
     const begin = (samples: readonly FrameSample[], wakesAtMs: readonly number[], expected: {width: number; height: number}): number => {
       const body: RecorderRequest = {command: 'start', step, caption, expected}
       launchOwner(vm)
-      const reply = request(vm, body, bounds.host.start)
+      const reply = startedReply(vm, body)
       switch (reply.kind) {
         case 'done':
           deps.stdout(reply.message)
@@ -190,10 +190,34 @@ export function winRecorder(deps: WinRecorderDeps): IRecorder {
         case 'refused':
           return refuseStart(vm, step, reply.message)
         default:
-          throw unexpected(vm, body, reply)
+          throw abandoned(vm, unexpected(vm, body, reply))
       }
     }
     return attempt([], [])
+  }
+
+  const startedReply = (vm: string, body: RecorderRequest): RecorderReply => {
+    try {
+      return request(vm, body, bounds.host.start)
+    } catch (error) {
+      throw error instanceof VmError ? abandoned(vm, error) : error
+    }
+  }
+
+  // A start that fails on the host side can leave the owner recording, so vm stops that capture before it reports the failure.
+  const abandoned = (vm: string, error: VmError): VmError => {
+    const note = (() => {
+      try {
+        const stopped = stoppedReply(vm)
+        const reply = request(vm, {command: 'discard', files: [...stopped.guestFiles]}, bounds.host.discard)
+        if (reply.kind !== 'done') return `vm stopped the capture the recorder had started but could not delete its segments: ${'message' in reply ? reply.message : reply.kind}`
+        return 'vm stopped the capture the recorder had started and deleted its segments'
+      } catch (stopError) {
+        if (stopError instanceof VmError && stopError.exitCode === RECORDER_REFUSED_EXIT) return 'the recorder had no capture running'
+        return `vm could not stop the recorder (${errorText(stopError)}); run vm record stop before the next start`
+      }
+    })()
+    return new VmError(`${error.message}. ${note}`, error.exitCode, {cause: error})
   }
 
   const waitForBytes = (path: string, byteCount: number): void => {

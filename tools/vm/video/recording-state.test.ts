@@ -83,6 +83,10 @@ describe('markEvent', () => {
     expect(markEvent({kind: 'note', text: '  Saved  '}, 10)).toEqual({ok: true, event: {kind: 'note', label: 'Action', text: 'Saved', at: 10, endAt: 10 + MARK_SECONDS}})
     expect(markEvent({kind: 'note', text: 'x'.repeat(41)}, 10)).toEqual({ok: false, reason: 'the note is 41 characters, and the video chip shows at most 40'})
   })
+
+  test('an empty key mark refuses with the mac usage text', () => {
+    expect(markEvent({kind: 'key', key: ''}, 10)).toEqual({ok: false, reason: 'usage: mark key <key> | mark note (text on stdin)'})
+  })
 })
 
 describe('pauseReason and pauseEvent', () => {

@@ -100,7 +100,7 @@ export function createWinGuest(deps: WinGuestDeps): IGuest {
   }
 
   const runScript = (vm: string, share: Share, script: string, args: unknown, timeoutMs: number): RunOutput =>
-    runToExit(deps, deps.uuidOf(vm), {share, body: {kind: 'text', text: script}, token: 'standard', stdin: encoder.encode(JSON.stringify(args)), timeoutMs})
+    runToExit(deps, deps.uuidOf(vm), {share, body: {kind: 'text', text: script}, cwd: 'checkout', token: 'standard', stdin: encoder.encode(JSON.stringify(args)), timeoutMs})
 
   const waitForPulledBytes = (path: string, byteCount: number): void => {
     const deadlineAt = deps.clock() + PULL_VISIBLE_DEADLINE_MS

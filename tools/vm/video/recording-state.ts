@@ -44,6 +44,7 @@ export const REFUSAL = {
   noMovie: (movie: string) => `no movie at ${movie}`,
   markNoRecording: 'no recording is running, so the mark was not logged',
   markWhilePaused: 'the recording is paused, so the mark was not logged',
+  markUsage: 'usage: mark key <key> | mark note (text on stdin)',
   pauseNoRecording: 'no recording is running, so there is nothing to pause',
   resumeNoRecording: 'no recording is running, so there is nothing to resume',
   notPaused: (step: string) => `step ${step} is not paused`,
@@ -57,6 +58,7 @@ export type Checked<Value> = {ok: true} & Value | {ok: false; reason: string}
 
 export function markEvent(input: MarkInput, at: number): Checked<{event: TimelineEvent}> {
   const span = {at, endAt: at + MARK_SECONDS}
+  if (input.kind === 'key' && input.key === '') return {ok: false, reason: REFUSAL.markUsage}
   if (input.kind === 'key') return {ok: true, event: {kind: 'key', label: 'Pressed', text: keyLabel(input.key), keys: keyParts(input.key), ...span}}
   const note = input.text.trim()
   if (textLength(note) > NOTE_MAX) return {ok: false, reason: REFUSAL.tooLong('note', textLength(note))}

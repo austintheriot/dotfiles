@@ -14,7 +14,9 @@ export const FakeFfmpegOptions = z.object({
   exitRuns: z.number().default(Number.MAX_SAFE_INTEGER),
   // A recording run from this number on fails before its first frame, as a lost capture source does.
   failFromRun: z.number().optional(),
-  ignoreQuit: z.boolean().default(false)
+  ignoreQuit: z.boolean().default(false),
+  // A capture that prints progress but never writes its movie file, as ffmpeg does when the output path cannot be written.
+  movieless: z.boolean().default(false)
 })
 export type FakeFfmpegOptions = z.input<typeof FakeFfmpegOptions>
 
@@ -44,11 +46,12 @@ function record(movie: string): void {
     process.stderr.write(`fake ffmpeg: run ${run} lost the ${source} source\n`)
     process.exit(1)
   }
-  writeFileSync(movie, 'MKV-HEADER')
+  const write = (bytes: string | Uint8Array) => options.movieless || appendFileSync(movie, bytes)
+  if (!options.movieless) writeFileSync(movie, 'MKV-HEADER')
   const state = {frames: 0}
   const timer = setInterval(() => {
     state.frames += 1
-    appendFileSync(movie, CHUNK)
+    write(CHUNK)
     process.stdout.write(`frame=${state.frames}\nprogress=continue\n`)
   }, FRAME_MS)
   if (options.exitAfterMs !== undefined && run <= options.exitRuns) {
@@ -61,7 +64,7 @@ function record(movie: string): void {
   process.stdin.on('data', (chunk: Buffer) => {
     if (options.ignoreQuit || !chunk.toString().includes('q')) return
     clearInterval(timer)
-    appendFileSync(movie, 'MKV-TRAILER')
+    write('MKV-TRAILER')
     process.stdout.write('progress=end\n')
     process.exit(0)
   })

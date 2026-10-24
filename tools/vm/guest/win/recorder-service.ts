@@ -286,7 +286,7 @@ type Owner = {onConnection: (socket: Socket) => void; attach: (server: Server) =
 // The connection handler exists before the pipe listens, because a client can connect the moment it does.
 function createOwner(plan: RecorderPlan, bounds: RecorderBounds): Owner {
   const finished = Promise.withResolvers<number>()
-  const halt = new AbortController()
+  const halt: {controller: AbortController} = {controller: new AbortController()}
   const phase: {state: OwnerState | undefined; closing: boolean; server: Server | undefined} = {state: undefined, closing: false, server: undefined}
   const queue: {tail: Promise<unknown>} = {tail: Promise.resolve()}
   const enqueue = <Result>(work: () => Promise<Result>): Promise<Result> => {
@@ -298,7 +298,7 @@ function createOwner(plan: RecorderPlan, bounds: RecorderBounds): Owner {
   const close = () => {
     if (phase.closing) return
     phase.closing = true
-    halt.abort()
+    halt.controller.abort()
     clearTimeout(idle.timer)
     if (phase.server === undefined) finished.resolve(0)
     else phase.server.close(() => finished.resolve(0))
@@ -343,7 +343,7 @@ function createOwner(plan: RecorderPlan, bounds: RecorderBounds): Owner {
       const last = state.recording.segments.at(-1)
       const sinceStartMs = last === undefined ? plan.limits.quickDeathMs : plan.now() - last.startedAt * 1000
       const waitMs = attempt === 0 ? Math.max(0, plan.limits.quickDeathMs - sinceStartMs) : restartDelayMs(attempt - 1, plan.timeouts)
-      if (!(await sleepUnless(waitMs, halt.signal))) return
+      if (!(await sleepUnless(waitMs, halt.controller.signal))) return
       if ((await enqueue(() => restartOnce(state))) === 'done') return
     }
   }
@@ -403,11 +403,12 @@ function createOwner(plan: RecorderPlan, bounds: RecorderBounds): Owner {
       if (state.stopped) return {kind: 'ended', message: alreadyStopped(state.recording.step)}
       if (isPaused(plan)) return {kind: 'refused', message: REFUSAL.stopWhilePaused}
       state.stopping = true
-      halt.abort()
+      halt.controller.abort()
       await endCurrent(state)
       const finishedRecording = finishRecording(plan, state.recording)
       if (!finishedRecording.ok) {
         state.stopping = false
+        if (!phase.closing) halt.controller = new AbortController()
         return {kind: 'refused', message: finishedRecording.reason}
       }
       state.stopped = true

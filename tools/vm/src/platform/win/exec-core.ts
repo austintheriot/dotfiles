@@ -46,22 +46,26 @@ const encode = (text: string): Uint8Array => new TextEncoder().encode(text)
 
 const FINISH = '__vmFinish'
 
+// GuestCommand's cwd: 'checkout' runs in the guest worktree and fails with exit 66 when it is missing, 'home' stays in the profile folder.
+export type ScriptCwd = 'checkout' | 'home'
+
 // The postlude writes the full code to runs/<run-id>/code because Bun keeps only the low 8 bits of a Windows exit code.
 // PlainText stops pwsh from writing ANSI color codes into the stderr file.
-export const SCRIPT_PRELUDE: Uint8Array = encode(
-  [
-    "﻿$ProgressPreference = 'SilentlyContinue'",
-    "$ErrorActionPreference = 'Continue'",
-    "$PSStyle.OutputRendering = 'PlainText'",
-    '$vmUtf8 = [System.Text.UTF8Encoding]::new($false)',
-    '[Console]::OutputEncoding = $vmUtf8',
-    '[Console]::InputEncoding = $vmUtf8',
-    '$OutputEncoding = $vmUtf8',
-    `function ${FINISH}([int]$vmCode) { [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'code'), "$vmCode"); exit $vmCode }`,
-    `try { Set-Location -LiteralPath (Join-Path $env:USERPROFILE 'wt') -ErrorAction Stop } catch { [Console]::Error.WriteLine("vm: the guest worktree is missing: $($_.Exception.Message)"); ${FINISH} ${EXIT.noInput} }`,
-    ''
-  ].join('\n')
-)
+const PRELUDE_LINES = [
+  "\uFEFF$ProgressPreference = 'SilentlyContinue'",
+  "$ErrorActionPreference = 'Continue'",
+  "$PSStyle.OutputRendering = 'PlainText'",
+  '$vmUtf8 = [System.Text.UTF8Encoding]::new($false)',
+  '[Console]::OutputEncoding = $vmUtf8',
+  '[Console]::InputEncoding = $vmUtf8',
+  '$OutputEncoding = $vmUtf8',
+  `function ${FINISH}([int]$vmCode) { [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'code'), "$vmCode"); exit $vmCode }`
+]
+const ENTER_CHECKOUT = `try { Set-Location -LiteralPath (Join-Path $env:USERPROFILE 'wt') -ErrorAction Stop } catch { [Console]::Error.WriteLine("vm: the guest worktree is missing: $($_.Exception.Message)"); ${FINISH} ${EXIT.noInput} }`
+const HOME_PRELUDE = encode([...PRELUDE_LINES, 'Set-Location -LiteralPath $env:USERPROFILE', ''].join('\n'))
+const CHECKOUT_PRELUDE = encode([...PRELUDE_LINES, ENTER_CHECKOUT, ''].join('\n'))
+
+export const scriptPrelude = (cwd: ScriptCwd): Uint8Array => (cwd === 'checkout' ? CHECKOUT_PRELUDE : HOME_PRELUDE)
 
 export const SCRIPT_POSTLUDE: Uint8Array = encode(
   ['', '$vmOk = $?', `if ($vmOk) { ${FINISH} 0 } elseif ($LASTEXITCODE) { ${FINISH} $LASTEXITCODE } else { ${FINISH} 1 }`, ''].join('\n')
@@ -76,12 +80,13 @@ const inboxScriptCall = (name: string): string => {
 
 const bodyText = (body: CommandBody): string => (body.kind === 'text' ? body.text : inboxScriptCall(body.name))
 
-export const commandScript = (body: CommandBody): Uint8Array => {
+export const commandScript = (body: CommandBody, cwd: ScriptCwd): Uint8Array => {
+  const prelude = scriptPrelude(cwd)
   const slot = encode(bodyText(body))
-  const script = new Uint8Array(SCRIPT_PRELUDE.length + slot.length + SCRIPT_POSTLUDE.length)
-  script.set(SCRIPT_PRELUDE, 0)
-  script.set(slot, SCRIPT_PRELUDE.length)
-  script.set(SCRIPT_POSTLUDE, SCRIPT_PRELUDE.length + slot.length)
+  const script = new Uint8Array(prelude.length + slot.length + SCRIPT_POSTLUDE.length)
+  script.set(prelude, 0)
+  script.set(slot, prelude.length)
+  script.set(SCRIPT_POSTLUDE, prelude.length + slot.length)
   return script
 }
 

@@ -6,6 +6,7 @@ import {
   START_DEADLINE_MS,
   SWEEP_CONFIRM_GAP_MS,
   commandScript,
+  type ScriptCwd,
   confirmedStaleRuns,
   heartbeatStale,
   mapGuestExit,
@@ -54,7 +55,7 @@ export type WinExecRequest = {
   signal: AbortSignal
 }
 
-export type RunToExitRequest = {share: Share; body: CommandBody; token: Token; stdin: Uint8Array | undefined; timeoutMs: number}
+export type RunToExitRequest = {share: Share; body: CommandBody; cwd: ScriptCwd; token: Token; stdin: Uint8Array | undefined; timeoutMs: number}
 export type RunOutput = {code: number; stdout: Uint8Array; stderr: Uint8Array}
 
 const POLL_MS = 50
@@ -77,11 +78,11 @@ const userFor = (token: Token): PrlUser => (token === 'standard' ? 'desktop' : '
 
 const failureOf = (result: PrlExecResult): string | undefined => (result.hostCode === 0 ? undefined : `exit ${result.hostCode}: ${result.stderr.trim()}`)
 
-function startRun(deps: RunDeps, share: Share, body: CommandBody, stdin: Uint8Array | undefined): {runId: RunId; run: RunFiles} {
+function startRun(deps: RunDeps, share: Share, body: CommandBody, cwd: ScriptCwd, stdin: Uint8Array | undefined): {runId: RunId; run: RunFiles} {
   const runId = newRunId(deps.randomBytes)
   const run = runFiles(share.hostDir, runId)
   if (stdin !== undefined) deps.files.write(run.stdin, stdin)
-  deps.files.write(run.script, commandScript(body))
+  deps.files.write(run.script, commandScript(body, cwd))
   return {runId, run}
 }
 
@@ -215,7 +216,7 @@ export async function winExec(deps: RunDeps & {sleep: (ms: number) => Promise<vo
     sweep.confirmed = true
     sweepSecondLook(deps, uuid, request.share, marks, deps.clock())
   }
-  const {runId, run} = startRun(deps, request.share, request.body, request.stdin)
+  const {runId, run} = startRun(deps, request.share, request.body, 'checkout', request.stdin)
   const launch: Launch = {attempts: 0, returnedAt: undefined, lastFailure: undefined}
   const heartbeat: {watch: HeartbeatWatch | undefined} = {watch: undefined}
   const launcherCalls: Promise<void>[] = []
@@ -312,7 +313,7 @@ function readCounted(deps: RunDeps & {sleepSync: (ms: number) => void}, path: st
 
 // Internal guest operations keep IGuest synchronous, so this path blocks. It returns the raw guest code, not the vm exit status.
 export function runToExit(deps: RunDeps & {sleepSync: (ms: number) => void}, uuid: string, request: RunToExitRequest): RunOutput {
-  const {runId, run} = startRun(deps, request.share, request.body, request.stdin)
+  const {runId, run} = startRun(deps, request.share, request.body, request.cwd, request.stdin)
   const startedAt = deps.clock()
   const launch: Launch = {attempts: 0, returnedAt: undefined, lastFailure: undefined}
   const heartbeat: {watch: HeartbeatWatch | undefined} = {watch: undefined}

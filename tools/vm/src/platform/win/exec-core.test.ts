@@ -7,7 +7,6 @@ import {
   PRLCTL_EXEC_TIMEOUT_MS,
   LOST_RUN_EXIT,
   SCRIPT_POSTLUDE,
-  SCRIPT_PRELUDE,
   SHARE_INBOX_DIR,
   START_DEADLINE_MS,
   SWEEP_CONFIRM_GAP_MS,
@@ -15,6 +14,7 @@ import {
   SWEEP_HEARTBEAT_AGE_MS,
   VISIBILITY_DELAY_MS,
   commandScript,
+  scriptPrelude,
   confirmedStaleRuns,
   elevatedMayRegister,
   exitRecordFrom,
@@ -67,10 +67,11 @@ const contains = (haystack: Uint8Array, needle: Uint8Array) => {
   return false
 }
 
-const slotOf = (script: Uint8Array): Uint8Array => {
-  expect(startsWith(script, SCRIPT_PRELUDE)).toBe(true)
+const CHECKOUT_PRELUDE = scriptPrelude('checkout')
+const slotOf = (script: Uint8Array, prelude: Uint8Array = CHECKOUT_PRELUDE): Uint8Array => {
+  expect(startsWith(script, prelude)).toBe(true)
   expect(endsWith(script, SCRIPT_POSTLUDE)).toBe(true)
-  return script.slice(SCRIPT_PRELUDE.length, script.length - SCRIPT_POSTLUDE.length)
+  return script.slice(prelude.length, script.length - SCRIPT_POSTLUDE.length)
 }
 
 const runIdFor = (seed: number): RunId => newRunId(seededBytes(seed))
@@ -140,29 +141,41 @@ describe('commandScript', () => {
     'empty text': ''
   }
 
-  test('the prelude starts with the UTF-8 BOM', () => {
-    expect(startsWith(SCRIPT_PRELUDE, BOM)).toBe(true)
+  test('both preludes start with the UTF-8 BOM', () => {
+    expect(startsWith(scriptPrelude('checkout'), BOM)).toBe(true)
+    expect(startsWith(scriptPrelude('home'), BOM)).toBe(true)
     expect(startsWith(SCRIPT_POSTLUDE, BOM)).toBe(false)
+  })
+
+  test('only the checkout prelude enters the guest worktree, and the home prelude stays in the profile folder', () => {
+    expect(decode(scriptPrelude('checkout'))).toContain("Set-Location -LiteralPath (Join-Path $env:USERPROFILE 'wt')")
+    expect(decode(scriptPrelude('home'))).toContain('Set-Location -LiteralPath $env:USERPROFILE')
+    expect(decode(scriptPrelude('home'))).not.toContain("'wt'")
+    expect(decode(scriptPrelude('home'))).not.toContain('the guest worktree is missing')
+  })
+
+  test('a home script keeps the text byte-exact between the home prelude and the postlude', () => {
+    expect(slotOf(commandScript({kind: 'text', text: 'Write-Output $env:X'}, 'home'), scriptPrelude('home'))).toEqual(utf8('Write-Output $env:X'))
   })
 
   for (const [name, text] of Object.entries(cases)) {
     test(`${name} survives byte-exact between the prelude and the postlude`, () => {
-      expect(slotOf(commandScript({kind: 'text', text}))).toEqual(utf8(text))
+      expect(slotOf(commandScript({kind: 'text', text}, 'checkout'))).toEqual(utf8(text))
     })
   }
 
   test('seeded texts survive byte-exact between the prelude and the postlude', () => {
     for (let seed = 1; seed <= 200; seed++) {
       const text = seededText(seed)
-      expect(slotOf(commandScript({kind: 'text', text}))).toEqual(utf8(text))
+      expect(slotOf(commandScript({kind: 'text', text}, 'checkout'))).toEqual(utf8(text))
     }
   })
 
   test('the prelude and the postlude hold no user text and name no user', () => {
     const marker = 'user-marker-5f1c'
-    const script = commandScript({kind: 'text', text: marker})
-    expect(script.length).toBe(SCRIPT_PRELUDE.length + utf8(marker).length + SCRIPT_POSTLUDE.length)
-    for (const fixed of [SCRIPT_PRELUDE, SCRIPT_POSTLUDE]) {
+    const script = commandScript({kind: 'text', text: marker}, 'checkout')
+    expect(script.length).toBe(CHECKOUT_PRELUDE.length + utf8(marker).length + SCRIPT_POSTLUDE.length)
+    for (const fixed of [CHECKOUT_PRELUDE, scriptPrelude('home'), SCRIPT_POSTLUDE]) {
       expect(contains(fixed, utf8(marker))).toBe(false)
       expect(decode(fixed).toLowerCase()).not.toContain('c:\\users')
       expect(decode(fixed)).not.toContain('\\Users\\')
@@ -170,13 +183,14 @@ describe('commandScript', () => {
   })
 
   test('the prelude ends a line and the postlude starts a new one, so the text cannot join them', () => {
-    expect(SCRIPT_PRELUDE.at(-1)).toBe(0x0a)
+    expect(CHECKOUT_PRELUDE.at(-1)).toBe(0x0a)
+    expect(scriptPrelude('home').at(-1)).toBe(0x0a)
     expect(SCRIPT_POSTLUDE.at(0)).toBe(0x0a)
   })
 
   test('a script body holds one line that calls the inbox script, and nothing else', () => {
-    const slotA = decode(slotOf(commandScript({kind: 'script', name: 'setup-a.ps1'})))
-    const slotB = decode(slotOf(commandScript({kind: 'script', name: 'other_b.ps1'})))
+    const slotA = decode(slotOf(commandScript({kind: 'script', name: 'setup-a.ps1'}, 'checkout')))
+    const slotB = decode(slotOf(commandScript({kind: 'script', name: 'other_b.ps1'}, 'checkout')))
     expect(slotA).toContain(SHARE_INBOX_DIR)
     expect(slotA.split('setup-a.ps1')).toHaveLength(2)
     expect(slotA.replace('setup-a.ps1', 'other_b.ps1')).toBe(slotB)
@@ -185,7 +199,7 @@ describe('commandScript', () => {
 
   test('a script name that is not a plain .ps1 file name is refused', () => {
     for (const name of ['', '../x.ps1', 'a\\b.ps1', "it's.ps1", 'x.txt', '.ps1', 'a b.ps1', 'x.ps1\n']) {
-      expect(() => commandScript({kind: 'script', name})).toThrow(VmError)
+      expect(() => commandScript({kind: 'script', name}, 'checkout')).toThrow(VmError)
     }
   })
 })

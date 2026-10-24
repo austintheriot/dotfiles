@@ -319,6 +319,37 @@ test('mark with no recording refuses, and stop with no recording refuses', async
   world.clean()
 })
 
+test('a mark with an empty key refuses with the mac usage text and logs nothing', async () => {
+  const world = makeWorld()
+  await world.start()
+
+  const marked = await world.request({command: 'mark', mark: {kind: 'key', key: ''}})
+  const {out} = await world.collect()
+
+  expect(marked).toEqual({kind: 'refused', message: 'usage: mark key <key> | mark note (text on stdin)'})
+  expect(out('timeline.jsonl')).toBe('')
+  world.clean()
+})
+
+test('after a refused stop, a capture that ends on its own is still restarted', async () => {
+  const world = makeWorld({movieless: true, exitAfterMs: 400, exitRuns: 2})
+  const {owner} = await world.start()
+
+  const refused = await world.request({command: 'stop'})
+  await world.request({command: 'pause', reason: 'human sign-in'})
+  await world.request({command: 'resume'})
+  await Bun.sleep(1500)
+  const runs = world.ffmpegRuns()
+  for (const index of [1, 2, 3]) writeFileSync(join(world.stateDir, `segment-${index}.mkv`), 'MKV')
+  const stopped = await world.request({command: 'stop'})
+  await owner
+
+  expect(refused).toEqual({kind: 'refused', message: `no movie at ${join(world.stateDir, 'segment-1.mkv')}`})
+  expect(runs).toBe(3)
+  expect(stopped.kind).toBe('stopped')
+  world.clean()
+}, 15_000)
+
 test('an owner that gets no start leaves after its idle bound', async () => {
   const world = makeWorld({}, {launchMs: 50, timeouts: {...TIMEOUTS, ownerConnectMs: 100}})
   const idleMs = recorderBounds(world.plan.timeouts, world.plan.launchMs).ownerIdleMs

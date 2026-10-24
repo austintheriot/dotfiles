@@ -1,8 +1,8 @@
 # vm
 
-`vm` runs QA for one pull request in its own virtual machine (VM). Each VM is a Tart clone of a base image. On macOS, the base is `pr-qa-base-mac`. The VM holds a signed-in Chrome for web QA, a copy of the PR's checkout for desktop QA, and a screen recorder that edits each QA step into a short MP4 with the cursor, clicks, and keys marked.
+`vm` runs QA for one pull request in its own virtual machine (VM). On macOS, each VM is a Tart clone of the base image `pr-qa-base-mac`. On Windows, each VM is a Parallels clone of a base image `pr-qa-base-win-<slot>`. The VM holds a signed-in Chrome for web QA, a copy of the PR's checkout for desktop QA, and a screen recorder that edits each QA step into a short MP4 with the cursor, clicks, and keys marked.
 
-Every command that acts on a VM names the VM by pull request (PR) number and platform: `<pr> <platform>`. The platforms are `mac` and `win`. This build runs `mac` only. See [Platforms](#platforms).
+Every command that acts on a VM names the VM by pull request (PR) number and platform: `<pr> <platform>`. The platforms are `mac` and `win`. See [Platforms](#platforms).
 
 The tool is project-neutral. A project profile, a JSON file that lives outside this repository, says which checkout paths to copy, which files the image needs, and how to fill its package caches. See [Project profile](#project-profile).
 
@@ -42,14 +42,13 @@ For web QA, add `vm browser <pr> <platform>` to an MCP (Model Context Protocol) 
 | Platform | Hypervisor | Base image | Status |
 |---|---|---|---|
 | `mac` | Tart | `pr-qa-base-mac` | Available |
-| `win` | Parallels | none | Not available in this build |
+| `win` | Parallels | `pr-qa-base-win-<slot>` (Windows 11 Arm64) | Available. Windows is not activated yet. See [Windows activation](#windows-activation) |
 
-A VM name carries its platform: `pr-qa-<pr>-mac`. A macOS VM and a Windows VM of one PR have separate leases and separate owners.
+A VM name carries its platform: `pr-qa-<pr>-mac` or `pr-qa-<pr>-win`. A macOS VM and a Windows VM of one PR have separate leases and separate owners.
 
-A command that names `win` fails in one of two ways:
+When the profile does not enable `win`, a command that names `win` exits 78 and prints `the profile does not enable win`. The default profile enables `mac` only. To enable `win`, add a `win` key to `platforms` in the profile. See [Project profile](#project-profile).
 
-- When the profile does not enable `win`, the command exits 78 and prints `the profile does not enable win`. The default profile enables `mac` only.
-- When the profile enables `win`, the command exits 69 and prints `the win platform is not available in this build`.
+Windows needs Parallels Desktop Pro or Business 27.0.3 or later, and a Mac with Apple silicon. See [Windows isolation and network](#windows-isolation-and-network) and [Running commands on Windows](#running-commands-on-windows).
 
 The old call form, with no platform, never runs. `vm exec 1234 'cd app'` exits 64 and prints the new form: `vm exec 1234 mac 'cd app'`. A default platform can act on the wrong VM.
 
@@ -57,10 +56,10 @@ The old call form, with no platform, never runs. `vm exec 1234 'cd app'` exits 6
 
 | Command | What it does |
 |---|---|
-| `vm up [--headless] [--mic none\|loopback\|host] [--mic-access prompt\|granted] <pr> <platform> <worktree>` | Clone `pr-qa-base-mac` as `pr-qa-<pr>-mac`, boot it, and copy the tracked files under the profile's `worktree.paths` into `~/wt`. The VM has no microphone by default. See [Audio](#audio). `--mic host` is for `win` only, so `vm up <pr> mac --mic host` exits 64. The lease records the audio options |
-| `vm exec [--elevated] [--script <name>] <pr> <platform> <command-line...>` | Run one zsh command line in `~/wt` inside the VM. The exit code is the command's. `--elevated` and `--script` are for `win` only, so with `mac` they exit 64. Put every option before `<pr>`: `vm exec` treats each word after `<platform>` as guest text. When `~/wt` does not exist in the guest, `vm exec` prints `vm: ~/wt does not exist in this VM, so the command did not run` to stderr and exits 66. A guest command can also exit 66, so read stderr to tell the two apart. When the host reader of its stdout closes (for example `vm exec ... \| head`), it stops the command and exits 141. When the guest agent is not ready yet, it retries once, unless stdin carries data or the command already printed output. When the command fails, `vm exec` checks the VM network and can print a diagnosis line on stderr |
+| `vm up [--headless] [--mic none\|loopback\|host] [--mic-access prompt\|granted] <pr> <platform> <worktree>` | Clone `pr-qa-base-mac` as `pr-qa-<pr>-mac`, boot it, and copy the tracked files under the profile's `worktree.paths` into `~/wt`. For `win`, clone the base of the Windows slot as `pr-qa-<pr>-win`, copy the files into `%USERPROFILE%\wt`, and print an activation note on stderr (see [Windows activation](#windows-activation)). Before `vm up win` starts a clone, it checks isolation and the pf rules, and it exits 78 when either fails (see [Windows isolation and network](#windows-isolation-and-network)). The VM has no microphone by default. See [Audio](#audio). `--mic host` is for `win` only, so `vm up <pr> mac --mic host` exits 64. The lease records the audio options |
+| `vm exec [--elevated] [--script <name>] <pr> <platform> <command-line...>` | Run one command line in the VM: zsh in `~/wt` on `mac`, PowerShell 7 in `%USERPROFILE%\wt` on `win`. The exit code is the command's. On `win`, a guest code above 124 becomes 125 (see [Exit codes](#exit-codes)). `--elevated` runs the command as the guest `system` account. `--script <name>` runs a `.ps1` file that `vm push` copied, instead of a command line. Both options are for `win` only, so with `mac` they exit 64. On `win`, give `--script` or a command line, not both. See [Running commands on Windows](#running-commands-on-windows). Put every option before `<pr>`: `vm exec` treats each word after `<platform>` as guest text. When `~/wt` does not exist in the guest, `vm exec` prints `vm: ~/wt does not exist in this VM, so the command did not run` to stderr and exits 66. A guest command can also exit 66, so read stderr to tell the two apart. When the host reader of its stdout closes (for example `vm exec ... \| head`), it stops the command and exits 141. When the guest agent is not ready yet, it retries once, unless stdin carries data or the command already printed output. When the command fails, `vm exec` checks the VM network and can print a diagnosis line on stderr |
 | `vm pull <pr> <platform> <vm-path>` | Copy one VM file to `~/Library/Caches/vm/drop/pr-qa-<pr>-<platform>/<name>`. `<name>` is the last segment of `<vm-path>`. stdout is one line: the host path. Copy the file from there to where you need it. `--to` exits 64 and names the drop path. See [Host file rules](#host-file-rules). When the guest agent is not ready, it retries the copy once from byte 0 |
-| `vm push <pr> <platform> <name> [--to <vm-dir>]` | Copy one file from the VM's host inbox, `/tmp/pr-review-qa/pr-qa-<pr>-<platform>/inbox/<name>`, into the VM. Put the file in the inbox first. `vm push` reads no other host path. Without `--to`, the file goes to `~/xfer` in the VM. stdout is exactly one line: the guest path. See [Host file rules](#host-file-rules) |
+| `vm push <pr> <platform> <name> [--to <vm-dir>]` | Copy one file from the VM's host inbox, `/tmp/pr-review-qa/pr-qa-<pr>-<platform>/inbox/<name>`, into the VM. Put the file in the inbox first. `vm push` reads no other host path. Without `--to`, the file goes to `~/xfer` in the VM (`%USERPROFILE%\xfer` on `win`). On `win`, `vm push` also leaves the file in the share inbox that `vm exec --script` reads. stdout is exactly one line: the guest path. See [Host file rules](#host-file-rules) |
 | `vm record start <pr> <platform> <step> <caption>` | Start a full-screen recording of one QA step. The step name is 1 to 32 letters, digits, or dashes. It returns after the first frame is captured. When the recorder refuses (for example, a step is still recording), it prints the reason and exits 65 |
 | `vm record stop <pr> <platform>` | Stop the recording and copy its sources into `~/Library/Caches/vm/drop/pr-qa-<pr>-<platform>-video/step-<step>/`. It renders nothing. stdout is the step directory and nothing else. The last stderr line is the next command, `next: vm render <pr> <platform> <step>`. The step in the guest's `recording.json` must equal the step that `record start` recorded on the host. When the two differ, or the host has no record, it exits 65, keeps nothing, and deletes nothing. The sources then stay in `<vm>-video/incoming/`. After the host keeps the sources, it deletes the guest movie files |
 | `vm render <pr> <platform> <step>` | Edit a stopped step from its kept sources in `~/Library/Caches/vm/drop/<vm>-video/step-<step>/` into `/tmp/pr-review-qa/pr-qa-<pr>-<platform>-step-<step>.mp4`. Run it inside the agent sandbox. stdout is the MP4 path and nothing else. `vm down` deletes the fonts of the VM and never touches the drop root. After `vm down`, a render prints a `WARNING:` line and uses system fonts. A failed render exits 70 |
@@ -70,7 +69,7 @@ The old call form, with no platform, never runs. `vm exec 1234 'cd app'` exits 6
 | `vm record resume <pr> <platform>` | Start capturing again after `pause`. It returns after the first frame is captured, so the next action is in the video |
 | `vm browser <pr> <platform>` | Stdio Playwright MCP server attached to the VM's Chrome |
 | `vm restart [--headless] [--mic none\|loopback\|host] <pr> <platform>` | Stop the VM and boot it again. Without `--mic`, it keeps the device the lease records. `--mic` changes the device and keeps the microphone permission. When admission refuses or the relaunch fails, the lease keeps the device the VM booted with. `--mic-access` exits 64, because only a fresh clone can be trusted as "not granted". `~/wt` and its builds stay, and the lease stays. Use it when the network breaks after the host sleeps (Softnet), and after any guest reboot. It runs the same guest setup as `vm up`, without the worktree copy. It applies the same ownership rule as `vm up`: it refuses a VM that another live session owns, or a running VM with no lease |
-| `vm image build <platform> [--checkout <path>]` | Run only the image steps that are due: `provision`, `grant`, `audio`, `approve`, `warm`, `signin`. Needs a terminal. Without `--checkout`, it skips `warm`. When only the old base name `pr-qa-base` exists, it first renames that base to `pr-qa-base-mac` (it refuses with 73 while `pr-qa-base` runs). See [Migration](#migration). The host keeps the step markers and the Google session state of each base under its own name in `~/.cache/pr-review/vm-image-state.json` |
+| `vm image build <platform> [--checkout <path>]` | Run only the image steps that are due. For `mac`, the steps are `provision`, `grant`, `audio`, `approve`, `warm`, `signin`. For `win`, the steps are `provision`, `isolate`, `display`, `logon`, `prompts`, `audio`, `signin`, `warm`. Windows has no `approve` step. Needs a terminal. Without `--checkout`, it skips `warm`. When only the old base name `pr-qa-base` exists, it first renames that base to `pr-qa-base-mac` (it refuses with 73 while `pr-qa-base` runs). See [Migration](#migration). The host keeps the step markers and the Google session state of each base under its own name in `~/.cache/pr-review/vm-image-state.json` |
 | `vm image provision <platform>` | Install the toolchain and the profile's `provision.files` in `pr-qa-base-mac` |
 | `vm image grant <platform>` | Grant every macOS permission QA needs in `pr-qa-base-mac`, except the microphone and the camera: it removes their grants from the base, so a clone starts at the fresh-user defaults. Nothing grants the camera. `vm up` warns when the base was granted before this change. Needs SIP off in the guest |
 | `vm image audio <platform>` | Install BlackHole 2ch in `pr-qa-base-mac` and park its plug-in in `/Library/Audio/Plug-Ins/HAL.disabled/`, so a clone has no input device until `vm up --mic loopback` connects it |
@@ -79,6 +78,7 @@ The old call form, with no platform, never runs. `vm exec 1234 'cd app'` exits 6
 | `vm image warm <platform> <checkout>` | Fill the package caches in `pr-qa-base-mac` with the profile's `warm.installs`, run on a copy of the checkout |
 | `vm session inject-electron <pr> <platform> [--port <port>] [--url <substring>]` | Write the stored Google cookies into an Electron app in the PR VM, so an OAuth2 Proxy page passes without a password |
 | `vm down <pr> <platform>` | Stop and delete the VM, then delete its inbox, its Windows slot, its lease, and its fonts. Then delete `/tmp/pr-review-qa/<vm>/` when it is empty. `<vm>-image.txt` stays. `vm down` runs inside the agent sandbox, so it cannot delete the drop root. See [The rule](#the-rule) |
+| `vm setup network` | Load the pf rules that keep Windows guests off this Mac and the local network. Run it as `sudo vm setup network` in a terminal. It is not tied to one VM. See [Windows isolation and network](#windows-isolation-and-network) |
 | `vm list [--json]` (alias `vm ls`) | List the QA VMs of every enabled platform with platform, state, slot, audio, and the session that owns each one. See [vm list](#vm-list) |
 | `vm doctor [<platform>]` | Check that this Mac can run QA VMs, and show which profile `vm` reads. See [vm doctor](#vm-doctor) |
 
@@ -88,9 +88,9 @@ The old call form, with no platform, never runs. `vm exec 1234 'cd app'` exits 6
 
 ### vm list
 
-`vm list` reads the VM list of every enabled platform's hypervisor. In this build, that is `tart list` for `mac`.
+`vm list` reads the VM list of every enabled platform's hypervisor. That is `tart list` for `mac` and `prlctl list` for `win`.
 
-When one platform fails, `vm list` prints `WARNING: <platform> VMs are not listed: <reason>` to stderr, skips that platform, and lists the others. An enabled platform that this build does not include (`win`) fails the same way. `vm list` never needs `mac` to be enabled. When every enabled platform fails, it exits 69, because an empty list reads as "no VMs". With no VMs, the text output is `no QA VMs`.
+When one platform fails, `vm list` prints `WARNING: <platform> VMs are not listed: <reason>` to stderr, skips that platform, and lists the others. A platform whose hypervisor tool fails is skipped the same way. `vm list` never needs `mac` to be enabled. When every enabled platform fails, it exits 69, because an empty list reads as "no VMs". With no VMs, the text output is `no QA VMs`.
 
 `--json` prints one line to stdout, `{"data": [...]}`. The rows are sorted by `pr`, then `platform`. The text output has the same order. Each row has these fields:
 
@@ -116,7 +116,9 @@ If no row fails, the exit code is 0. If a row fails, the exit code is the code o
 | Case | Exit |
 |---|---|
 | `vm doctor <platform>` names a platform that the profile does not enable, or the profile is invalid | 78 |
-| An enabled platform is not available in this build (`win`) | 69 |
+| A `win` host check fails: the Parallels version or edition, the pf anchor, the guest tools state, or the VM list of `prlctl` | 69 |
+| A `win` base is missing, the guest tools are not built or are older than their sources, or a licensed base is not activated | 66 |
+| A `win` base has host sharing on | 78 |
 | A host tool is missing or too old: Apple silicon, `bun`, `tart`, `softnet`, `ffmpeg`, Google Chrome, or `vm` on `PATH`. The `ffmpeg 7.0 or later` row reads `ffmpeg -version` and `ffprobe -version`. It fails for a version before 7.0, because the video editor passes the filter graph with `-/filter_complex`, which ffmpeg 7.0 added. It also fails when it cannot read the version, and it then prints the first line of the output. The fix is `brew upgrade ffmpeg` | 69 |
 | The base image, an image step, the loopback driver in the base, or the Google session is missing or lapsed | 66 |
 | Free disk is 10 GB or less | 74 |
@@ -150,13 +152,13 @@ When the guest agent is not ready and stderr is a terminal, `vm exec` prints a d
 | 64 | Bad arguments, `vm record rerender` (it names `vm render` instead), a worktree path that does not exist (`up`), the old call form with no platform, an option that the platform does not take (`--elevated`, `--script`, or `--mic host` with `mac`, `--mic-access` on `restart`), `--to` on `pull` (the message names the drop path), a file name that `pull` or `push` refuses (see [Host file rules](#host-file-rules)), or a file name longer than 238 bytes in UTF-8 (`pull`, `push`), because the temp name adds 17 bytes to the 255-byte limit | Read the usage line or the reason it prints |
 | 65 | The recorder refused (`record start`, `record stop`, and the other `record` commands). Or `record stop` found a guest `recording.json` that names no step, or names a step that is not a step name | Read the reason it prints. The sources stay in `<vm>-video/incoming/`. For a step problem, run `vm record start` again |
 | 66 | A file to read is missing (`pull`, `push`, `render`), `vm doctor` found the base image, an image step, or the Google session missing, `~/wt` is missing in the guest (`exec`), the VM does not exist (`restart`), `pr-qa-base-mac` is missing (image steps), only the old base name `pr-qa-base` exists (`up` and every image step except `vm image build`, and the message prints `tart rename pr-qa-base pr-qa-base-mac`), a provision file is missing (`vm image provision`), a required warm lockfile is missing (`vm image warm`), the clone has no BlackHole driver (`vm up --mic loopback`, fix: `vm image audio mac`), or the stored Google session is missing or invalid (`vm session inject-electron`) | Check the path. For `restart`, run `vm up`. For the image steps, follow [setup/README.md](setup/README.md). For the old base name, run `vm image build mac` or the printed `tart rename` command. For the session, run `vm image signin mac` |
-| 69 | The VM did not boot, a `tart` command ran longer than its time bound (see [Admission](#admission)), `restart` could not stop it, `up` could not delete the old clone of that PR (it releases the lease), `up`, `restart`, or `down` could not read the VM list (`tart list` failed, could not start, or printed an unexpected shape), `vm list` could not read the list of any enabled platform, a command that acts on a PR's VM could not read the process table or a lease file (so ownership is unproven and the VM is left alone), a command named `win` while the profile enables it (not available in this build), Bun is missing or too old, a guest step of `vm image provision` failed, `vm image approve` or `vm image signin` has no terminal, `--mic host` has no terminal on stdin, SIP is on in the guest (`vm image grant`), `vm image approve` was not confirmed, the Keychain read failed (`vm image signin`), `tart delete` failed (`vm down`), `ps` failed (`vm list` and every ownership check), a file copy into the guest failed (`vm push`), the loopback device check in the guest failed (`vm up` and `vm restart`), or `vm doctor` found a host tool missing | Read the reason it prints, then run `vm doctor`. For a missing terminal, run the command yourself in a terminal |
+| 69 | The VM did not boot, a `tart` command ran longer than its time bound (see [Admission](#admission)), `restart` could not stop it, `up` could not delete the old clone of that PR (it releases the lease), `up`, `restart`, or `down` could not read the VM list (`tart list` failed, could not start, or printed an unexpected shape), `vm list` could not read the list of any enabled platform, a command that acts on a PR's VM could not read the process table or a lease file (so ownership is unproven and the VM is left alone), a guest run of `vm exec` on `win` was lost (the guest did not start it, or restarted while it ran) or its VM is not running, Bun is missing or too old, a guest step of `vm image provision` failed, `vm image approve` or `vm image signin` has no terminal, `--mic host` has no terminal on stdin, SIP is on in the guest (`vm image grant`), `vm image approve` was not confirmed, the Keychain read failed (`vm image signin`), `tart delete` failed (`vm down`), `ps` failed (`vm list` and every ownership check), a file copy into the guest failed (`vm push`), the loopback device check in the guest failed (`vm up` and `vm restart`), or `vm doctor` found a host tool missing | Read the reason it prints, then run `vm doctor`. For a missing terminal, run the command yourself in a terminal |
 | 70 | The recorder in the guest printed a result that does not match the protocol, or it crashed during `record stop`. Or the render failed (`render`) | Read the reason it prints. For the recorder, run `vm record stop` again, or `vm down` and `vm up` to get a new VM. For a failed render, the sources stay in the step directory: run the `vm render` command that the message names |
 | 73 | Another live session owns that PR's VM (`up`, `restart`, `exec`, `pull`, `push`, `record`, `browser`, `session inject-electron`, `down`), `up` found a VM of that PR that is not stopped and whose lease owner exited (only `vm down <pr> <platform>` clears it, so a retry does not help), `up` or `restart` found the VM in any state except stopped (running, suspended, paused, or transitioning) with no lease, a lease has a newer version than this `vm` reads, another `vm` command held the lock of that VM for 30 s, `pr-qa-base-mac` is running (every image step and `vm up`), or the old `pr-qa-base` is running (`vm image build`) | Wait for it, or ask its owner (`vm list`). For a VM whose owner exited, run the `vm down` command that the message names |
 | 74 | `vm up`, or `restart` of a stopped or suspended VM, found 10 GB or less of spare disk. `up` reclaims abandoned VMs first, so their space counts as free. Or `vm doctor` found 10 GB or less of free disk. Or `exec`, `push`, or `record start` found less than 3 GB of free disk. Or `record stop` could not copy a source file from the guest. Or `vm` could not delete a file or directory under `/tmp/pr-review-qa` or the drop root (`record stop`, `render`, `down`, `up`), and the message names the path. A failed delete in the 7-day cleanup of `pull` and `record start` prints a `WARNING:` line and does not exit 74. Or `record stop` or `render` found a file named like a kept segment (`segment-<n>.mov`) with no segment number, so the render cannot order it. Or `pull` or `record start` or `record stop` found a directory from home down to the drop root that is a symlink, is not a directory, or has another owner, and the message names it | For `up`, `restart`, `exec`, `push`, and `record start`: free disk space, then retry. For a failed copy, read the reason it prints. The guest files stay in the VM, and `<vm>-video/incoming/` holds the files that arrived. For a failed delete: fix the permissions of the path it names, or delete that path, then retry. For a segment name: delete or rename that file in the step directory, then run `vm render`. For the drop root: make the path that it names a real directory that you own |
 | 75 | The host already runs two macOS guests, Tart or Parallels, the most macOS allows (`up`, or `restart` of a stopped or suspended VM). The admission check or `tart run` reports the limit. Or `up` or `restart` waited 1231 s for the admission lock (see [Admission](#admission)) | Retry later. Never stop another session's VM. A full host can also follow a spent reclaim credit (see [VM ownership](#vm-ownership)): retry, and the next `up` reclaims the VM that this `up` left |
-| 78 | `VM_PROFILE` is set for `exec`, `pull`, or `record`, which read only the default profile. Or the profile is invalid (`up`, `restart`, every image step, `vm doctor`). Or the profile has no `warm` section (`vm image warm`), or a command names a platform that the profile does not enable | Read the reason it prints, then fix the profile. `vm doctor` shows the same reason |
-| 125 | Reserved for Windows. This build never returns it | |
+| 78 | `VM_PROFILE` is set for `exec`, `pull`, or `record`, which read only the default profile. Or the profile is invalid (`up`, `restart`, every image step, `vm doctor`). Or the profile has no `warm` section (`vm image warm`), or a command names a platform that the profile does not enable. Or `vm up win` found host sharing on in the clone, or the pf rules not loaded. Or `vm image build win` stopped at `isolate` or `logon` (see [Windows isolation and network](#windows-isolation-and-network) and [Windows sign-in](#windows-sign-in)) | Read the reason it prints, then fix the profile. `vm doctor` shows the same reason |
+| 125 | `vm exec` on `win`: the guest command exited with a code outside 0 to 124. `vm` prints `vm: guest exit code <n> (0x<hex>)` on stderr. When the guest code is only the low 8 bits of the real code, `vm` prints a second note | Read the note for the real code |
 | 141 | `exec`: the host reader of stdout closed (for example `vm exec ... \| head`), and `vm` stopped the guest command | Nothing. This is the shell's closed-pipe code |
 
 When `vm up` gets SIGHUP, SIGINT, or SIGTERM, it ends by that signal, so the shell shows exit 129, 130, or 143. See [Interrupting `vm up`](#interrupting-vm-up).
@@ -331,7 +333,80 @@ The guest loopback driver is not chosen yet. The guest is Windows 11 on Arm64. A
 
 - Of the three drivers checked (VB-CABLE, Virtual-Audio-Driver, TVirtAudio), VB-CABLE is the only free-to-try one with a production-signed Arm64 driver and a true cable (playback `CABLE Input` to recording `CABLE Output`). It needs a paid license for company use.
 - Virtual-Audio-Driver is free, but its Arm64 driver is not production signed. It needs `bcdedit /set testsigning on`, which needs Secure Boot off in the base.
-- `LOOPBACK_INPUT_NAME` in `src/platform/win/audio.ts` holds the VB-CABLE recording endpoint name, `CABLE Output (VB-Audio Virtual Cable)`. When the choice is a different driver, change that constant.
+- `LOOPBACK_INPUT_NAME` in `src/platform/win/audio.ts` holds the VB-CABLE recording endpoint name, `CABLE Output (VB-Audio Virtual Cable)`. The name is provisional. When the choice is a different driver, change that constant.
+- No driver is pinned in the code today (`LOOPBACK_DRIVER` in `src/platform/win/constants.ts` is unset). The `audio` image step allows the microphone in the base and skips the driver install with the reason `no loopback driver pinned`. Until a driver is pinned, `--mic loopback` on `win` exits 66, and `vm doctor win` says that no loopback driver is chosen yet.
+
+## Windows
+
+The sections below describe what `win` does today. `vm pull`, `vm record`, `vm browser`, and `vm down` take the same arguments on `win` as on `mac`.
+
+### Running commands on Windows
+
+- `vm exec <pr> win '<command-line>'` runs the command line in PowerShell 7 (`pwsh`). The `provision` image step installs PowerShell 7 in the base.
+- The command starts in the worktree, `%USERPROFILE%\wt`. When that folder does not exist, `vm exec` prints `vm: the guest worktree is missing` to stderr and exits 66.
+- Without `--elevated`, the command runs as the signed-in desktop user. With `--elevated`, it runs as the guest `system` account.
+- `--script <name>` runs the `.ps1` file `<name>` from the share inbox. Run `vm push <pr> win <name>` first. The name is a plain file name that ends in `.ps1`.
+- `vm` reads all of stdin to the end before the command starts. It does not stream stdin. A command that reads stdin gets the whole input, then end of file.
+- Carriage returns and line feeds pass through unchanged in stdin, stdout, and stderr. `vm` does not convert CRLF.
+- Each run has a folder `~/.cache/vm/xfer/<vm>/runs/<run-id>/` on the host. The guest reaches it as `\\Mac\vm-xfer\<vm>\runs\<run-id>`. The folder holds the script, the stdin, the stdout, the stderr, and the status and exit files. When the run ends, `vm` deletes the folder.
+- The exit code of `prlctl` is not the result of the command. The guest launcher writes the real code to the exit file, and `vm` reads it from there. A failed `prlctl` call only makes `vm` call the launcher again.
+- A guest code from 0 to 124 passes through. Any other guest code becomes 125, and `vm` prints a stderr note with the real code in decimal and hex.
+- When the guest does not start the command after two launcher calls, or restarts while the command runs, `vm exec` exits 69. When the VM is not running, `vm exec` exits 69 and keeps the run folder.
+- To cancel, send SIGINT, SIGTERM, or SIGHUP to `vm exec`, or close the host pipe of stdout. `vm` then calls the guest launcher in `stop` mode for that run, and the launcher stops the command. A closed stdout pipe exits 141. A signal ends `vm exec` with the exit code of that signal. When the stop call fails twice, `vm` prints a note that the command can still run.
+
+### Windows activation
+
+Task 3 of the Windows plan is blocked on the Parallels license. So `vm` has no activation flow yet.
+
+- With no licenses in the profile (`"win": {}` or `"licenses": 0`), the capacity is unlicensed and runs one Windows VM at a time. With `"licenses": <n>`, it runs `n` Windows VMs, one in each slot.
+- `vm up win` reads the Windows license status of the clone. When Windows is not activated, it prints `Windows is not activated` to stderr. When it cannot read the status, it prints `Windows activation is unknown`. In both cases, `vm up` goes on.
+- An unactivated Windows shows the "Activate Windows" watermark on the desktop.
+- `vm doctor win` shows an `activation of win base <slot>` row. With no licenses in the profile, the row always passes. With licenses, the row fails with exit 66 for a base that is not activated. The fix is to activate Windows in the base by hand.
+- Not measured yet: the activation check on an unactivated guest.
+
+### Windows isolation and network
+
+A Windows clone must not reach the Mac or the local network. Two checks enforce this. Both run before `vm up win` starts or resumes a clone.
+
+- **Isolation check.** `vm` reads the sharing state of the clone through `prlctl`. Any of these makes `vm` refuse the clone:
+  - A host share other than `vm-xfer` exists.
+  - A sharing switch is on, other than `Host Shared Folders/enabled`. Shared Applications, shared clipboard, and automatic USB sharing are examples.
+  - A connected device is not on the allowed list: hard disk, CD-ROM, sound, USB controller, CPU, memory, video, and a network adapter of type `shared`.
+  - A host microphone (`sound<n>/input`) is connected, and the VM does not have `--mic host`.
+- **pf check.** The pf anchor `com.apple/com.vm.win` must be loaded and must match the rules for this Mac now. `vm setup network` loads it.
+
+When a check fails, `vm up win` exits 78, prints the cause, and deletes the clone. The base does not start.
+
+`vm image build win` runs the `isolate` step. The step turns the switches off, removes other host shares, and disconnects `sound0`. Then it runs the same check as `vm up`. While Parallels Shared Applications is on, the check fails closed. No `prlctl` flag turns Shared Applications off, and no off switch is known yet. So `vm image build win` stops at `isolate` and exits 78 until you turn Shared Applications off in Parallels for the stopped base.
+
+`vm setup network` needs a terminal and root. Run `sudo vm setup network`. It does these steps:
+
+1. Read the Parallels shared network (`prlsrvctl net info Shared`) and the host interfaces (`ifconfig`).
+2. Write the rules to `/etc/pf.anchors/com.vm.win`.
+3. Load the rules into the anchor `com.apple/com.vm.win`, and enable pf.
+4. Read the anchor back and compare it with the expected rules. When they differ, exit 69.
+
+The rules match traffic that enters the Parallels shared bridge from the guest. They pass UDP to the gateway on ports 53 and 67 (DNS and DHCP). They drop traffic to every routable address of this Mac and to these ranges: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `169.254.0.0/16`, `fc00::/7`, and `fe80::/10`. The rules do not block other internet traffic.
+
+- The rules last until the Mac restarts. After a restart, run `vm setup network` again. Until then, `vm up win` exits 78, and `vm doctor win` shows a `pf anchor` row that fails with exit 69.
+- The rules hold the addresses of this Mac at load time. When the host addresses change, run `vm setup network` again.
+- Not measured yet: the pf filter on guest traffic at the Parallels shared bridge (a name like `bridge101`). The tests cover the rule text and the read-back, not a real guest.
+
+### Windows recording
+
+`vm record` takes the same arguments on `win` as on `mac`. The recorder runs ffmpeg in the guest.
+
+- A recording is a set of segment files named `segment-<n>.mkv`, with `<n>` from 1. Each file is Matroska with H.264 video (`libx264`, `ultrafast`, `yuv420p`) at a requested 15 frames per second.
+- The recorder tries the `ddagrab` capture source first. When it gives no first frame, the recorder tries `gdigrab`. When both fail, `vm record start` refuses and prints the reasons.
+- `vm record stop` keeps `recording.json`, `timeline.jsonl`, every `segment-<n>.mkv`, and every `stop-<n>.log` in `~/Library/Caches/vm/drop/pr-qa-<pr>-win-video/step-<step>/`. The guest writes `recording.json`. `vm record stop` applies the step rules of [vm record](#vm-record) to it.
+- Clock rule: the guest stamps every input mark with its own clock. `vm record start` measures the guest clock against the Mac clock. When the two differ by more than 1000 ms, it refuses to start.
+- When the display is dark, the recorder wakes it before the first frame. Dismiss any toast, notification, or prompt before the first action, because it shows in the video.
+
+### Windows sign-in
+
+The `logon` image step checks that Windows signs in the existing desktop user by itself. It reads the `AutoAdminLogon` and `DefaultUserName` values of the Winlogon registry key in the base. The check passes with two facts: `AutoAdminLogon` is `1`, and `DefaultUserName` names the desktop user.
+
+The step only reads. It does not create an account, set a password, or change a Winlogon value. When the check fails, `vm image build win` exits 78 and prints the cause. Turn on automatic sign-in for the desktop user in the base by hand, then run `vm image build win` again.
 
 ## Environment
 
@@ -354,7 +429,7 @@ Every section is optional.
 | Key | Default | What it does |
 |---|---|---|
 | `version` | required, `1` | The profile format |
-| `platforms` | `{"mac": {}}` | The platforms that the project uses, as an object. A key enables its platform, and at least one key must exist. `mac` takes `{}`. `win` takes `{"licenses": <number>}`, a whole number of 0 or more that defaults to 0. A command for a platform that the profile does not enable exits 78. This build does not run `win`, so a command for an enabled `win` exits 69 |
+| `platforms` | `{"mac": {}}` | The platforms that the project uses, as an object. A key enables its platform, and at least one key must exist. `mac` takes `{}`. `win` takes `{"licenses": <number>}`, a whole number of 0 or more that defaults to 0. A command for a platform that the profile does not enable exits 78. `licenses` is the number of Windows VMs that can run at once. With 0, the capacity is unlicensed and runs one Windows VM (see [Windows activation](#windows-activation)) |
 | `worktree.paths` | `["."]` | Git pathspecs, relative to the checkout. `vm up` copies only the tracked files under them into `~/wt`. `vm image warm` copies the same paths into `~/warm` |
 | `fonts.ui`, `fonts.uiBold`, `fonts.mono` | none | `.woff2` files in the checkout. The video editor draws its captions and chips with them. Without them, it uses the system fonts |
 | `inputShims` | `[]` | CDP driver scripts in the checkout that take the `cdp.mjs` command line (`<port> <command> ...`). An entry is a path, or `{"path": <path>, "platforms": [...]}` with a non-empty platform list. A path applies to every enabled platform. `vm up` keeps each driver as `cdp.real.mjs` and puts a shim in its place, so desktop clicks and keys become real macOS input and show in videos |

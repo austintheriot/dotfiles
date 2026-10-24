@@ -3,7 +3,7 @@ import {join} from 'node:path'
 import {EXIT} from '../../config'
 import type {WarmConfig} from '../../profile-core'
 import {VmError} from '../../errors'
-import {run} from '../../proc'
+import {readSecrets} from '../../host-secrets'
 import {tartExec} from './tart-exec'
 import {copyCheckout} from './checkout'
 import {writeMarker} from './base-image'
@@ -23,17 +23,6 @@ export function dueInstalls(checkout: string, warm: WarmConfig): Install[] {
 
 export function warmInputs(checkout: string, warm: WarmConfig): StepInputs {
   return Object.fromEntries(dueInstalls(checkout, warm).map(install => [install.lockfile, sha256(join(checkout, install.lockfile))]))
-}
-
-// Secrets are read from an interactive zsh because they live in ~/.zshrc. They reach the guest
-// only on stdin, for this one install.
-export function readSecrets(names: readonly string[]): string[] {
-  return names.map(name => {
-    const result = run(['zsh', '-ic', `print -r -- "\${${name}:-}"`])
-    const value = result.stdout.trim().split('\n').at(-1) ?? ''
-    if (value === '') throw new VmError(`${name} is not set in an interactive zsh`, EXIT.unavailable)
-    return value
-  })
 }
 
 export function warmScript(installs: readonly Install[], secretNames: readonly string[]): string {

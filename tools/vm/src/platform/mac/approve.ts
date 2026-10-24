@@ -1,6 +1,7 @@
 import {quitChrome, startChrome} from './chrome'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
+import {readLine, waitForEnter} from '../../host-prompt'
 import {warn} from '../../proc'
 import {tartExec} from './tart-exec'
 import {readMarkers, writeMarker} from './base-image'
@@ -40,15 +41,6 @@ export function planApprove(facts: {
   return {prompts: remainingPrompts({replayd: facts.scripted.replayd || current, localNetwork: facts.scripted.localNetwork || facts.approvedBefore})}
 }
 
-async function readLine(prompt: string): Promise<string | undefined> {
-  process.stdout.write(prompt)
-  for await (const line of console) return line
-  return undefined
-}
-
-export async function waitForEnter(prompt: string): Promise<void> {
-  await readLine(prompt)
-}
 
 export const askConfirmation = async (prompt: string): Promise<boolean> => isConfirmed(await readLine(prompt))
 

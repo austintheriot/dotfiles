@@ -23,6 +23,7 @@ import {
 import {baseName, vmName, type VmId} from './naming'
 import {ADMISSION_WAIT_MS, HOLDER_WORST_CASE_MS, RECLAIM_LIMIT, VM_LOCK_POLL_MS, VM_LOCK_TIMEOUT_MS} from './admission-budget'
 import {createMacHypervisor} from './platform/mac/hypervisor'
+import {memoryBundleStore} from './platform/win/bundles'
 import {fakePrlctl, fakeVm, type FakeVm} from './platform/win/fake-prlctl'
 import {createRealPrlctl} from './platform/win/prlctl'
 import {installedParallelsGuests} from './host-guests'
@@ -84,13 +85,15 @@ type SetupOptions = {
   pullDir?: string
   parallels?: FakeVm[]
   prlctlList?: RunResult
+  partials?: string[]
 }
 
 const NO_PULL_DIR = join(tmpdir(), 'vm-leases-test-no-pull-dir')
+const CLONE_DIR = '/Users/qauser/Parallels'
 
 // afterFirstRead runs right after prepareLease takes its first snapshot, so a test can act as another session in that gap.
 function setup(vms: Record<string, VmState>, leases: StoredLease[], options: SetupOptions = {owner: SELF}) {
-  const {owner, freshTable = TABLE, afterFirstRead, freeBytes = 100 * GB, slots = [], placement = MAC_PLACEMENT, tart: failures = {}, others = {}, pullDir = NO_PULL_DIR, parallels = [], prlctlList} = options
+  const {owner, freshTable = TABLE, afterFirstRead, freeBytes = 100 * GB, slots = [], placement = MAC_PLACEMENT, tart: failures = {}, others = {}, pullDir = NO_PULL_DIR, parallels = [], prlctlList, partials = []} = options
   const tart = createFakeTart(vms, failures)
   const hypervisor = createMacHypervisor(tart.runner, tart)
   const reads = {count: 0}
@@ -105,10 +108,12 @@ function setup(vms: Record<string, VmState>, leases: StoredLease[], options: Set
   const prlctl = fakePrlctl(parallels)
   // prlctlList runs the real prlctl wrapper over one canned result, so its failure and time-bound errors are the real ones.
   const parallelsGuests = prlctlList === undefined ? () => prlctl.list() : installedParallelsGuests(() => true, () => createRealPrlctl(() => prlctlList))
-  const shell = {store: store.store, lock: lock.lock, readTable: () => freshTable, admission: admission.admission, slots: slotStore.store, freeBytes: () => freeBytes, selfPid: ADMITTER.pid, pullDir, parallelsGuests}
+  const bundles = memoryBundleStore()
+  partials.forEach(path => bundles.seed(path, {'config.pvs': '<ParallelsVirtualMachine/>'}))
+  const shell = {store: store.store, lock: lock.lock, readTable: () => freshTable, admission: admission.admission, slots: slotStore.store, freeBytes: () => freeBytes, selfPid: ADMITTER.pid, pullDir, parallelsGuests, clones: {bundles, dir: CLONE_DIR}}
   const prepareAs = (request: UpRequest, onHypervisor: IHypervisor = hypervisor) => prepareLease(request, () => owner, {...others, ...on(request.platform, onHypervisor)}, placement, shell, sinks.report)
   const prepare = (pr: number) => prepareAs(macRequest(pr))
-  return {tart, hypervisor, store, lock, admission, slots: slotStore, sinks, shell, prepare, prepareAs}
+  return {tart, hypervisor, store, lock, admission, slots: slotStore, sinks, shell, bundles, prepare, prepareAs}
 }
 
 const heldLeases = (world: {store: {files: Map<string, StoredLease>}}) => [...world.store.files.values()]
@@ -402,6 +407,30 @@ describe('prepareLease admits under one host lock', () => {
     await world.prepareAs(winRequest(9))
     expect(world.slots.store.read()).toEqual([{slot: 1, vm: 'pr-qa-9-win', owner: SELF}])
     expect(world.sinks.notes).toEqual(['released Windows slot 1: pr-qa-5-win is missing and its owner, pid 900, exited'])
+  })
+
+  test('reclaim removes an unregistered pr-qa-990001-win.pvm.partial bundle', async () => {
+    const partial = `${CLONE_DIR}/pr-qa-990001-win.pvm.partial-4242`
+    const world = setup({}, [], {owner: SELF, placement: winPlacement({kind: 'unlicensed'}), partials: [partial]})
+    await world.prepareAs(winRequest(9))
+    expect(world.bundles.directories()).toEqual([])
+    expect(world.sinks.notes).toEqual([`removed ${partial}: the vm up that copied it, pid 4242, exited`])
+  })
+
+  test('reclaim keeps a partial bundle whose copying process still runs, and one that is not a win clone copy', async () => {
+    const live = `${CLONE_DIR}/pr-qa-990001-win.pvm.partial-200`
+    const foreign = `${CLONE_DIR}/Windows 11.pvm.partial-4242`
+    const world = setup({}, [], {owner: SELF, placement: winPlacement({kind: 'unlicensed'}), partials: [live, foreign]})
+    await world.prepareAs(winRequest(9))
+    expect(world.bundles.directories().sort()).toEqual([foreign, live].sort())
+    expect(world.sinks.notes).toEqual([])
+  })
+
+  test('a mac vm up leaves partial win bundles alone, because only the win platform owns them', async () => {
+    const partial = `${CLONE_DIR}/pr-qa-990001-win.pvm.partial-4242`
+    const world = setup({}, [], {owner: SELF, partials: [partial]})
+    await world.prepare(1)
+    expect(world.bundles.directories()).toEqual([partial])
   })
 
   test('releases the slot of a win VM that it reclaims', async () => {

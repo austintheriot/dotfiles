@@ -25,6 +25,7 @@ import {createMemoryAdmission, createMemoryLeases, createMemoryLock, createMemor
 import {vmErrorFrom} from './test-support/vm-error'
 import type {RunResult} from './proc'
 import {COPY_COMPLETE, type GuestSetup, type VmState} from './vm-types'
+import {memoryBundleStore} from './platform/win/bundles'
 
 const STEP_1 = requireStepName('1')
 const MAC_1 = {pr: 1, platform: 'mac'} as const
@@ -65,7 +66,7 @@ const upShell = (leases: StoredLease[], pullDir: string = NO_PULL_DIR) => {
     ...world,
     signals,
     admissionQueue: admission.queue,
-    shell: {...world.shell, admission: admission.admission, slots: createMemorySlots([]).store, freeBytes: () => 100 * 2 ** 30, selfPid: 4242, pullDir, signals: signals.host, parallelsGuests: () => []}
+    shell: {...world.shell, admission: admission.admission, slots: createMemorySlots([]).store, freeBytes: () => 100 * 2 ** 30, selfPid: 4242, pullDir, signals: signals.host, parallelsGuests: () => [], clones: {bundles: memoryBundleStore(), dir: join(pullDir, 'Parallels')}}
   }
 }
 

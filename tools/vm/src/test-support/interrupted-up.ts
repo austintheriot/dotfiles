@@ -8,6 +8,7 @@ import {VmError} from '../errors'
 import type {Proc} from '../lease'
 import {fileLeaseLock, fileLeaseStore, type UpShell} from '../leases'
 import type {IPlatform} from '../platform/types'
+import {memoryBundleStore} from '../platform/win/bundles'
 import {DEFAULT_PROFILE, profileFor} from '../profile-core'
 import {PROCESS_SIGNALS} from '../signals'
 import {fileSlotStore} from '../slots'
@@ -95,7 +96,8 @@ const shell: UpShell = {
   selfPid: process.pid,
   pullDir: join(dir, 'pull'),
   signals: PROCESS_SIGNALS,
-  parallelsGuests: () => []
+  parallelsGuests: () => [],
+  clones: {bundles: memoryBundleStore(), dir: join(dir, 'Parallels')}
 }
 
 await up(platform, {pr: 12, platform: 'mac'}, worktree, {window: false, audio: {mic: 'none', access: 'prompt'}}, {}, profileFor(DEFAULT_PROFILE, 'mac'), shell)

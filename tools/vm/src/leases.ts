@@ -4,7 +4,7 @@ import {basename, join} from 'node:path'
 import {admit, hostRunningClones, planSlotRelease, type Admit, type Slot, type WinCapacity} from './admission'
 import {holdsGuest, type HostCensus} from './host-guests-core'
 import {createHostGuests, installedParallelsGuests} from './host-guests'
-import {fileBundleStore, type IBundleStore} from './platform/win/bundles'
+import {fileBundleStore, WIN_CLONE_DIR, type IBundleStore} from './platform/win/bundles'
 import type {PrlVm} from './platform/win/prlctl'
 import {RECLAIM_LIMIT, VM_LOCK_POLL_MS, VM_LOCK_TIMEOUT_MS} from './admission-budget'
 import {withAdmissionLock, type AdmissionLock} from './admission-lock'
@@ -384,7 +384,7 @@ export const FILE_UP_SHELL: UpShell = {
   pullDir: PULL_DIR,
   signals: PROCESS_SIGNALS,
   parallelsGuests: installedParallelsGuests(),
-  clones: {bundles: fileBundleStore, dir: join(HOME, 'Parallels')}
+  clones: {bundles: fileBundleStore, dir: WIN_CLONE_DIR}
 }
 
 type ReclaimShell = Pick<AdmissionShell, 'store' | 'lock' | 'readTable' | 'slots' | 'pullDir'>

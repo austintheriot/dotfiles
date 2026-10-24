@@ -2,6 +2,7 @@ import {existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync,
 import {basename, dirname, join} from 'node:path'
 import {EXIT} from '../../config'
 import {errorText, VmError} from '../../errors'
+import {HOME} from '../../host-home'
 import {run, type Runner} from '../../proc'
 
 export interface IBundleStore {
@@ -128,6 +129,8 @@ export function createFileBundleStore(runner: Runner = run): IBundleStore {
 }
 
 export const fileBundleStore: IBundleStore = createFileBundleStore()
+// The hypervisor copies clones here, and the partial sweep in vm up reads the same folder.
+export const WIN_CLONE_DIR = join(HOME, 'Parallels')
 
 type Files = Record<string, string>
 export type MemoryBundleStore = IBundleStore & {

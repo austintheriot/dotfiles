@@ -17,7 +17,7 @@ import {FILE_SLOTS, type ISlotStore} from '../../slots'
 import type {PlatformFacts} from '../../vm-types'
 import type {Unavailable} from '../registry'
 import type {ExecIo, IImageBuilder, IWinPlatform, WinExecRequest} from '../types'
-import {fileBundleStore, type IBundleStore} from './bundles'
+import {fileBundleStore, WIN_CLONE_DIR, type IBundleStore} from './bundles'
 import {spawnCdpForwardSync, type ForwardOutcome} from './cdp-forward'
 import {PROCESS_STDIO, type HostStdio} from './chrome'
 import {LOOPBACK_DRIVER, PROVISION_PINS, type Pin, type ProvisionPins} from './constants'
@@ -218,7 +218,7 @@ const parallelsFacts = () => ({version: parseParallelsVersion(output(['prlctl', 
 export const productionWinDeps = (capacity: () => WinCapacity): WinPlatformDeps => ({
   prlctl: realPrlctl,
   bundles: fileBundleStore,
-  cloneDir: join(HOME, 'Parallels'),
+  cloneDir: WIN_CLONE_DIR,
   files: fileShareFiles(XFER_ROOT),
   shareFor,
   xferRoot: XFER_ROOT,

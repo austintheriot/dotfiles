@@ -73,16 +73,17 @@ function failureFor(vm: string, action: OsAction, error: unknown, closeError: un
 }
 
 // Typed text travels only inside the events line, never in prlctl argv. Returns the guest time, in seconds, when it acted.
-export async function performInput(vm: string, open: () => Promise<Relay>, action: OsAction, timeouts: InputTimeouts = INPUT_TIMEOUTS): Promise<number> {
+export async function performInput(vm: string, open: () => Promise<Relay>, action: OsAction, warn: (line: string) => void, timeouts: InputTimeouts = INPUT_TIMEOUTS): Promise<number> {
   const relay = await open()
   const source: LineSource = {reader: relay.readable.getReader(), decoder: new TextDecoder(), buffered: {text: ''}}
   const outcome = await converse(relay, source, action, timeouts).then(
     actedAt => ({ok: true as const, actedAt}),
     (error: unknown) => ({ok: false as const, error})
   )
+  // After a good reply the input has happened, so a close failure must not invite a caller fallback that acts twice.
   if (outcome.ok) {
     source.reader.releaseLock()
-    await relay.close()
+    await relay.close().catch((error: unknown) => warn(`vm: the ${action.kind} input in ${vm} happened, but closing the relay failed: ${errorText(error)}`))
     return outcome.actedAt
   }
   await source.reader.cancel().catch(() => undefined)

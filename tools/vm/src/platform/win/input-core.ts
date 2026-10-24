@@ -15,6 +15,7 @@ export type SendInputEvent =
 const ABSOLUTE_MAX = 65535
 const VK_CONTROL = 0x11
 const VK_RETURN = 0x0d
+const VK_TAB = 0x09
 const VK_A = 0x41
 
 // The modifier and key names are the mac ones (video/os-input.ts), so one QA step drives both platforms.
@@ -59,6 +60,12 @@ const PUNCTUATION_KEYS: Readonly<Record<string, number>> = {
   "'": 0xde
 }
 
+// Mac presses Return for a newline. A tab and a carriage return get their keys too, so focus moves and CRLF gives one Enter.
+const CONTROL_CHARACTERS: Readonly<Record<string, number>> = {'\t': VK_TAB, '\n': VK_RETURN, '\r': VK_RETURN}
+
+// The tables are plain objects, so a lookup must skip inherited names such as constructor or toString.
+const lookup = (table: Readonly<Record<string, number>>, key: string): number | undefined => (Object.hasOwn(table, key) ? table[key] : undefined)
+
 const F1 = 0x70
 const F_KEY = /^F([1-9]|1[0-6])$/
 
@@ -83,32 +90,40 @@ const holding = (keys: readonly number[], inner: SendInputEvent[]): SendInputEve
 ]
 
 function heldDown(modifiers: readonly string[], inner: SendInputEvent[]): SendInputEvent[] | undefined {
-  const keys = modifiers.map(modifier => MODIFIERS[modifier])
+  const keys = modifiers.map(modifier => lookup(MODIFIERS, modifier))
   const known = keys.filter((key): key is number => key !== undefined)
   return known.length === keys.length ? holding(known, inner) : undefined
 }
 
 function chordKey(character: string): number | undefined {
-  const named = NAMED_KEYS[character]
+  const named = lookup(NAMED_KEYS, character) ?? lookup(CONTROL_CHARACTERS, character)
   if (named !== undefined) return named
   const fKey = F_KEY.exec(character)
   if (fKey !== null) return F1 + Number(fKey[1]) - 1
   if (/^[A-Za-z0-9]$/.test(character)) return character.toUpperCase().charCodeAt(0)
-  return PUNCTUATION_KEYS[character]
+  return lookup(PUNCTUATION_KEYS, character)
 }
 
 function keyEvents(key: string): SendInputEvent[] | undefined {
   const parts = key.split(/\+(?!$)/)
   const last = parts.at(-1) ?? ''
   const modifiers = parts.slice(0, -1)
-  if (modifiers.length === 0 && NAMED_KEYS[last] === undefined && [...last].length === 1) return typeCodeUnits(last)
+  if (modifiers.length === 0 && lookup(NAMED_KEYS, last) === undefined && lookup(CONTROL_CHARACTERS, last) === undefined && [...last].length === 1) return typeCodeUnits(last)
   const virtualKey = chordKey(last)
   return virtualKey === undefined ? undefined : heldDown(modifiers, press(virtualKey))
 }
 
-const typing = (text: string): SendInputEvent[] => text.split('\n').flatMap((line, index) => [...(index > 0 ? press(VK_RETURN) : []), ...typeCodeUnits(line)])
+const typing = (text: string): SendInputEvent[] =>
+  text
+    .replaceAll('\r\n', '\n')
+    .split(/([\t\n\r])/)
+    .flatMap(part => {
+      const key = lookup(CONTROL_CHARACTERS, part)
+      return key === undefined ? typeCodeUnits(part) : press(key)
+    })
 
-const toAbsolute = (value: number, span: number): number => Math.min(ABSOLUTE_MAX, Math.max(0, Math.floor((value * ABSOLUTE_MAX) / span)))
+// Pixel 0 maps to 0 and the last pixel, size - 1, maps to 65535, the lower-right corner in the MOUSEINPUT docs.
+const toAbsolute = (value: number, size: number): number => Math.min(ABSOLUTE_MAX, Math.max(0, Math.floor((value * ABSOLUTE_MAX) / Math.max(1, size - 1))))
 
 function absolutePoint(point: Point, screen: Screen): {x: number; y: number} | undefined {
   if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return undefined
@@ -154,6 +169,31 @@ export function sendInputEvents(action: OsAction, screen: Screen): SendInputEven
       return selectField && [...selectField, ...typing(action.text), ...(action.submit ? press(VK_RETURN) : [])]
     }
   }
+}
+
+const RELEASES: Readonly<Partial<Record<MouseFlag, MouseFlag>>> = {'left-down': 'left-up', 'right-down': 'right-up'}
+
+type Held = {id: string; release: SendInputEvent}
+
+function heldAfter(held: readonly Held[], event: SendInputEvent): Held[] {
+  if (event.kind === 'mouse') {
+    const pressed = event.flags.flatMap((flag): Held[] => {
+      const up = RELEASES[flag]
+      return up === undefined ? [] : [{id: `mouse:${up}`, release: {kind: 'mouse', x: event.x, y: event.y, flags: [up, 'absolute']}}]
+    })
+    const released = new Set(event.flags.map(flag => `mouse:${flag}`))
+    return [...held.filter(entry => !released.has(entry.id)), ...pressed]
+  }
+  const id = event.kind === 'key' ? `key:${event.virtualKey}` : `unicode:${event.codeUnit}`
+  const rest = held.filter(entry => entry.id !== id)
+  return event.up ? rest : [...rest, {id, release: {...event, up: true}}]
+}
+
+// When SendInput inserts only part of a batch, a modifier or button can stay down for the next input, human or automated.
+// Returns the events that release, in reverse order, everything the inserted prefix pressed and did not release.
+export function releaseHeld(events: readonly SendInputEvent[], inserted: number): SendInputEvent[] {
+  const held = events.slice(0, inserted).reduce<Held[]>(heldAfter, [])
+  return held.map(entry => entry.release).reverse()
 }
 
 // The x64 INPUT layout: a 4-byte type, 4 bytes of padding, then the union at offset 8. MOUSEINPUT (32 bytes) sizes the union.
@@ -204,7 +244,13 @@ const wholePositive = z.number().int().positive()
 const helloSchema = z.union([z.object({screen: z.object({width: wholePositive, height: wholePositive})}), z.object({error: z.string()})])
 const absolute = z.number().int().min(0).max(ABSOLUTE_MAX)
 const eventSchema = z.discriminatedUnion('kind', [
-  z.object({kind: z.literal('mouse'), x: absolute, y: absolute, flags: z.array(z.enum(['move', 'absolute', 'left-down', 'left-up', 'right-down', 'right-up']))}),
+  // A mouse event without the absolute flag is a relative move of up to 65535 pixels, so the guest refuses it.
+  z.object({
+    kind: z.literal('mouse'),
+    x: absolute,
+    y: absolute,
+    flags: z.array(z.enum(['move', 'absolute', 'left-down', 'left-up', 'right-down', 'right-up'])).refine(flags => flags.includes('absolute'), 'a mouse event needs the absolute flag')
+  }),
   z.object({kind: z.literal('key'), virtualKey: z.number().int().min(1).max(0xfe), up: z.boolean()}),
   z.object({kind: z.literal('unicode'), codeUnit: z.number().int().min(0).max(0xffff), up: z.boolean()})
 ])

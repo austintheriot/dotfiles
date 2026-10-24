@@ -10,14 +10,17 @@ import {
   parseEventsLine,
   parseHello,
   parseReply,
+  releaseHeld,
   sendInputEvents,
   type SendInputEvent
 } from './input-core'
 
 const SCREEN = {width: 1920, height: 1080}
+// The middle of pixels 0 to 1919 and 0 to 1079.
+const CENTER = {x: 959.5, y: 539.5}
 const VK = {shift: 0x10, control: 0x11, alt: 0x12, windows: 0x5b, enter: 0x0d, a: 0x41, left: 0x25, f5: 0x74} as const
 
-const click = (overrides: Partial<Extract<OsAction, {kind: 'click'}>> = {}): OsAction => ({kind: 'click', point: {x: 960, y: 540}, button: 'left', double: false, modifiers: [], ...overrides})
+const click = (overrides: Partial<Extract<OsAction, {kind: 'click'}>> = {}): OsAction => ({kind: 'click', point: CENTER, button: 'left', double: false, modifiers: [], ...overrides})
 const keyPress = (virtualKey: number): SendInputEvent[] => [
   {kind: 'key', virtualKey, up: false},
   {kind: 'key', virtualKey, up: true}
@@ -68,9 +71,12 @@ describe('sendInputEvents for the pointer', () => {
     expect(sendInputEvents(click({modifiers: ['Hyper']}), SCREEN)).toBeUndefined()
   })
 
-  test('the screen edges map to 0 and 65535, and a point outside the screen clamps to them', () => {
+  test('the first pixel maps to 0 and the last pixel, width - 1 and height - 1, maps to 65535', () => {
     expect(sendInputEvents({kind: 'move', point: {x: 0, y: 0}}, SCREEN)).toEqual([moveTo(0, 0)])
-    expect(sendInputEvents({kind: 'move', point: {x: 1920, y: 1080}}, SCREEN)).toEqual([moveTo(65535, 65535)])
+    expect(sendInputEvents({kind: 'move', point: {x: 1919, y: 1079}}, SCREEN)).toEqual([moveTo(65535, 65535)])
+  })
+
+  test('a point outside the screen clamps to the edges', () => {
     expect(sendInputEvents({kind: 'move', point: {x: -5, y: 5000}}, SCREEN)).toEqual([moveTo(0, 65535)])
   })
 
@@ -79,7 +85,7 @@ describe('sendInputEvents for the pointer', () => {
   })
 
   test('a move is one absolute move', () => {
-    expect(sendInputEvents({kind: 'move', point: {x: 480, y: 270}}, SCREEN)).toEqual([moveTo(16383, 16383)])
+    expect(sendInputEvents({kind: 'move', point: {x: 1919 / 4, y: 1079 / 4}}, SCREEN)).toEqual([moveTo(16383, 16383)])
   })
 })
 
@@ -113,6 +119,13 @@ describe('sendInputEvents for keys', () => {
     expect(sendInputEvents({kind: 'key', key: '+'}, SCREEN)).toEqual(unicodePress(0x2b))
   })
 
+  test('a key name that is only an Object prototype property is unknown', () => {
+    for (const key of ['constructor', 'toString', 'Control+hasOwnProperty', 'valueOf+a', '__proto__']) {
+      expect(sendInputEvents({kind: 'key', key}, SCREEN)).toBeUndefined()
+    }
+    expect(sendInputEvents(click({modifiers: ['constructor']}), SCREEN)).toBeUndefined()
+  })
+
   test('refuses a key name it cannot send, as on mac', () => {
     expect(sendInputEvents({kind: 'key', key: 'MediaTrackNext'}, SCREEN)).toBeUndefined()
     expect(sendInputEvents({kind: 'key', key: 'Meta+'}, SCREEN)).toBeUndefined()
@@ -130,13 +143,29 @@ describe('sendInputEvents for text', () => {
     expect(sendInputEvents({kind: 'type', text: 'é\nb', submit: false}, SCREEN)).toEqual([...unicodePress(0xe9), ...keyPress(VK.enter), ...unicodePress(0x62)])
   })
 
+  test('a tab presses the Tab key, and a carriage return or CRLF presses Enter once', () => {
+    expect(sendInputEvents({kind: 'type', text: 'a\tb', submit: false}, SCREEN)).toEqual([...unicodePress(0x61), ...keyPress(0x09), ...unicodePress(0x62)])
+    expect(sendInputEvents({kind: 'type', text: 'a\r\nb\rc', submit: false}, SCREEN)).toEqual([
+      ...unicodePress(0x61),
+      ...keyPress(VK.enter),
+      ...unicodePress(0x62),
+      ...keyPress(VK.enter),
+      ...unicodePress(0x63)
+    ])
+  })
+
+  test('a tab or newline sent as a key presses Tab or Enter', () => {
+    expect(sendInputEvents({kind: 'key', key: '\t'}, SCREEN)).toEqual(keyPress(0x09))
+    expect(sendInputEvents({kind: 'key', key: '\n'}, SCREEN)).toEqual(keyPress(VK.enter))
+  })
+
   test('submit presses Enter after the text', () => {
     expect(sendInputEvents({kind: 'type', text: 'a', submit: true}, SCREEN)).toEqual([...unicodePress(0x61), ...keyPress(VK.enter)])
     expect(sendInputEvents({kind: 'type', text: '', submit: true}, SCREEN)).toEqual(keyPress(VK.enter))
   })
 
   test('a field is clicked and its text selected first, so the typed text replaces it, as on mac', () => {
-    expect(sendInputEvents({kind: 'type', text: 'a', submit: false, field: {x: 960, y: 540}}, SCREEN)).toEqual([
+    expect(sendInputEvents({kind: 'type', text: 'a', submit: false, field: CENTER}, SCREEN)).toEqual([
       moveTo(32767, 32767),
       button(32767, 32767, 'left-down'),
       button(32767, 32767, 'left-up'),
@@ -211,8 +240,9 @@ describe('the input line protocol', () => {
 
   test('an events line with a value outside its Windows range is refused', () => {
     for (const event of [
-      {kind: 'mouse', x: 65536, y: 0, flags: ['move']},
+      {kind: 'mouse', x: 65536, y: 0, flags: ['move', 'absolute']},
       {kind: 'mouse', x: 0, y: 0, flags: ['wheel']},
+      {kind: 'mouse', x: 10, y: 10, flags: ['move']},
       {kind: 'key', virtualKey: 0, up: false},
       {kind: 'unicode', codeUnit: 0x10000, up: false}
     ]) {
@@ -232,5 +262,29 @@ describe('the input line protocol', () => {
 
   test('each line ends with exactly one newline', () => {
     expect([helloLine(SCREEN), eventsLine([]), actedLine(1), failedLine('x')].map(line => line.split('\n').length)).toEqual([2, 2, 2, 2])
+  })
+})
+
+describe('releaseHeld', () => {
+  test('releases, in reverse order, each key and button the inserted events pressed and did not release', () => {
+    const events = sendInputEvents(click({modifiers: ['Control', 'Shift']}), SCREEN) ?? []
+
+    expect(releaseHeld(events, 4)).toEqual([
+      button(32767, 32767, 'left-up'),
+      {kind: 'key', virtualKey: VK.shift, up: true},
+      {kind: 'key', virtualKey: VK.control, up: true}
+    ])
+  })
+
+  test('releases a held unicode key and a held right button', () => {
+    const events: SendInputEvent[] = [button(5, 6, 'right-down'), {kind: 'unicode', codeUnit: 0x61, up: false}]
+
+    expect(releaseHeld(events, 2)).toEqual([{kind: 'unicode', codeUnit: 0x61, up: true}, button(5, 6, 'right-up')])
+  })
+
+  test('releases nothing when every press was released or nothing was inserted', () => {
+    const events = sendInputEvents(click({modifiers: ['Control']}), SCREEN) ?? []
+
+    expect([releaseHeld(events, events.length), releaseHeld(events, 0)]).toEqual([[], []])
   })
 })

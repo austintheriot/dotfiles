@@ -191,7 +191,7 @@ test('the browser service leaves a Chrome that already answers alone', async () 
 
 // The input service runs in-process, so the test hands it a fake user32 in place of SendInput and GetSystemMetrics.
 type InputWorld = {relay: ReturnType<typeof Bun.spawn<'pipe', 'pipe', 'pipe'>>; served: Promise<number>; hostRead: Promise<string>; sent: SendInputEvent[]; dir: string}
-type FakeUser32 = {inserted?: (events: readonly SendInputEvent[]) => number; fails?: string}
+type FakeUser32 = {inserted?: (events: readonly SendInputEvent[], call: number) => number; fails?: string}
 
 const INPUT_SCREEN = {width: 2560, height: 1600}
 const ACTED_AT = 1761200000.5
@@ -201,13 +201,15 @@ async function startInputService(user32: FakeUser32 = {}): Promise<InputWorld> {
   if (pipe === undefined) throw new Error(`${PIPE} is not a pipe name`)
   const dir = mkdtempSync(join(tmpdir(), 'vm-input-service-'))
   const sent: SendInputEvent[] = []
+  const calls = {count: 0}
   const system = (): InputSystem => {
     if (user32.fails !== undefined) throw new Error(user32.fails)
     return {
       screen: () => INPUT_SCREEN,
       send: events => {
         sent.push(...events)
-        return user32.inserted?.(events) ?? events.length
+        calls.count += 1
+        return user32.inserted?.(events, calls.count) ?? events.length
       },
       now: () => ACTED_AT
     }
@@ -261,7 +263,7 @@ test('the input service reports SendInput inserting fewer events than it was giv
 
   const result = await inputSession(world, eventsLine(CLICK_EVENTS))
 
-  expect(result.hostRead).toBe(`${helloLine(INPUT_SCREEN)}${failedLine(`SendInput inserted 0 of ${CLICK_EVENTS.length} events`)}`)
+  expect(result.hostRead).toBe(`${helloLine(INPUT_SCREEN)}${failedLine(`SendInput inserted 0 of ${CLICK_EVENTS.length} events, so the guest released 0 held keys and buttons`)}`)
   expect(result.served).toBe(EXIT.unavailable)
 }, 30_000)
 
@@ -281,5 +283,16 @@ test('an input service that cannot load user32 sends the reason in place of the 
   const result = await inputSession(world, eventsLine(CLICK_EVENTS))
 
   expect(parseHello(result.hostRead.split('\n')[0] ?? '')).toEqual({ok: false, reason: 'the guest cannot start input: cannot load user32.dll'})
+  expect(result.served).toBe(EXIT.unavailable)
+}, 30_000)
+
+test('a partial SendInput releases the modifier the inserted events left down, then reports the short count', async () => {
+  const world = await startInputService({inserted: (events, call) => (call === 1 ? 4 : events.length)})
+  const ctrlClick = sendInputEvents({kind: 'click', point: {x: 1280, y: 800}, button: 'left', double: false, modifiers: ['Control']}, INPUT_SCREEN) ?? []
+
+  const result = await inputSession(world, eventsLine(ctrlClick))
+
+  expect(world.sent).toEqual([...ctrlClick, {kind: 'key', virtualKey: 0x11, up: true}])
+  expect(result.hostRead).toBe(`${helloLine(INPUT_SCREEN)}${failedLine(`SendInput inserted 4 of ${ctrlClick.length} events, so the guest released 1 held keys and buttons`)}`)
   expect(result.served).toBe(EXIT.unavailable)
 }, 30_000)

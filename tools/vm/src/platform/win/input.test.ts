@@ -52,7 +52,7 @@ async function rejection(promise: Promise<unknown>): Promise<VmError> {
   throw new Error(`expected a VmError, got ${String(caught)}`)
 }
 
-const perform = (relay: Relay, action: OsAction = CLICK, timeouts: InputTimeouts = SHORT) => performInput(VM, async () => relay, action, timeouts)
+const perform = (relay: Relay, action: OsAction = CLICK, warn: (line: string) => void = () => undefined) => performInput(VM, async () => relay, action, warn, SHORT)
 
 test('the host maps the action against the screen in the hello, sends it as one line, and returns the time the guest acted', async () => {
   const guest = fakeRelay({chunks: [helloLine(SCREEN), actedLine(1761200000.5)], then: 'end'})
@@ -160,12 +160,14 @@ test('a close failure after a failed input is reported with the first failure', 
   expect(error.message).toContain('vm-relay exited with exit 1')
 })
 
-test('a close failure after a good reply fails the input', async () => {
+test('a close failure after a good reply is a warning, because the input already happened', async () => {
   const guest = fakeRelay({chunks: [helloLine(SCREEN), actedLine(3)], then: 'end'}, new VmError('vm-relay exited with exit 1', EXIT.unavailable))
+  const warnings: string[] = []
 
-  const error = await rejection(perform(guest.relay))
+  const actedAt = await perform(guest.relay, CLICK, line => void warnings.push(line))
 
-  expect(error.message).toBe('vm-relay exited with exit 1')
+  expect(actedAt).toBe(3)
+  expect(warnings).toEqual([`vm: the click input in ${VM} happened, but closing the relay failed: vm-relay exited with exit 1`])
 })
 
 test('the hello bound covers the relay connect deadline', () => {

@@ -511,7 +511,7 @@ async function firstLine(input: ReadableStream<Uint8Array>): Promise<string> {
 type InputSession = {service: RelayService; events: SendInputEvent[] | undefined}
 
 // The relay pair stands in for vm-relay and the vm-session input service: hello with the screen, read one events line, reply.
-function inputGuest(screen: {width: number; height: number}, actedAt: number) {
+function inputGuest(screen: {width: number; height: number}, actedAt: number, relayExit = 0) {
   const services = new Map<string, RelayService>()
   const sessions: InputSession[] = []
   const sessionArgv: string[][] = []
@@ -536,10 +536,10 @@ function inputGuest(screen: {width: number; height: number}, actedAt: number) {
         session.events = line.ok ? line.events : undefined
         controller.enqueue(new TextEncoder().encode(actedLine(actedAt)))
         controller.close()
-        exited.resolve(0)
+        exited.resolve(relayExit)
       }
     })
-    return {output, exited: exited.promise}
+    return {output, exited: exited.promise, stderr: Promise.resolve(relayExit === 0 ? '' : 'vm-relay: the pipe failed\n')}
   }
   return {sessions, sessionArgv, extras: {programs: {[SESSION_TOOL_PATH]: start}, servers: {[RELAY_TOOL_PATH]: relay}}}
 }
@@ -556,6 +556,16 @@ describe('performOs', () => {
     expect(actedAt).toBe(1761200000.25)
     expect(guest.sessions).toEqual([{service: {kind: 'input'}, events: sendInputEvents(action, screen)}])
     expect(guest.sessionArgv.flat().some(arg => arg.includes('Notiz'))).toBe(false)
+  })
+
+  test('a relay that fails after the guest acted goes to the warn channel, and performOs still returns the time', async () => {
+    const guest = inputGuest({width: 1920, height: 1080}, 42, EXIT.unavailable)
+    const world = makeWorld({}, guest.extras)
+
+    const actedAt = await world.guest.performOs(VM, {kind: 'move', point: {x: 1, y: 1}})
+
+    expect(actedAt).toBe(42)
+    expect(world.warnings).toEqual([`vm: the move input in ${VM} happened, but closing the relay failed: vm-relay exited with exit 69: vm-relay: the pipe failed`])
   })
 })
 

@@ -174,7 +174,7 @@ export function createWinGuest(deps: WinGuestDeps): IGuest {
       if (forwarded.code !== 0) throw new VmError(`${failure}: ${stderrTail(forwarded.stderr).trim()}`, forwarded.code === EXIT.noInput ? EXIT.noInput : EXIT.unavailable)
     },
     performOs(vm, action) {
-      return performInput(vm, () => openRelay(deps.prlctl, deps.uuidOf(vm), {kind: 'input'}, {randomBytes: deps.randomBytes, closeTimeoutMs: RELAY_CLOSE_TIMEOUT_MS}), action)
+      return performInput(vm, () => openRelay(deps.prlctl, deps.uuidOf(vm), {kind: 'input'}, {randomBytes: deps.randomBytes, closeTimeoutMs: RELAY_CLOSE_TIMEOUT_MS}), action, deps.warn)
     },
     browser(vm) {
       const relayDeps = {randomBytes: deps.randomBytes, closeTimeoutMs: BROWSER_RELAY_CLOSE_TIMEOUT_MS}

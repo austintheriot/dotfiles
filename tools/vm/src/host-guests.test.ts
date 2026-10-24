@@ -1,5 +1,6 @@
 import {describe, expect, test} from 'bun:test'
-import {createHostGuests, installedParallelsGuests} from './host-guests'
+import {createHostGuests} from './host-guests'
+import {installedParallelsGuests} from './platform/win/parallels-host'
 import {fakePrlctl, fakeVm} from './platform/win/fake-prlctl'
 import {createMemoryHypervisor} from './test-support/memory-hypervisor'
 

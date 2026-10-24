@@ -59,7 +59,7 @@ const leaseShell = (leases: StoredLease[]) => {
 
 const NO_PULL_DIR = join(tmpdir(), 'vm-commands-test-no-pull-dir')
 // home names a directory that no test creates, so a test that writes to the drop root must pass its own temp home.
-const HOST = {freeBytes: () => 100 * 2 ** 30, home: join(tmpdir(), 'vm-commands-test-no-home')}
+const HOST = {freeBytes: () => 100 * 2 ** 30, home: join(tmpdir(), 'vm-commands-test-no-home'), parallels: {parallelsGuests: () => [], clones: {bundles: memoryBundleStore(), dir: join(tmpdir(), 'vm-commands-test-no-parallels')}}}
 
 const upShell = (leases: StoredLease[], pullDir: string = NO_PULL_DIR) => {
   const world = leaseShell(leases)

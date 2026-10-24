@@ -14,6 +14,7 @@ import {hostFreeBytes} from './leases'
 import {run, warn} from './proc'
 import {HOME} from './host-home'
 import {setupNetwork} from '../setup/win-network'
+import {PARALLELS_HOST} from './platform/win/parallels-host'
 
 async function main(argv: string[], env: Record<string, string | undefined>): Promise<number> {
   if (bunTooOld(Bun.version, MIN_BUN)) {
@@ -56,6 +57,7 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
       hypervisors: enabledHypervisors(registry),
       freeBytes: hostFreeBytes,
       home: HOME,
+      parallels: PARALLELS_HOST,
       ...(openExecIo === undefined ? {} : {openExecIo})
     })
   } catch (error) {

@@ -2,10 +2,8 @@ import {randomUUID} from 'node:crypto'
 import {closeSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {admit, hostRunningClones, planSlotRelease, type Admit, type Slot, type WinCapacity} from './admission'
-import {holdsGuest, type HostCensus} from './host-guests-core'
-import {createHostGuests, installedParallelsGuests} from './host-guests'
-import {fileBundleStore, WIN_CLONE_DIR, type IBundleStore} from './platform/win/bundles'
-import type {PrlVm} from './platform/win/prlctl'
+import {holdsGuest, type HostCensus, type ParallelsGuest} from './host-guests-core'
+import {createHostGuests} from './host-guests'
 import {RECLAIM_LIMIT, VM_LOCK_POLL_MS, VM_LOCK_TIMEOUT_MS} from './admission-budget'
 import {withAdmissionLock, type AdmissionLock} from './admission-lock'
 import {EXIT, fontsDir, PULL_DIR} from './config'
@@ -358,11 +356,13 @@ export type AdmissionShell = Pick<LeaseShell, 'store' | 'lock' | 'readTable'> & 
   freeBytes: () => number
   selfPid: number
   pullDir: string
-  parallelsGuests: () => PrlVm[]
+  parallelsGuests: () => ParallelsGuest[]
   clones: CloneDir
 }
 // The directory the win platform copies clones into, and the store that lists and removes its partial copies.
-export type CloneDir = {bundles: IBundleStore; dir: string}
+export type CloneDir = {bundles: {partials(dir: string): string[]; remove(path: string): void}; dir: string}
+// main passes these in, so a mac command loads no Windows platform code through the lease shell.
+export type ParallelsHost = Pick<AdmissionShell, 'parallelsGuests' | 'clones'>
 export type UpShell = LeaseShell & AdmissionShell & {signals: ISignalHost}
 
 // The VM bundles live under the home directory, so its volume is the one a clone fills.
@@ -375,16 +375,14 @@ export function hostFreeBytes(): number {
   }
 }
 
-export const FILE_UP_SHELL: UpShell = {
+export const FILE_UP_SHELL: Omit<UpShell, keyof ParallelsHost> = {
   ...FILE_SHELL,
   admission: withAdmissionLock,
   slots: FILE_SLOTS,
   freeBytes: hostFreeBytes,
   selfPid: process.pid,
   pullDir: PULL_DIR,
-  signals: PROCESS_SIGNALS,
-  parallelsGuests: installedParallelsGuests(),
-  clones: {bundles: fileBundleStore, dir: WIN_CLONE_DIR}
+  signals: PROCESS_SIGNALS
 }
 
 type ReclaimShell = Pick<AdmissionShell, 'store' | 'lock' | 'readTable' | 'slots' | 'pullDir'>

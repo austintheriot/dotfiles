@@ -75,6 +75,17 @@ describe('shell files reach the mac platform only through IPlatform', () => {
   })
 })
 
+const WIN_RULES: GraphRules = {label: 'win platform code', forbiddenFiles: [], forbiddenPrefixes: ['src/platform/win/'], forbiddenModules: []}
+
+// The platform interface names the Windows command body type, and exec-core.ts is a core file with no IO.
+const PLATFORM_INTERFACE: ModuleException[] = [{file: 'src/platform/types.ts', module: 'src/platform/win/exec-core.ts'}]
+
+describe('the shared lease shell loads no Windows platform code', () => {
+  test('src/leases.ts reaches nothing under src/platform/win/ beyond the platform interface, so main injects the Parallels list and the clone folder', () => {
+    expect(applyExceptions(findProblems('src/leases.ts', WIN_RULES, readFromDisk, isDirectoryOnDisk), PLATFORM_INTERFACE, 'PLATFORM_INTERFACE')).toEqual([])
+  })
+})
+
 const WALKER_FILE = 'src/import-graph.ts'
 
 // contract/ and bin/ are out of scope on purpose: contract/ is test code that drives a real VM, and bin/ holds the launcher script.

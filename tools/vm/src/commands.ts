@@ -23,6 +23,7 @@ import {
   prepareLease,
   type Ledger,
   type LeaseShell,
+  type ParallelsHost,
   type Placement,
   type UpRequest,
   type UpShell
@@ -553,6 +554,7 @@ export type OpenExecIo = (stdinPiped: boolean) => Promise<ExecIo>
 export type ExecuteOptions = {
   freeBytes: () => number
   home: string
+  parallels: ParallelsHost
   now?: () => Date
   guard?: (id: VmId) => void
   hypervisors?: Hypervisors
@@ -573,7 +575,7 @@ export const capacityOf = (profile: Profile): WinCapacity => parseCapacity(profi
 export async function execute(command: VmCommand, env: Env, loadProfile: () => Profile, platform: IPlatform, options: ExecuteOptions): Promise<number> {
   const {guard = (id: VmId) => guardOwner(id, env), hypervisors = hypervisorOf(platform), pullDir = PULL_DIR, freeBytes, home, now = () => new Date(), runner = run, openExecIo = noExecIo} = options
   if (commandPlatform(command) !== platform.name) throw new VmError(`vm ${command.kind} names ${commandPlatform(command)} and got the ${platform.name} platform, which is a bug in vm`, EXIT.software)
-  const upShell = options.upShell ?? {...FILE_UP_SHELL, pullDir, freeBytes}
+  const upShell = options.upShell ?? {...FILE_UP_SHELL, ...options.parallels, pullDir, freeBytes}
   const owned = ownedVm(command)
   if (owned !== undefined) guard(owned)
   switch (command.kind) {

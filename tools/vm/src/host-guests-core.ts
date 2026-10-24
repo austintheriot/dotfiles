@@ -3,6 +3,8 @@ import type {VmState} from './vm-types'
 export type GuestOs = 'macos' | 'windows' | 'linux' | 'other'
 export type GuestHypervisor = 'tart' | 'parallels'
 export type HostGuest = {name: string; hypervisor: GuestHypervisor; os: GuestOs; state: VmState}
+// One VM as the Parallels list names it, Windows or not.
+export type ParallelsGuest = {name: string; os: GuestOs; state: VmState}
 
 // warnings are lines for stderr about a source that the census left out.
 export type HostCensus = {guests: HostGuest[]; warnings: string[]}

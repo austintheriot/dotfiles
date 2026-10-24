@@ -5,7 +5,7 @@ import {EXIT} from '../../config'
 import {VmError} from '../../errors'
 import {vmErrorFrom} from '../../test-support/vm-error'
 import {memoryBundleStore, type IBundleStore, type MemoryBundleStore} from './bundles'
-import {fakePrlctl, fakeVm, type FakeBundle, type IFakeDisk} from './fake-prlctl'
+import {fakePrlctl, fakeVm, type FakeBundle, type FakeVm, type IFakeDisk} from './fake-prlctl'
 import {winHypervisor, type IGuestProbe} from './hypervisor'
 import {pvsElement} from './pvs'
 
@@ -46,6 +46,7 @@ type WorldOptions = {
   wrapStore?: (store: IBundleStore, world: {resumeBase(): void}) => IBundleStore
   networkReady?: boolean
   bundleSwitches?: Readonly<Record<string, boolean>>
+  registered?: readonly FakeVm[]
 }
 
 const FOREIGN = 'Windows 11'
@@ -57,7 +58,7 @@ function setup(options: WorldOptions = {}) {
   const template = fakeVm({name: BASE})
   const base = fakeVm({name: BASE, state: 'suspended', home: BASE_HOME, sharing: {...template.sharing, macAddress: BASE_MAC, smbiosUuid: BASE_SMBIOS}})
   const foreign = fakeVm({name: FOREIGN, state: 'running', home: '/owner/Windows 11.pvm'})
-  const prlctl = fakePrlctl([base, foreign], {disk: diskOver(store, options.regenerateMac ?? false, options.bundleSwitches ?? {}), ...(options.registerFault === undefined ? {} : {registerFault: options.registerFault})})
+  const prlctl = fakePrlctl([base, foreign, ...(options.registered ?? [])], {disk: diskOver(store, options.regenerateMac ?? false, options.bundleSwitches ?? {}), ...(options.registerFault === undefined ? {} : {registerFault: options.registerFault})})
   const time = {nowMs: 0}
   const script = options.probe ?? SETTLING_CLOCK
   const guestClock = {offsetMs: script.offsetMs}
@@ -131,8 +132,17 @@ describe('clone', () => {
     expect(world.store.directories()).not.toContain(CLONE_HOME)
   })
 
-  test('a clone whose bundle exists already fails with EXIT.inUse and leaves the existing bundle', () => {
+  test('an unregistered bundle that a killed vm up left at the clone path is replaced by the new clone', () => {
     const world = setup()
+    world.store.seed(CLONE_HOME, {'config.pvs': '<left-by-a-killed-vm-up/>'})
+    world.hypervisor.clone(BASE, CLONE)
+    expect(world.clones().map(vm => vm.home)).toEqual([CLONE_HOME])
+    expect(pvsElement(world.store.readConfig(CLONE_HOME), 'VmName')).toBe(CLONE)
+    expect(world.store.partials(CLONE_DIR)).toEqual([])
+  })
+
+  test('a bundle at the clone path that Parallels lists under another name fails with EXIT.inUse and stays', () => {
+    const world = setup({registered: [fakeVm({name: 'renamed by hand', home: CLONE_HOME})]})
     world.store.seed(CLONE_HOME, {'config.pvs': '<existing/>'})
     expect(vmErrorFrom(() => world.hypervisor.clone(BASE, CLONE)).exitCode).toBe(EXIT.inUse)
     expect(world.store.readConfig(CLONE_HOME)).toBe('<existing/>')

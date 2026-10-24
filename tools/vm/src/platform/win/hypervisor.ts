@@ -178,7 +178,16 @@ export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
     )
   }
 
+  // A hard kill between the rename and the register leaves a final bundle that Parallels does not list, so no vm down can
+  // remove it. The caller holds the claim on vm, so no live session owns that bundle.
+  const removeStrayBundle = (vm: string) => {
+    const bundle = bundlePath(vm)
+    if (prlctl.list().some(entry => entry.home === bundle)) throw new VmError(`${bundle} belongs to a VM that Parallels lists under another name, so vm did not replace it`, EXIT.inUse)
+    bundles.remove(bundle)
+  }
+
   const copyBase = (source: PrlVm, vm: string): string => {
+    removeStrayBundle(vm)
     const partial = partialBundlePath(deps.cloneDir, vm, process.pid)
     undoing(
       () => bundles.remove(partial),

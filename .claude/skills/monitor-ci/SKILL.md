@@ -119,9 +119,14 @@ Run **two** wake mechanisms at once. They are belt-and-suspenders, not alternati
 
 - **Several signals** (CI, the AI review workflow run, new bot reviews or comments): arm one `Monitor` whose script loops, prints one line per change, and exits at the terminal state. Each printed line wakes you. Load `Monitor` with `ToolSearch` if it is deferred.
 
-**Run the loop body once in the foreground before you arm it.** A script error inside a background wait or a Monitor surfaces only after the wait is armed, so it costs a full re-arm cycle. One foreground iteration catches it first.
+**Run the loop body once in the foreground before you arm it, as the script will run it.** A script error inside a background wait or a Monitor surfaces only after the wait is armed, so it costs a full re-arm cycle. One foreground iteration catches it first. Test the real loop, variables included: a body you retype inline with a literal list proves nothing about the loop that reads a variable, and that gap hides the word-splitting bug below.
 
-**The scripts run under the user's login shell, which can be zsh.** In zsh, `status`, `pipestatus`, `argv`, and `path` are special variables. An assignment such as `status=$(...)` kills the script at once with `read-only variable: status`. Use names like `run_state` and `seen_reviews`.
+**The scripts run under the user's login shell, which can be zsh.** Two zsh behaviors break these scripts:
+
+- **`status`, `pipestatus`, `argv`, and `path` are special variables.** An assignment such as `status=$(...)` kills the script at once with `read-only variable: status`. Use names like `run_state` and `seen_reviews`.
+- **zsh does not word-split unquoted parameters.** `items="a b c"; for one in $items` iterates **once**, with `one` set to the whole string, where bash iterates three times. Nothing errors, so the loop just runs on a nonsense value and the monitor stays silent until it expires. Hold lists in an array and iterate `for one in "${items[@]}"`, which behaves the same in both shells.
+
+**Silence is a result to verify, not to trust.** When a monitor expires having emitted nothing, treat the script as the first suspect rather than concluding the watched thing never changed. Re-run its loop body and confirm it reports the state you can see by hand.
 
 **2. Fallback heartbeat (`ScheduleWakeup`, always alongside).** Immediately after arming the wait, schedule one long fallback so a dropped notification cannot strand the skill:
 

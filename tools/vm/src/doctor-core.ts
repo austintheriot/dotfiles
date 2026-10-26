@@ -42,7 +42,6 @@ export type WinBaseFacts = {
 
 // Why vm cannot confirm the pf rules. no-root: this process cannot read pf. not-loaded: pf answered, and the rules are
 // not there or not current.
-export type NetworkStatus = {ready: true} | {ready: false; cause: 'no-root' | 'not-loaded'; reason: string}
 
 // A source that failed to read carries its error, so one failed row names the cause and no row guesses a value.
 export type Readable<Value> = Value | {error: string}
@@ -51,7 +50,6 @@ export type WinHostFacts = {
   parallels: Readable<{version: string; edition: 'pro' | 'business' | 'standard' | 'missing'}>
   bases: Readable<readonly WinBaseFacts[]>
   capacity: WinCapacity
-  network: Readable<NetworkStatus>
   tools: Readable<{built: boolean; stale: boolean}>
 }
 
@@ -213,21 +211,12 @@ function winBaseChecks(base: WinBaseFacts, capacity: WinCapacity): Check[] {
   ]
 }
 
-// vm setup network loads the rules as root, but a normal-user vm still cannot read them, so naming it here would loop.
-const NO_ROOT_FIX = 'none yet: the network status service that reads pf as root is pending, and vm up win exits 78 until it exists'
-
-const networkCheck = (network: NetworkStatus): Check =>
-  network.ready
-    ? {name: 'pf anchor', ok: true, detail: 'loaded for this host', fix: 'vm setup network'}
-    : check('pf anchor', false, network.reason, network.cause === 'no-root' ? NO_ROOT_FIX : 'vm setup network', EXIT.unavailable)
-
 const readError = (name: string, what: string, error: string): Check => check(name, false, `could not read ${what}: ${error}`, 'fix the error, then run vm doctor again', EXIT.unavailable)
 
 export function winChecks(facts: WinHostFacts): Check[] {
-  const {parallels, network, tools, bases} = facts
+  const {parallels, tools, bases} = facts
   return [
     ...(failedRead(parallels) ? [readError('Parallels', 'the Parallels version and edition', parallels.error)] : parallelsChecks(parallels)),
-    failedRead(network) ? readError('pf anchor', 'the pf anchor', network.error) : networkCheck(network),
     failedRead(tools)
       ? readError('guest tools', 'the guest tools state', tools.error)
       : check('guest tools', tools.built && !tools.stale, !tools.built ? 'not built' : tools.stale ? 'built from older sources' : 'built', 'vm image build win', EXIT.noInput),

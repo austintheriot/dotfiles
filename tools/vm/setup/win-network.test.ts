@@ -26,13 +26,13 @@ describe('vm setup network', () => {
     expect(networkStatus(host.runner, ROOT).ready).toBe(true)
   })
 
-  test('says what it did, and says that vm up win and vm doctor, as a normal user, still cannot check the rules', () => {
+  test('says what it did, and says that vm up win does not check the rules', () => {
     const {run} = world()
     const printed = run()
     expect(printed).toContain(`loaded ${ANCHOR_FILE} into the pf anchor ${ANCHOR_PATH}`)
     expect(printed).toContain('enabled pf')
-    expect(printed).toContain('cannot read pf without root')
-    expect(printed).toContain('vm up win still exits 78')
+    expect(printed).toContain('vm up win does not check these rules')
+    expect(printed).not.toContain('exits 78')
   })
 
   test('without a terminal it refuses with the usage code and changes nothing', () => {

@@ -70,7 +70,6 @@ export function fakeWinDeps(options: FakeWinOptions) {
     shareFor,
     xferRoot,
     capacity: () => options.capacity ?? {kind: 'unlicensed'},
-    networkStatus: () => ({ready: true}),
     clock: time.clock,
     now: () => new Date(time.clock()),
     sleep: time.sleep,

@@ -7,7 +7,6 @@ import {vmErrorFrom} from '../../test-support/vm-error'
 import {memoryBundleStore, type IBundleStore, type MemoryBundleStore} from './bundles'
 import {DESKTOP_USER_QUERY} from './desktop-user'
 import {fakePrlctl, fakeVm, memoryGuest, type FakeBundle, type FakeVm, type GuestProgram, type IFakeDisk} from './fake-prlctl'
-import type {NetworkStatus} from '../../doctor-core'
 import {AGENT_WAIT_MS, winHypervisor, type IGuestProbe} from './hypervisor'
 import {pvsElement} from './pvs'
 
@@ -46,7 +45,6 @@ type WorldOptions = {
   regenerateMac?: boolean
   registerFault?: 'after-registering'
   wrapStore?: (store: IBundleStore, world: {resumeBase(): void}) => IBundleStore
-  network?: NetworkStatus
   bundleSwitches?: Readonly<Record<string, boolean>>
   registered?: readonly FakeVm[]
   signInAfterMs?: number
@@ -97,8 +95,7 @@ function setup(options: WorldOptions = {}) {
     shareDir,
     probe: () => probe,
     clock: () => time.nowMs,
-    sleep: async ms => void (time.nowMs += ms),
-    networkStatus: () => options.network ?? {ready: true}
+    sleep: async ms => void (time.nowMs += ms)
   })
   const clones = () => prlctl.vms().filter(vm => vm.name === CLONE)
   const cloneState = () => hypervisor.listVms().find(vm => vm.name === CLONE)?.state
@@ -277,25 +274,6 @@ describe('the pre-resume check', () => {
     expect(error.exitCode).toBe(EXIT.config)
     expect(error.message).toContain('host share Home')
     expect(world.cloneState()).toBe('stopped')
-  })
-
-  test('a pf state that a normal user cannot read exits 78 with that reason and no setup command that would loop', () => {
-    const world = setup({network: {ready: false, cause: 'no-root', reason: 'vm cannot read the pf state without root'}})
-    world.hypervisor.clone(BASE, CLONE)
-    const error = vmErrorFrom(() => world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'}))
-    expect(error.exitCode).toBe(EXIT.config)
-    expect(error.message).toContain('vm cannot read the pf state without root')
-    expect(error.message).not.toContain('vm setup network')
-    expect(world.cloneState()).toBe('suspended')
-  })
-
-  test('a missing pf anchor exits 78 and leaves the copy not running', () => {
-    const world = setup({network: {ready: false, cause: 'not-loaded', reason: 'pf is not enabled'}})
-    world.hypervisor.clone(BASE, CLONE)
-    const error = vmErrorFrom(() => world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'}))
-    expect(error.exitCode).toBe(EXIT.config)
-    expect(error.message).toContain('vm setup network')
-    expect(world.cloneState()).toBe('suspended')
   })
 
   test('the transfer share alone passes the check and the copy runs', () => {

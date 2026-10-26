@@ -16,7 +16,6 @@ import {resolveProfilePath} from '../src/profile-core'
 import {processTable} from '../src/process-table'
 import {FILE_SLOTS, readSlots, SLOT_DIR} from '../src/slots'
 import {isolationDecision, LAUNCH_ALLOWANCE} from '../src/platform/win/isolation'
-import {networkStatus} from '../src/platform/win/network-check'
 import {realPrlctl, type PrlVm} from '../src/platform/win/prlctl'
 import {activationSkipReason, runningParallelsVms, secondBaseTakenReason, winSkipReason, type Read, type WinBaseFact} from './win-core'
 
@@ -229,7 +228,6 @@ function winSuiteReason(): string | undefined {
       parallels,
       profile: {path: DEFAULT_PROFILE_PATH, enablesWin: guarded(() => enabledPlatformsFor(DEFAULT_PROFILE_PATH).enabled.includes('win'))},
       base: parallels ? readWinBase() : {kind: 'missing'},
-      network: parallels ? networkStatus() : {ready: false, cause: 'not-loaded', reason: 'Parallels is missing'},
       freeBytes: hostFreeBytes(),
       minFreeBytes: WIN_MIN_FREE_BYTES,
       slotHolder: guarded(() => readSlots(SLOT_DIR).find(slot => slot.slot === 1)?.vm)

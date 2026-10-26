@@ -1,6 +1,5 @@
 import {z} from 'zod'
 import type {WinCapacity} from '../src/admission'
-import type {NetworkStatus} from '../src/doctor-core'
 
 export type WinIsolation = {ok: true} | {ok: false; enabled: readonly string[]}
 export type WinBaseFact =
@@ -12,22 +11,15 @@ export type WinContractFacts = {
   parallels: boolean
   profile: {path: string; enablesWin: Read<boolean>}
   base: WinBaseFact
-  network: NetworkStatus
   freeBytes: number
   minFreeBytes: number
   slotHolder: Read<string | undefined>
 }
 
-const SHARED_APPLICATIONS = 'Shared Applications/enabled'
 const GB = 1024 ** 3
 const gigabytes = (bytes: number): string => `${(bytes / GB).toFixed(1)} GB`
 
-function isolationReason(enabled: readonly string[], base: string): string {
-  if (!enabled.includes(SHARED_APPLICATIONS)) return `isolation: ${enabled.join(', ')} on in ${base}; run vm image build win`
-  const others = enabled.filter(item => item !== SHARED_APPLICATIONS)
-  const also = others.length === 0 ? '' : `; also on: ${others.join(', ')}`
-  return `isolation: ${SHARED_APPLICATIONS} is on in ${base}, and no prlctl flag turns it off${also}`
-}
+const isolationReason = (enabled: readonly string[], base: string): string => `isolation: ${enabled.join(', ')} on in ${base}; run vm image build win`
 
 function baseReason(fact: WinBaseFact, base: string): string | undefined {
   switch (fact.kind) {
@@ -50,8 +42,6 @@ export function winSkipReason(facts: WinContractFacts, base: string): string | u
     return `win not enabled: ${facts.profile.path} does not enable win, and vm exec, pull, and record read only that profile; add "platforms": {"win": {}}`
   const fromBase = baseReason(facts.base, base)
   if (fromBase !== undefined) return fromBase
-  if (!facts.network.ready)
-    return facts.network.cause === 'no-root' ? `pf anchor unverified: ${facts.network.reason}` : `pf anchor missing: ${facts.network.reason}; run sudo vm setup network`
   if (facts.freeBytes < facts.minFreeBytes) return `disk below threshold: ${gigabytes(facts.freeBytes)} free, the win cases need ${gigabytes(facts.minFreeBytes)}`
   if (!facts.slotHolder.ok) return `slots unreadable: ${facts.slotHolder.reason}`
   if (facts.slotHolder.value !== undefined) return `slot busy: win slot 1 is held by ${facts.slotHolder.value}`

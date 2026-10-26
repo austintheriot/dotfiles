@@ -27,6 +27,6 @@ export function setupNetwork(host: SetupNetworkHost): string {
   return [
     `loaded ${ANCHOR_FILE} into the pf anchor ${ANCHOR_PATH} and enabled pf. The read-back as root matches the rules for this host:`,
     rules,
-    'vm up win and vm doctor run as your user, which cannot read pf without root. Until the network status service exists, vm up win still exits 78 and vm doctor shows the pf anchor row as failed.'
+    'vm up win does not check these rules now. That check needs pf read as root, and it is parked as a hardening task.'
   ].join('\n')
 }

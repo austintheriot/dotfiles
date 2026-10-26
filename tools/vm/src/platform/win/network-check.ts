@@ -1,4 +1,3 @@
-import type {NetworkStatus} from '../../doctor-core'
 import {errorText} from '../../errors'
 import {run, type Runner} from '../../proc'
 import {ANCHOR_PATH, anchorMatches, parseInterfaces, parseSharedNetwork, pfRules, renderPfAnchor, sharedNetworkFacts} from './pf'
@@ -23,6 +22,8 @@ export function expectedAnchor(runner: Runner = run): string {
   const facts = sharedNetworkFacts(network, parseInterfaces(output(runner, ['ifconfig'])))
   return renderPfAnchor(facts.bridge, pfRules(facts))
 }
+
+export type NetworkStatus = {ready: true} | {ready: false; cause: 'no-root' | 'not-loaded'; reason: string}
 
 function readStatus(runner: Runner): NetworkStatus {
   const info = output(runner, ['pfctl', '-s', 'info'])

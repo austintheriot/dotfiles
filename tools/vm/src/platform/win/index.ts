@@ -7,7 +7,6 @@ import {VmError} from '../../errors'
 import {HOME, IMAGE_STATE_FILE, LEASE_DIR} from '../../host-home'
 import {waitForEnter} from '../../host-prompt'
 import {readSecrets} from '../../host-secrets'
-import type {NetworkStatus} from '../../doctor-core'
 import {readBaseImageState} from '../../image/host-state'
 import type {Owner} from '../../lease'
 import {processTable} from '../../process-table'
@@ -30,7 +29,6 @@ import {compileWinTool, guestToolSourceKey, WIN_TOOL_NAMES} from './guest-tools'
 import {ACTIVATION_SCRIPT, daysSinceLastStep, imageVersionsText, parseActivation, parseParallelsEdition, parseParallelsVersion, type ParallelsEdition} from './host-facts'
 import {winHypervisor} from './hypervisor'
 import {winImage} from './image'
-import {networkStatus} from './network-check'
 import type {GuestTool} from './prepare'
 import {realPrlctl, vmNamed, type IPrlctl, type PrlVm} from './prlctl'
 import {guestProbe} from './probe'
@@ -49,7 +47,6 @@ export type WinPlatformDeps = {
   shareFor: (vm: string) => Share
   xferRoot: string
   capacity: () => WinCapacity
-  networkStatus: () => NetworkStatus
   clock: () => number
   now: () => Date
   sleep: (ms: number) => Promise<void>
@@ -179,8 +176,7 @@ export function createWinPlatform(deps: WinPlatformDeps): IWinPlatform {
       shareDir: vm => deps.shareFor(vm).hostDir,
       probe: uuid => guestProbe(prlctl, deps.clock, uuid),
       clock: deps.clock,
-      sleep: deps.sleep,
-      networkStatus: deps.networkStatus
+      sleep: deps.sleep
     }),
     guest,
     recorder: winRecorder({...runDeps, uuidOf: cloneUuid, shareFor: deps.shareFor, stdout: deps.out, stderr: deps.err, warn: deps.err}),
@@ -194,7 +190,6 @@ export function createWinPlatform(deps: WinPlatformDeps): IWinPlatform {
         prlctl,
         capacity: deps.capacity(),
         parallels: deps.parallels,
-        networkStatus: deps.networkStatus,
         tools: toolsFact,
         activation: (vm: PrlVm) => activationIn(vm.uuid, deps.shareFor(vm.name)),
         tryLockBase: deps.tryLockBase,
@@ -226,7 +221,6 @@ export const productionWinDeps = (capacity: () => WinCapacity): WinPlatformDeps 
   shareFor,
   xferRoot: XFER_ROOT,
   capacity,
-  networkStatus: () => networkStatus(),
   clock: Date.now,
   now: () => new Date(),
   sleep: ms => Bun.sleep(ms),

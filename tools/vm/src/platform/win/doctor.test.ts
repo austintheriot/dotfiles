@@ -17,7 +17,6 @@ const deps = (overrides: Partial<WinDoctorDeps> = {}): WinDoctorDeps => ({
   prlctl: fakePrlctl([quiet('pr-qa-base-win-1', 'suspended')]),
   capacity: {kind: 'unlicensed'},
   parallels: () => ({version: '27.0.3', edition: 'pro'}),
-  networkStatus: () => ({ready: true}),
   tools: () => ({built: true, stale: false}),
   activation: () => true,
   tryLockBase: () => () => undefined,
@@ -72,7 +71,7 @@ describe('winDoctorFacts', () => {
   })
 
   test('copies the host facts from their sources', () => {
-    expect(facts()).toMatchObject({parallels: {version: '27.0.3', edition: 'pro'}, network: {ready: true}, tools: {built: true, stale: false}, capacity: {kind: 'unlicensed'}})
+    expect(facts()).toMatchObject({parallels: {version: '27.0.3', edition: 'pro'}, tools: {built: true, stale: false}, capacity: {kind: 'unlicensed'}})
   })
 
   test('names an enabled clipboard switch from the read-back sharing', () => {
@@ -98,8 +97,8 @@ describe('winDoctorFacts', () => {
   })
 
   test('a throwing host source becomes an error value, not a crash', () => {
-    const gathered = facts({parallels: () => { throw new Error('prlctl --version failed') }, networkStatus: () => { throw new Error('pfctl denied') }, tools: () => { throw new Error('hash failed') }})
-    expect([gathered.parallels, gathered.network, gathered.tools]).toEqual([{error: 'prlctl --version failed'}, {error: 'pfctl denied'}, {error: 'hash failed'}])
+    const gathered = facts({parallels: () => { throw new Error('prlctl --version failed') }, tools: () => { throw new Error('hash failed') }})
+    expect([gathered.parallels, gathered.tools]).toEqual([{error: 'prlctl --version failed'}, {error: 'hash failed'}])
   })
 
   test('a failed sharing read fails the isolation row closed', () => {

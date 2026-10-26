@@ -308,9 +308,9 @@ describe.skipIf(baseSkip !== undefined)('win contract: base facts', () => {
     expect(flagged).toBe(false)
   })
 
-  test('prlctl --version and prlsrvctl info --json parse into a version and an edition', () => {
+  test('prlctl --version and prlsrvctl info --license --json parse into a version and an edition', () => {
     const versionText = output(['prlctl', '--version'])
-    const infoText = output(['prlsrvctl', 'info', '--json'])
+    const infoText = output(['prlsrvctl', 'info', '--license', '--json'])
     console.log(`measured: prlctl --version = ${JSON.stringify(versionText.trim())}`)
     console.log(`measured: prlsrvctl edition = ${parseParallelsEdition(infoText)}`)
     expect(parseParallelsVersion(versionText)).toMatch(/^\d+\.\d+/)
@@ -728,11 +728,12 @@ describe.skipIf(suiteSkip !== undefined)('win contract: guest', () => {
     expect(sha256(echoed.stdout)).toBe(sha256(sent))
   })
 
-  test('the guest cannot reach the Mac or the local network, and can reach the internet', async () => {
+  // The pf gate is parked (owner, 2026-10-26), so reach to the Mac and the LAN is logged for the hardening task, not asserted.
+  test('the guest can reach the internet, and the run logs whether it reaches the Mac and the local network', async () => {
     const facts = sharedNetworkFacts(parseSharedNetwork(output(['prlsrvctl', 'net', 'info', 'Shared'])), parseInterfaces(output(['ifconfig'])))
     for (const address of [...facts.hostAddresses, '192.168.0.1']) {
       const reached = await execText(`Test-Connection -TargetName ${psLiteral(address)} -Count 1 -TimeoutSeconds 2 -Quiet`)
-      expect([address, reached]).toEqual([address, 'False'])
+      console.log(`measured: guest reaches ${address} = ${reached}`)
     }
     expect(await execText('(Invoke-WebRequest -Uri https://www.google.com -UseBasicParsing -TimeoutSec 20).StatusCode')).toBe('200')
   })

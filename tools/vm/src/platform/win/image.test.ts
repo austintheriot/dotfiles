@@ -363,14 +363,12 @@ describe('winImage', () => {
     expect(world.markers().isolate).toBeDefined()
   })
 
-  test('isolate fails with exit 78 and names Shared Applications/enabled while it is on, and restores the base', async () => {
+  test('isolate passes and records its marker while Shared Applications/enabled stays on', async () => {
     const world = setup({switches: {'Shared Applications/enabled': true, 'Shared Profile/enabled': true}})
-    const error = await failure(() => world.runStep('isolate'))
-    expect(error.exitCode).toBe(EXIT.config)
-    expect(error.message).toContain('Shared Applications/enabled is on, prlctl has no flag for it, and vm up refuses a base with it on')
-    expect(world.baseState()).toBe('suspended')
-    expect(world.backups()).toEqual([])
-    expect(world.markers().isolate).toBeUndefined()
+    await world.runStep('isolate')
+    const uuid = world.prlctl.list()[0]?.uuid ?? ''
+    expect(world.prlctl.sharing(uuid).switches['Shared Profile/enabled']).toBe(false)
+    expect(world.markers().isolate).toBeDefined()
   })
 
   test('provision refuses a download whose SHA-256 differs from the pin and restores the base', async () => {
@@ -414,16 +412,16 @@ describe('winImage', () => {
     expect(world.prlctl.sharing(uuid).switches['Miscellaneous Sharing/Shared clipboard mode']).toBe(false)
   })
 
-  test('warm on a base with a sharing switch it cannot turn off exits 78 before the base starts and sends no secret', async () => {
+  test('warm on a base with a host share it cannot remove exits 78 before the base starts and sends no secret', async () => {
     const execs: string[] = []
     const pwsh: GuestProgram = ({argv}) => (execs.push(argv.join(' ')), {code: 0})
-    const world = setup({switches: {'Shared Applications/enabled': true}, programs: {'C:\\Program Files\\PowerShell\\7\\pwsh.exe': pwsh}})
+    const world = setup({extraShare: 'Home', shareRemoveIgnored: true, programs: {'C:\\Program Files\\PowerShell\\7\\pwsh.exe': pwsh}})
     const checkout = mkdtempSync(join(tmpdir(), 'vm-win-checkout-'))
     writeFileSync(join(checkout, 'package-lock.json'), '{}')
     const warm = {installs: [{dir: '.', command: 'npm ci', lockfile: 'package-lock.json', required: true}], secretEnv: ['NPM_TOKEN']}
     const error = await failure(() => world.runStep('warm', {checkout, profile: {...PROFILE, warm}}))
     expect(error.exitCode).toBe(EXIT.config)
-    expect(error.message).toContain('Shared Applications/enabled')
+    expect(error.message).toContain('host share Home')
     expect(execs).toEqual([])
     expect(world.scriptsRun()).toEqual([])
     expect(world.baseDisk()).toBe('original')

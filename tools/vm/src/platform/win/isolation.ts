@@ -43,7 +43,8 @@ const SWITCHES_OFF = [
 export const ISOLATION_CHANGES: readonly SwitchOff[] = SWITCHES_OFF.map(name => ({kind: 'switch', switch: name, on: false}))
 
 // Host Shared Folders/enabled reads true once the one allowed share is in use (Task 2). Each named share is checked on its own.
-const ALLOWED_ON = new Set(['Host Shared Folders/enabled'])
+// Shared Applications/enabled has no prlctl off flag, and the owner accepted it on 2026-10-26. Its sub-switches still go off.
+const ALLOWED_ON = new Set(['Host Shared Folders/enabled', 'Shared Applications/enabled'])
 
 const HOST_MICROPHONE = /^sound\d+\/input$/
 const NETWORK_ADAPTER = /^net\d+$/

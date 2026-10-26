@@ -103,8 +103,8 @@ describe('isolationDecision', () => {
     expect(isolationDecision(sharing({devices: [...sharing().devices, {kind: 'camera0', connected: true}]}), NO_MIC)).toEqual({ok: false, enabled: ['device camera0']})
   })
 
-  test('Shared Applications/enabled fails: the allowance names only the host folder switch and the one share', () => {
-    expect(isolationDecision(withSwitch('Shared Applications/enabled', true), NO_MIC)).toEqual({ok: false, enabled: ['Shared Applications/enabled']})
+  test('Shared Applications/enabled passes: no prlctl flag turns it off, and the owner accepts it', () => {
+    expect(isolationDecision(withSwitch('Shared Applications/enabled', true), NO_MIC)).toEqual({ok: true})
   })
 
   test('predefined host shares fail, including the Unknown value Parallels prints after a running share change', () => {
@@ -140,15 +140,15 @@ describe('the measured base', () => {
     )
   })
 
-  test('after one pass of the changes, the copy still fails on the gamepad switch the real prlctl left on and on Shared Applications', () => {
+  test('after one pass of the changes, the copy still fails on the gamepad switch the real prlctl left on', () => {
     const copy = parsePrlSharing(fixture('prlctl-list-info-stopped-copy-one-pass.json'), fixture('config-stopped.pvs'))
-    expect(isolationDecision(copy, {shareName: 'vm-xfer', mic: 'host'})).toEqual({ok: false, enabled: ['USB and Bluetooth/Automatic sharing gamepads', 'Shared Applications/enabled']})
+    expect(isolationDecision(copy, {shareName: 'vm-xfer', mic: 'host'})).toEqual({ok: false, enabled: ['USB and Bluetooth/Automatic sharing gamepads']})
   })
 
-  test('after the measured second gamepad change, the copy fails only on the measured findings: Shared Applications and the host input', () => {
+  test('after the measured second gamepad change, the copy fails only on the host input', () => {
     const copy = parsePrlSharing(fixture('prlctl-list-info-stopped-copy-one-pass.json'), fixture('config-stopped.pvs'))
     const retried = applied(copy, ISOLATION_CHANGES.filter(change => change.switch === 'USB and Bluetooth/Automatic sharing gamepads'))
-    expect(isolationDecision(retried, NO_MIC)).toEqual({ok: false, enabled: ['Shared Applications/enabled', 'host microphone sound0/input']})
+    expect(isolationDecision(retried, NO_MIC)).toEqual({ok: false, enabled: ['host microphone sound0/input']})
   })
 })
 

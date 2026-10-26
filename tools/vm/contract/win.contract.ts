@@ -299,13 +299,13 @@ async function readCursor(): Promise<{x: number; y: number; width: number; heigh
 const moveCursor = (point: {x: number; y: number}) => winPlatform().guest.performOs(VM, {kind: 'move', point})
 
 describe.skipIf(baseSkip !== undefined)('win contract: base facts', () => {
-  test('logs the base Shared Applications/enabled switch, and the launch isolation check reports the same value', () => {
+  test('logs the base Shared Applications/enabled switch, and the launch isolation check accepts it', () => {
     const sharing = realPrlctl.sharing(uuidOf(WIN_BASE))
     const value = sharing.switches['Shared Applications/enabled']
     console.log(`measured: ${WIN_BASE} Shared Applications/enabled = ${value === undefined ? 'absent' : String(value)}`)
     const decision = isolationDecision(sharing, LAUNCH_ALLOWANCE)
     const flagged = !decision.ok && decision.enabled.includes('Shared Applications/enabled')
-    expect(flagged).toBe(value === true)
+    expect(flagged).toBe(false)
   })
 
   test('prlctl --version and prlsrvctl info --json parse into a version and an edition', () => {

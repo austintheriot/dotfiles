@@ -209,7 +209,7 @@ function currentProcessOwner(): Owner {
   return {pid: entry.pid, started: entry.started}
 }
 
-const parallelsFacts = () => ({version: parseParallelsVersion(output(['prlctl', '--version'])), edition: parseParallelsEdition(output(['prlsrvctl', 'info', '--json']))})
+const parallelsFacts = () => ({version: parseParallelsVersion(output(['prlctl', '--version'])), edition: parseParallelsEdition(output(['prlsrvctl', 'info', '--license', '--json']))})
 
 const baseLockPath = (base: string) => join(LEASE_DIR, `image-${base}.lock`)
 

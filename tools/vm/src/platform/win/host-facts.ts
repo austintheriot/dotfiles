@@ -8,9 +8,10 @@ export type ParallelsEdition = 'pro' | 'business' | 'standard'
 const DAY_MS = 24 * 60 * 60 * 1000
 const STAMP_SHOWN = 12
 const EDITIONS: readonly ParallelsEdition[] = ['pro', 'business', 'standard']
-const LicenseInfo = z.object({License: z.object({edition: z.string()}).passthrough()}).passthrough()
+// prlsrvctl info --json has a License section with no edition, so the edition comes from prlsrvctl info --license --json.
+const LicenseInfo = z.object({edition: z.string()}).passthrough()
 
-// Not measured on a host: Task 20 confirms the prlctl --version and prlsrvctl info --json shapes. Unknown text throws,
+// The license shape was measured on Parallels Desktop 27.0.3 (2026-10-26). Unknown text throws,
 // so doctor shows a read error and never a pass it cannot back.
 export function parseParallelsVersion(text: string): string {
   const version = /^prlctl version (\d+(?:\.\d+)+)/.exec(text.trim())?.[1]
@@ -20,8 +21,8 @@ export function parseParallelsVersion(text: string): string {
 
 export function parseParallelsEdition(json: string): ParallelsEdition {
   const parsed = LicenseInfo.safeParse(JSON.parse(json))
-  const edition = parsed.success ? EDITIONS.find(name => name === parsed.data.License.edition.toLowerCase()) : undefined
-  if (edition === undefined) throw new VmError('prlsrvctl info --json names no Parallels edition that vm knows (pro, business, or standard)', EXIT.unavailable)
+  const edition = parsed.success ? EDITIONS.find(name => name === parsed.data.edition.toLowerCase()) : undefined
+  if (edition === undefined) throw new VmError('prlsrvctl info --license --json names no Parallels edition that vm knows (pro, business, or standard)', EXIT.unavailable)
   return edition
 }
 

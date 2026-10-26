@@ -17,13 +17,18 @@ describe('the Parallels version and edition', () => {
     ['Business', 'business'],
     ['STANDARD', 'standard']
   ] as const) {
-    test(`reads the ${edition} edition from the license section of prlsrvctl info --json`, () => {
-      expect(parseParallelsEdition(JSON.stringify({License: {state: 'valid', edition: text}}))).toBe(edition)
+    test(`reads the ${edition} edition from prlsrvctl info --license --json`, () => {
+      expect(parseParallelsEdition(JSON.stringify({status: 'ACTIVE', edition: text, is_trial: 'no'}))).toBe(edition)
     })
   }
 
+  test('reads the edition from the shape measured on Parallels Desktop 27.0.3 (2026-10-26)', () => {
+    const measured = {status: 'ACTIVE', cpu_total: 32, max_memory: 131072, edition: 'business', is_trial: 'no', is_volume: 'yes', activation_type: 'LIC_KEY'}
+    expect(parseParallelsEdition(JSON.stringify(measured))).toBe('business')
+  })
+
   test('refuses an edition it does not know, so doctor shows a read error and not a pass', () => {
-    const refusal = vmErrorFrom(() => parseParallelsEdition(JSON.stringify({License: {state: 'valid'}})))
+    const refusal = vmErrorFrom(() => parseParallelsEdition(JSON.stringify({License: {state: 'valid', key: 'XXXX'}})))
     expect(refusal.exitCode).toBe(EXIT.unavailable)
     expect(refusal.message).toContain('edition')
   })

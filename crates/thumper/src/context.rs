@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use thumper_core::paths::{PathInputs, Platform};
 use thumper_core::wire::{RepoHead, RepoInfo};
-use thumper_core::{DisplayText, EpochMs, EventId, PaneId};
+use thumper_core::{DesktopSessionId, DisplayText, EpochMs, EventId, PaneId};
 use tmux_core::{HeadState, RepositoryFacts};
 
 use crate::cli::Command;
@@ -39,6 +39,8 @@ pub struct EnvSnapshot {
     pub log_level: Option<String>,
     /// `$THUMPER_TRACE=1`: log the raw hook payload.
     pub trace: bool,
+    /// `$CLAUDE_CODE_HOST_SESSION_ID`: set by the Claude desktop app.
+    pub claude_host_session_id: Option<String>,
 }
 
 impl EnvSnapshot {
@@ -56,7 +58,14 @@ impl EnvSnapshot {
             log_dir_override: path("THUMPER_LOG_DIR"),
             log_level: text("THUMPER_LOG"),
             trace: text("THUMPER_TRACE").as_deref() == Some("1"),
+            claude_host_session_id: text("CLAUDE_CODE_HOST_SESSION_ID"),
         }
+    }
+
+    /// The Claude desktop app session. An id in another format counts as
+    /// unset: the click opens a link built from it.
+    pub fn desktop_session(&self) -> Option<DesktopSessionId> {
+        self.claude_host_session_id.as_deref().and_then(|value| DesktopSessionId::parse(value).ok())
     }
 
     /// The facts the core's path rules read.
@@ -76,7 +85,7 @@ impl EnvSnapshot {
 pub fn gather(command: &Command, env: &EnvSnapshot, now: EpochMs, random: [u8; 10]) -> Inputs {
     if !command.reads_origin() {
         let cwd = std::env::current_dir().unwrap_or_default();
-        return Inputs { now, event_id: EventId::from_parts(now, random), cwd, pane: PaneLookup::NotInTmux, repo: None, stdin: None, platform: Platform::current() };
+        return Inputs { now, event_id: EventId::from_parts(now, random), cwd, pane: PaneLookup::NotInTmux, repo: None, stdin: None, platform: Platform::current(), desktop_session: None };
     }
     let stdin = command.is_hook().then(read_stdin);
     let pane = lookup_pane(env);
@@ -85,7 +94,7 @@ pub fn gather(command: &Command, env: &EnvSnapshot, now: EpochMs, random: [u8; 1
         PaneLookup::Found(_) => None,
         PaneLookup::NotInTmux | PaneLookup::Unreadable { .. } => tmux_tools::repo::inspect(&repo_directory(stdin.as_deref(), &cwd)).map(repo_info),
     };
-    Inputs { now, event_id: EventId::from_parts(now, random), cwd, pane, repo, stdin, platform: Platform::current() }
+    Inputs { now, event_id: EventId::from_parts(now, random), cwd, pane, repo, stdin, platform: Platform::current(), desktop_session: env.desktop_session() }
 }
 
 /// The directory whose git facts go on the card: the hook payload's `cwd`
@@ -152,6 +161,20 @@ fn repo_info(facts: RepositoryFacts) -> RepoInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_desktop_session_comes_from_the_host_session_variable() {
+        let env = EnvSnapshot { claude_host_session_id: Some("local_399dbd76-3e8d".to_string()), ..EnvSnapshot::default() };
+        assert_eq!(env.desktop_session().as_ref().map(DesktopSessionId::as_str), Some("local_399dbd76-3e8d"));
+    }
+
+    #[test]
+    fn a_missing_or_malformed_host_session_variable_gives_no_desktop_session() {
+        for value in [None, Some("399dbd76"), Some("local_a&b")] {
+            let env = EnvSnapshot { claude_host_session_id: value.map(str::to_string), ..EnvSnapshot::default() };
+            assert_eq!(env.desktop_session(), None, "{value:?}");
+        }
+    }
 
     #[test]
     fn git_facts_come_from_the_payload_cwd_when_it_has_one() {

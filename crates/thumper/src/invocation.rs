@@ -8,7 +8,7 @@ use thumper_core::fallback::{FallbackNote, fallback_note};
 use thumper_core::paths::Platform;
 use thumper_core::hook::{ClaudeHookInput, HookDecision, TagWrite, decide_hook};
 use thumper_core::wire::{AgentEvent, AgentKind, Control, DndCommand, Kind, Origin, Query, RepoInfo, Request, WIRE_VERSION, WindowLabel};
-use thumper_core::{DisplayText, EpochMs, EventId, PaneId, PaneKey, PromptId, ServerId, SessionId, SocketPath};
+use thumper_core::{DesktopSessionId, DisplayText, EpochMs, EventId, PaneId, PaneKey, PromptId, ServerId, SessionId, SocketPath};
 
 use crate::cli::{Command, DndAction, FocusDirection, HookAgent};
 
@@ -33,6 +33,8 @@ pub struct Inputs {
     pub repo: Option<RepoInfo>,
     /// The hook payload, for `hook` only.
     pub stdin: Option<String>,
+    /// The Claude desktop app session, from `$CLAUDE_CODE_HOST_SESSION_ID`.
+    pub desktop_session: Option<DesktopSessionId>,
     /// This machine's platform.
     pub platform: Platform,
 }
@@ -325,6 +327,7 @@ fn origin(inputs: &Inputs, session: Option<SessionId>, prompt: Option<PromptId>,
         prompt,
         pane: pane.map(|facts| facts.key.clone()),
         window: pane.map(|facts| facts.window.clone()),
+        desktop_session: inputs.desktop_session.clone(),
         repo: inputs.repo.clone(),
         session_title,
         cwd: lossy(&cwd),
@@ -372,6 +375,7 @@ mod tests {
             repo: None,
             stdin: stdin.map(str::to_string),
             platform: Platform::Linux,
+            desktop_session: None,
         }
     }
 
@@ -405,6 +409,21 @@ mod tests {
         let invocation = plan_invocation(&hook(), &inputs(PaneLookup::NotInTmux, Some(&payload("SessionStart", r#","source":"startup""#))));
         assert!(invocation.tags.is_empty());
         assert_eq!(agent_parts(&invocation).0.pane, None);
+    }
+
+    #[test]
+    fn a_hook_in_the_desktop_app_names_the_desktop_session() {
+        let desktop = DesktopSessionId::parse("local_abc").expect("id");
+        let in_app = Inputs { desktop_session: Some(desktop.clone()), ..inputs(PaneLookup::NotInTmux, Some(&payload("Stop", ""))) };
+        assert_eq!(agent_parts(&plan_invocation(&hook(), &in_app)).0.desktop_session, Some(desktop));
+    }
+
+    #[test]
+    fn send_in_the_desktop_app_names_the_desktop_session() {
+        let desktop = DesktopSessionId::parse("local_abc").expect("id");
+        let command = Command::Send { kind: KindArg::Info, body: "CI green".into() };
+        let in_app = Inputs { desktop_session: Some(desktop.clone()), ..inputs(PaneLookup::NotInTmux, None) };
+        assert_eq!(agent_parts(&plan_invocation(&command, &in_app)).0.desktop_session, Some(desktop));
     }
 
     #[test]
@@ -606,6 +625,7 @@ mod tests {
             repo: None,
             stdin: None,
             platform: Platform::Linux,
+            desktop_session: None,
         }
     }
 

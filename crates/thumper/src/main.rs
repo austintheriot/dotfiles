@@ -295,7 +295,7 @@ mod tests {
             v: WIRE_VERSION,
             event_id: EventId::from_parts(EpochMs(1), [1; 10]),
             sent_at_ms: EpochMs(1),
-            origin: Origin { agent: AgentKind::ClaudeCode, session: None, prompt: None, pane: None, window: None, repo: None, session_title: None, cwd },
+            origin: Origin { agent: AgentKind::ClaudeCode, session: None, prompt: None, pane: None, window: None, desktop_session: None, repo: None, session_title: None, cwd },
             event: AgentEvent::Explicit { kind: Kind::Attention, body: DisplayText::new("CI is red") },
         }
     }

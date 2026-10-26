@@ -108,6 +108,7 @@ pub fn key(server: &Server, pane: &PaneId) -> PaneKey {
 pub struct RecordingRaiser {
     pub raises: Mutex<u32>,
     pub attaches: Mutex<Vec<AttachRequest>>,
+    pub links: Mutex<Vec<String>>,
     pub fail: bool,
     pub delay: Duration,
 }
@@ -121,6 +122,12 @@ impl WindowRaiser for RecordingRaiser {
 
     fn open_terminal(&self, request: &AttachRequest) -> bool {
         self.attaches.lock().expect("unpoisoned").push(request.clone());
+        std::thread::sleep(self.delay);
+        !self.fail
+    }
+
+    fn open_link(&self, url: &str) -> bool {
+        self.links.lock().expect("unpoisoned").push(url.to_string());
         std::thread::sleep(self.delay);
         !self.fail
     }

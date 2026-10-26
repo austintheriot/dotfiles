@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DisplayText, EpochMs, EventId, PaneKey, PromptId, SessionId};
+use crate::{DesktopSessionId, DisplayText, EpochMs, EventId, PaneKey, PromptId, SessionId};
 
 /// The version this build writes.
 pub const WIRE_VERSION: u16 = 1;
@@ -89,6 +89,9 @@ pub struct Origin {
     /// The tmux window, when inside tmux.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowLabel>,
+    /// The Claude desktop app's session, when the agent runs inside the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_session: Option<DesktopSessionId>,
     /// The git repository, read only outside tmux.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<RepoInfo>,

@@ -44,6 +44,7 @@ pub fn origin(session_name: Option<&str>, prompt_name: Option<&str>) -> Origin {
         prompt: prompt_name.map(prompt),
         pane: Some(pane(1)),
         window: Some(WindowLabel { index: WINDOW_INDEX, name: DisplayText::new("code/feature-x") }),
+        desktop_session: None,
         repo: None,
         session_title: None,
         cwd: PathBuf::from("/home/dev/code"),

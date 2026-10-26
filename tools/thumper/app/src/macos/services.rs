@@ -137,4 +137,33 @@ impl WindowRaiser for MacRaiser {
             }
         }
     }
+
+    fn open_link(&self, url: &str) -> bool {
+        open_link(url)
+    }
+}
+
+fn open_link(url: &str) -> bool {
+    match run_bounded(Command::new(OPEN).arg(url), OPEN_LIMIT) {
+        Ok(finished) if finished.status.success() => true,
+        Ok(finished) => {
+            let shown = &finished.stderr[..finished.stderr.len().min(STDERR_LOG_BYTES)];
+            tracing::warn!(url, status = ?finished.status, stderr = ?String::from_utf8_lossy(shown).trim(), "open did not open the link");
+            false
+        }
+        Err(error) => {
+            tracing::warn!(url, %error, "open did not finish");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_no_app_handles_reports_that_it_did_not_open() {
+        assert!(!open_link("thumper-test-no-handler://session"));
+    }
 }

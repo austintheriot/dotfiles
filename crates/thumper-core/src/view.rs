@@ -192,6 +192,7 @@ fn note_text(note: &CardNote, window_index: Option<u32>) -> String {
             |index| format!("Switched to {index}, window not raised"),
         ),
         CardNote::SwitchFailed(reason) => format!("Switch failed: {}", reason.as_str()),
+        CardNote::AppNotOpened => "Claude app did not open".to_string(),
     }
 }
 
@@ -357,6 +358,8 @@ mod tests {
             (CardNote::NotRaised, None, "Switched, window not raised"),
             (CardNote::SwitchFailed(DisplayText::new("no client")), Some(4), "Switch failed: no client"),
             (CardNote::SwitchFailed(DisplayText::new("no client")), None, "Switch failed: no client"),
+            (CardNote::AppNotOpened, Some(4), "Claude app did not open"),
+            (CardNote::AppNotOpened, None, "Claude app did not open"),
         ];
         for (note, window_index, expected) in cases {
             assert_eq!(note_text(&note, window_index), expected, "{note:?} {window_index:?}");

@@ -111,6 +111,14 @@ checked_id!(
     PromptId, "prompt id", is_token
 );
 checked_id!(
+    /// The Claude desktop app's id for a Claude Code session, from
+    /// `$CLAUDE_CODE_HOST_SESSION_ID`. The format is the one the app's
+    /// `claude://code/continue?session=` link accepts, so the id needs no
+    /// escaping in that URL.
+    DesktopSessionId, "desktop session id",
+    |value| value.strip_prefix("local_").is_some_and(|suffix| (1..=64).contains(&suffix.len()) && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+);
+checked_id!(
     /// A tmux pane id such as `%12`.
     PaneId, "pane id",
     |value| value.len() >= 2 && value.starts_with('%') && value[1..].bytes().all(|byte| byte.is_ascii_digit())
@@ -229,6 +237,16 @@ mod tests {
         assert!(SessionId::parse("a b").is_err());
         assert!(SessionId::parse("a;rm").is_err());
         assert!(SessionId::parse(&"x".repeat(129)).is_err());
+    }
+
+    #[test]
+    fn desktop_session_ids_need_the_local_prefix_and_url_safe_text() {
+        assert!(DesktopSessionId::parse("local_399dbd76-3e8d-4fb2-87c6-3132ce15fb8a").is_ok());
+        assert!(DesktopSessionId::parse(&format!("local_{}", "a".repeat(64))).is_ok());
+        let too_long = format!("local_{}", "a".repeat(65));
+        for bad in ["", "local_", "399dbd76", "cse_abc", "local_a&b=c", "local_a b", "local_a/b", "local_a_b", too_long.as_str()] {
+            assert!(DesktopSessionId::parse(bad).is_err(), "{bad} must be rejected");
+        }
     }
 
     #[test]

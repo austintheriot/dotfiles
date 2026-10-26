@@ -23,3 +23,4 @@
 {"type":"agent","v":1,"event_id":"0000000000000000000000000Q","sent_at_ms":1760500000020,"origin":{"agent":"claude_code","session":"session-b","cwd":"/home/dev/code"},"event":{"type":"session_started","source":"fork"}}
 {"type":"agent","v":1,"event_id":"0000000000000000000000000R","sent_at_ms":1760500000021,"origin":{"agent":"claude_code","session":"session-b","prompt":"prompt-2","cwd":"/home/dev/code"},"event":{"type":"quiet","until":"next_prompt","max_minutes":120}}
 {"type":"control","v":1,"event_id":"0000000000000000000000000S","sent_at_ms":1760500000022,"control":{"type":"jump"}}
+{"type":"agent","v":1,"event_id":"0000000000000000000000000T","sent_at_ms":1760500000023,"origin":{"agent":"claude_code","session":"session-d","prompt":"prompt-1","desktop_session":"local_399dbd76-3e8d-4fb2-87c6-3132ce15fb8a","cwd":"/home/dev/code"},"event":{"type":"turn_ended","last_message":"Done."}}

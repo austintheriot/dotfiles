@@ -3,7 +3,7 @@
 //! with argv only and checks the tag once more just before the switch.
 
 use crate::update::FocusTarget;
-use crate::{PaneId, SessionId};
+use crate::{DesktopSessionId, PaneId, SessionId};
 
 /// One tmux server as the shell read it at click time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +44,11 @@ pub enum FocusPlan {
     SessionGone,
     /// Raise the terminal only.
     RaiseOnly,
+    /// Open `url`. The Claude desktop app answers it by showing the session.
+    OpenLink {
+        /// The link.
+        url: String,
+    },
     /// Select `pane`, switch a client to it, then raise the terminal.
     Focus {
         /// The target pane.
@@ -71,11 +76,19 @@ pub enum TmuxSwitch {
     },
 }
 
+/// The link that opens `session` in the Claude desktop app.
+#[must_use]
+pub fn desktop_session_url(session: &DesktopSessionId) -> String {
+    format!("claude://code/continue?session={session}")
+}
+
 /// Decides the focus plan for `target` in `world`.
 #[must_use]
 pub fn plan_focus(target: &FocusTarget, world: Option<&FocusWorld>) -> FocusPlan {
-    let FocusTarget::Session { session, pane: last_pane } = target else {
-        return FocusPlan::RaiseOnly;
+    let (session, last_pane) = match target {
+        FocusTarget::Session { session, pane } => (session, pane),
+        FocusTarget::DesktopSession(session) => return FocusPlan::OpenLink { url: desktop_session_url(session) },
+        FocusTarget::RaiseOnly => return FocusPlan::RaiseOnly,
     };
     let Some(world) = world else { return FocusPlan::SessionGone };
     let mut tagged: Vec<&WorldPane> = world.panes.iter().filter(|pane| pane.session_tag.as_ref() == Some(session)).collect();
@@ -162,6 +175,19 @@ mod tests {
     #[test]
     fn raise_only_targets_raise_only() {
         assert_eq!(plan_focus(&FocusTarget::RaiseOnly, None), FocusPlan::RaiseOnly);
+    }
+
+    #[test]
+    fn a_desktop_session_opens_through_the_apps_continue_link() {
+        let session = DesktopSessionId::parse("local_399dbd76-3e8d-4fb2-87c6-3132ce15fb8a").expect("id");
+        assert_eq!(desktop_session_url(&session), "claude://code/continue?session=local_399dbd76-3e8d-4fb2-87c6-3132ce15fb8a");
+    }
+
+    #[test]
+    fn a_desktop_session_target_plans_to_open_its_link() {
+        let session = DesktopSessionId::parse("local_abc").expect("id");
+        let expected = FocusPlan::OpenLink { url: "claude://code/continue?session=local_abc".to_string() };
+        assert_eq!(plan_focus(&FocusTarget::DesktopSession(session), None), expected);
     }
 
     fn pane_id(number: u32) -> PaneId {

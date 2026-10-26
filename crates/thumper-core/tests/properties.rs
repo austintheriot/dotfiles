@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use thumper_core::focus::{FocusPlan, FocusWorld, WorldClient, WorldPane, plan_focus};
+use thumper_core::focus::{FocusPlan, FocusWorld, WorldClient, WorldPane, desktop_session_url, plan_focus};
 use thumper_core::native::{AlertStyle, NotificationAccess};
 use thumper_core::system_focus::SystemFocusCheck;
 use thumper_core::state::{Card, CardCause, CardPhase, DaemonState, QuietMode, SessionRecord, Turn};
@@ -20,7 +20,7 @@ use thumper_core::update::{
     DaemonInput, Effect, FOCUS_DWELL_MS, FocusOutcome, FocusSnapshot, FocusTarget, PaneSnapshot, PaneTag, SNOOZE_MS, SuppressReason, UiIntent, update,
 };
 use thumper_core::wire::{AgentEvent, AgentKind, Control, InputReason, Kind, Origin, QuietUntil, Request, WIRE_VERSION};
-use thumper_core::{CardId, DisplayText, EpochMs, EventId, PaneId, PaneKey, PromptId, ServerId, SessionId, SocketPath};
+use thumper_core::{CardId, DesktopSessionId, DisplayText, EpochMs, EventId, PaneId, PaneKey, PromptId, ServerId, SessionId, SocketPath};
 use proptest::collection::vec;
 use proptest::prelude::*;
 
@@ -230,6 +230,7 @@ impl World {
                 prompt: prompt.map(prompt_id),
                 pane: Some(pane_key(SESSION_PANE)),
                 window: None,
+                desktop_session: None,
                 repo: None,
                 session_title: None,
                 cwd: PathBuf::from("/x"),
@@ -474,6 +475,7 @@ fn focus_world() -> impl Strategy<Value = Option<FocusWorld>> {
 fn focus_target() -> impl Strategy<Value = FocusTarget> {
     prop_oneof![
         1 => Just(FocusTarget::RaiseOnly),
+        1 => "[A-Za-z0-9-]{1,64}".prop_map(|suffix| FocusTarget::DesktopSession(DesktopSessionId::parse(&format!("local_{suffix}")).expect("a valid desktop session id"))),
         4 => (0_u8..2, 0_u32..6).prop_map(|(index, last)| FocusTarget::Session { session: session_named(index), pane: pane_key(last) }),
     ]
 }
@@ -525,6 +527,7 @@ fn focus_input(op: &FocusOp, number: usize, now: i64) -> DaemonInput {
                 prompt: Some(prompt_id(0)),
                 pane: Some(pane_key(u32::from(index) + 1)),
                 window: None,
+                desktop_session: None,
                 repo: None,
                 session_title: None,
                 cwd: PathBuf::from("/x"),
@@ -670,6 +673,7 @@ proptest! {
         let plan = plan_focus(&target, world.as_ref());
         match (&target, &world) {
             (FocusTarget::RaiseOnly, _) => prop_assert_eq!(plan, FocusPlan::RaiseOnly),
+            (FocusTarget::DesktopSession(session), _) => prop_assert_eq!(plan, FocusPlan::OpenLink { url: desktop_session_url(session) }),
             (FocusTarget::Session { .. }, None) => prop_assert_eq!(plan, FocusPlan::SessionGone),
             (FocusTarget::Session { session, pane: last }, Some(world)) => {
                 let tagged: Vec<&WorldPane> = world.panes.iter().filter(|candidate| candidate.session_tag.as_ref() == Some(session)).collect();

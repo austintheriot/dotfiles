@@ -53,6 +53,7 @@ mod tests {
             prompt: None,
             pane: None,
             window: Some(WindowLabel { index: 4, name: DisplayText::new("code/x") }),
+            desktop_session: None,
             repo: None,
             session_title: None,
             cwd: PathBuf::from("/home/dev/code"),

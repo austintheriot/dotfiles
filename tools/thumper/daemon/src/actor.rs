@@ -634,6 +634,7 @@ mod tests {
                 prompt: None,
                 pane,
                 window: None,
+                desktop_session: None,
                 repo: None,
                 session_title: None,
                 cwd: PathBuf::from("/tmp"),

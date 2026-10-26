@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use crate::native::NotificationAccess;
 use crate::system_focus::SystemFocusState;
 use crate::wire::{InputReason, Kind, Origin, QuietUntil, RepoInfo, WindowLabel};
-use crate::{CardId, DisplayText, EpochMs, EventId, PaneKey, PromptId, SessionId};
+use crate::{CardId, DesktopSessionId, DisplayText, EpochMs, EventId, PaneKey, PromptId, SessionId};
 
 /// All decision state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -59,6 +59,8 @@ pub struct SessionRecord {
     pub pane: Option<PaneKey>,
     /// The latest known window.
     pub window: Option<WindowLabel>,
+    /// The Claude desktop app session, when the agent runs in the app.
+    pub desktop_session: Option<DesktopSessionId>,
     /// The repository, outside tmux.
     pub repo: Option<RepoInfo>,
     /// The working directory.
@@ -86,6 +88,7 @@ impl SessionRecord {
         SessionRecord {
             pane: origin.pane.clone(),
             window: origin.window.clone(),
+            desktop_session: origin.desktop_session.clone(),
             repo: origin.repo.clone(),
             cwd: origin.cwd.clone(),
             title: origin.session_title.clone(),
@@ -106,6 +109,9 @@ impl SessionRecord {
         if origin.window.is_some() {
             self.window.clone_from(&origin.window);
         }
+        if origin.desktop_session.is_some() {
+            self.desktop_session.clone_from(&origin.desktop_session);
+        }
         if origin.repo.is_some() {
             self.repo.clone_from(&origin.repo);
         }
@@ -123,6 +129,8 @@ pub struct OneoffCard {
     pub location: String,
     /// The pane, when known.
     pub pane: Option<PaneKey>,
+    /// The Claude desktop app session, when known.
+    pub desktop_session: Option<DesktopSessionId>,
     /// The card.
     pub card: Card,
 }
@@ -195,6 +203,8 @@ pub enum CardNote {
     NotRaised,
     /// tmux refused the switch.
     SwitchFailed(DisplayText),
+    /// The Claude desktop app did not open the session link.
+    AppNotOpened,
 }
 
 /// The current turn of a session.

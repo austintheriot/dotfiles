@@ -8,7 +8,7 @@ mod support;
 use std::path::Path;
 
 use thumper_core::update::{FocusOutcome, FocusTarget};
-use thumper_core::{PaneKey, SessionId};
+use thumper_core::{DesktopSessionId, PaneKey, SessionId};
 use thumper_daemon::focus_run::run_focus;
 use support::{RecordingRaiser, adapter, first_pane, key, new_window, new_window_in, server_id, socket_of, tag, tmux_server};
 
@@ -80,4 +80,15 @@ fn raise_only_raises_and_reports_a_failed_raise() {
     assert_eq!(*raiser.raises.lock().expect("unpoisoned"), 1);
     let failing = RecordingRaiser { fail: true, ..RecordingRaiser::default() };
     assert_eq!(run_focus(None, &failing, &FocusTarget::RaiseOnly), FocusOutcome::RaiseFailed);
+}
+
+#[test]
+fn a_desktop_session_opens_its_link_without_tmux_or_a_terminal_raise() {
+    let raiser = RecordingRaiser::default();
+    let target = FocusTarget::DesktopSession(DesktopSessionId::parse("local_abc").expect("id"));
+    assert_eq!(run_focus(None, &raiser, &target), FocusOutcome::Done);
+    assert_eq!(*raiser.links.lock().expect("unpoisoned"), vec!["claude://code/continue?session=local_abc".to_string()]);
+    assert_eq!(*raiser.raises.lock().expect("unpoisoned"), 0);
+    let failing = RecordingRaiser { fail: true, ..RecordingRaiser::default() };
+    assert_eq!(run_focus(None, &failing, &target), FocusOutcome::LinkFailed);
 }

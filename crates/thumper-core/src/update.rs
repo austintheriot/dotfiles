@@ -8,7 +8,7 @@ use crate::label::{location_line, turn_ended_body, turn_failed_body};
 use crate::system_focus::{self, SystemFocusCheck};
 use crate::state::{Card, CardCause, CardNote, CardPhase, DaemonState, Dnd, FocusedPane, InfoLifetime, OneoffCard, QuietMode, SessionRecord, Turn};
 use crate::wire::{AgentEvent, Control, DndCommand, InputReason, Kind, Origin, QuietUntil, Request};
-use crate::{CardId, DisplayText, EpochMs, EventId, PaneId, PaneKey, PromptId, ServerId, SessionId};
+use crate::{CardId, DesktopSessionId, DisplayText, EpochMs, EventId, PaneId, PaneKey, PromptId, ServerId, SessionId};
 
 /// Extra time before a fold, for a hover message still in transit.
 pub const HOVER_GRACE_MS: i64 = 300;
@@ -141,6 +141,8 @@ pub enum FocusOutcome {
     TmuxFailed(DisplayText),
     /// Switched, but the window did not come forward.
     RaiseFailed,
+    /// The link to a Claude desktop app session did not open.
+    LinkFailed,
 }
 
 /// Work for the shell.
@@ -189,6 +191,8 @@ pub enum FocusTarget {
         /// Its last known pane.
         pane: PaneKey,
     },
+    /// A Claude Code session that runs inside the Claude desktop app.
+    DesktopSession(DesktopSessionId),
     /// No pane: raise the terminal only.
     RaiseOnly,
 }
@@ -405,6 +409,7 @@ fn oneoff_event(state: &mut DaemonState, event_id: EventId, origin: &Origin, eve
         state.oneoff_cards.push(OneoffCard {
             location: location_line(origin.window.as_ref(), origin.repo.as_ref(), &origin.cwd),
             pane: origin.pane.clone(),
+            desktop_session: origin.desktop_session.clone(),
             card,
         });
     }
@@ -731,13 +736,17 @@ fn ui_intent(state: &mut DaemonState, intent: UiIntent, now: EpochMs, effects: &
 fn click_target(state: &DaemonState, card_id: &CardId) -> Option<FocusTarget> {
     for (session, record) in &state.sessions {
         if record.card.as_ref().is_some_and(|card| &card.id == card_id) {
-            return Some(match &record.pane {
-                Some(pane) => FocusTarget::Session { session: session.clone(), pane: pane.clone() },
-                None => FocusTarget::RaiseOnly,
+            return Some(match (&record.desktop_session, &record.pane) {
+                (Some(desktop), _) => FocusTarget::DesktopSession(desktop.clone()),
+                (None, Some(pane)) => FocusTarget::Session { session: session.clone(), pane: pane.clone() },
+                (None, None) => FocusTarget::RaiseOnly,
             });
         }
     }
-    state.oneoff_cards.iter().any(|oneoff| &oneoff.card.id == card_id).then_some(FocusTarget::RaiseOnly)
+    state.oneoff_cards.iter().find(|oneoff| &oneoff.card.id == card_id).map(|oneoff| match &oneoff.desktop_session {
+        Some(desktop) => FocusTarget::DesktopSession(desktop.clone()),
+        None => FocusTarget::RaiseOnly,
+    })
 }
 
 /// The newest attention card that is not on its way out, and where it goes.
@@ -866,6 +875,7 @@ fn focus_outcome(state: &mut DaemonState, card_id: &CardId, outcome: FocusOutcom
             card.note = Some(CardNote::NotRaised);
             card.phase = CardPhase::Expiring { remove_at: now.plus_ms(NOT_RAISED_MS) };
         }
+        FocusOutcome::LinkFailed => card.note = Some(CardNote::AppNotOpened),
     }
 }
 
@@ -1504,6 +1514,53 @@ mod tests {
         assert_eq!(effects, vec![Effect::RunFocusPlan { card: id, target: FocusTarget::Session { session: session("a"), pane: pane(1) } }]);
     }
 
+    fn desktop(name: &str) -> DesktopSessionId {
+        DesktopSessionId::parse(name).expect("a valid desktop session id literal")
+    }
+
+    fn in_desktop_app(session_name: Option<&str>, prompt_name: Option<&str>) -> Origin {
+        Origin { pane: None, window: None, desktop_session: Some(desktop("local_abc")), ..origin(session_name, prompt_name) }
+    }
+
+    fn click(state: &mut DaemonState, card: CardId) -> Vec<Effect> {
+        update(state, DaemonInput::Ui(UiIntent::Clicked { card_id: card }), EpochMs(1))
+    }
+
+    #[test]
+    fn a_click_on_a_desktop_app_card_opens_that_conversation() {
+        let mut state = DaemonState::default();
+        update(&mut state, agent_input(0, in_desktop_app(Some("a"), Some("p1")), turn_ended("Done.")), EpochMs(0));
+        let id = card_id_of(&state, "a");
+        assert_eq!(click(&mut state, id.clone()), vec![Effect::RunFocusPlan { card: id, target: FocusTarget::DesktopSession(desktop("local_abc")) }]);
+    }
+
+    #[test]
+    fn the_desktop_app_session_outranks_a_pane() {
+        let mut state = DaemonState::default();
+        let both = Origin { pane: Some(pane(1)), ..in_desktop_app(Some("a"), Some("p1")) };
+        update(&mut state, agent_input(0, both, turn_ended("Done.")), EpochMs(0));
+        let id = card_id_of(&state, "a");
+        assert_eq!(click(&mut state, id.clone()), vec![Effect::RunFocusPlan { card: id, target: FocusTarget::DesktopSession(desktop("local_abc")) }]);
+    }
+
+    #[test]
+    fn a_later_event_without_the_desktop_session_keeps_it() {
+        let mut state = DaemonState::default();
+        update(&mut state, agent_input(0, in_desktop_app(Some("a"), Some("p1")), AgentEvent::TurnStarted), EpochMs(0));
+        let bare = Origin { desktop_session: None, ..in_desktop_app(Some("a"), Some("p1")) };
+        update(&mut state, agent_input(1, bare, turn_ended("Done.")), EpochMs(1));
+        let id = card_id_of(&state, "a");
+        assert_eq!(click(&mut state, id.clone()), vec![Effect::RunFocusPlan { card: id, target: FocusTarget::DesktopSession(desktop("local_abc")) }]);
+    }
+
+    #[test]
+    fn a_click_on_a_sessionless_send_from_the_desktop_app_opens_that_conversation() {
+        let mut state = DaemonState::default();
+        update(&mut state, agent_input(0, in_desktop_app(None, None), explicit(Kind::Info, "CI green")), EpochMs(0));
+        let id = state.oneoff_cards.first().expect("a oneoff card").card.id.clone();
+        assert_eq!(click(&mut state, id.clone()), vec![Effect::RunFocusPlan { card: id, target: FocusTarget::DesktopSession(desktop("local_abc")) }]);
+    }
+
     #[test]
     fn an_info_card_folds_after_its_show_time_plus_grace() {
         let mut state = folding_after_show_ms();
@@ -1806,6 +1863,17 @@ mod tests {
         assert_eq!(phase(&state, "raise"), Some(CardPhase::Expiring { remove_at: EpochMs(10 + NOT_RAISED_MS) }));
         tick(&mut state, 10 + SESSION_GONE_MS);
         assert!(card(&state, "gone").is_none() && card(&state, "raise").is_none());
+    }
+
+    #[test]
+    fn a_failed_desktop_link_keeps_the_card_and_says_the_app_did_not_open() {
+        let mut state = DaemonState::default();
+        update(&mut state, agent_input(0, in_desktop_app(Some("a"), Some("p1")), needs_permission()), EpochMs(0));
+        let card_id = card_id_of(&state, "a");
+        update(&mut state, DaemonInput::FocusOutcome { card: card_id, outcome: FocusOutcome::LinkFailed }, EpochMs(10));
+        tick(&mut state, 10 + SESSION_GONE_MS + NOT_RAISED_MS);
+        let shown = card(&state, "a").expect("the card stays");
+        assert_eq!((shown.note.clone(), shown.phase.clone()), (Some(CardNote::AppNotOpened), CardPhase::Showing { fade_at: None }));
     }
 
     #[test]

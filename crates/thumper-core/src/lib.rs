@@ -23,7 +23,7 @@ pub mod wire;
 pub(crate) mod test_support;
 
 pub use ids::{
-    CardId, EpochMs, EventId, InvalidId, PaneId, PaneKey, PromptId, ServerId, SessionId,
+    CardId, DesktopSessionId, EpochMs, EventId, InvalidId, PaneId, PaneKey, PromptId, ServerId, SessionId,
     SocketPath,
 };
 pub use text::DisplayText;

@@ -1,6 +1,6 @@
 # thumper
 
-Desktop notifications for coding agents that run in tmux. When a Claude Code session stops, needs a permission, or reports a result, a card shows on screen. Click the card, and thumper takes you to the tmux pane that sent it.
+Desktop notifications for coding agents that run in tmux. When a Claude Code session stops, needs a permission, or reports a result, a card shows on screen. Click the card, and thumper takes you to the tmux pane that sent it. When the session runs in the Claude desktop app, the click opens that conversation in the app instead.
 
 macOS only for now. The CLI has a Linux fallback (`notify-send`), but the daemon and the installer do not run on Linux yet.
 

@@ -29,13 +29,16 @@ pub trait ToastPresenter: Send + Sync {
     fn repost(&self, view: &PanelViewModel);
 }
 
-/// Brings the terminal forward.
+/// Brings the window that holds the agent forward.
 pub trait WindowRaiser: Send + Sync {
     /// Raises the terminal window. False when it did not come forward.
     fn raise(&self) -> bool;
     /// Starts a new terminal window attached to a tmux session. False when
     /// the terminal did not start.
     fn open_terminal(&self, request: &AttachRequest) -> bool;
+    /// Opens `url` with the app that handles its scheme. False when the
+    /// open did not succeed.
+    fn open_link(&self, url: &str) -> bool;
 }
 
 /// A terminal to start, attached to a tmux session.
@@ -131,6 +134,10 @@ impl WindowRaiser for NoRaiser {
     }
 
     fn open_terminal(&self, _request: &AttachRequest) -> bool {
+        false
+    }
+
+    fn open_link(&self, _url: &str) -> bool {
         false
     }
 }

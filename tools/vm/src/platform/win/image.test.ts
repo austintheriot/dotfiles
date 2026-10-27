@@ -1,6 +1,6 @@
 import {describe, expect, test} from 'bun:test'
 import {createHash} from 'node:crypto'
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs'
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import type {AdmissionLock} from '../../admission-lock'
@@ -103,7 +103,8 @@ function setup(options: WorldOptions = {}) {
   const prlctl = fakePrlctl([base], {
     disk: diskOver(store, sharing),
     guest: memoryGuest({programs: {...options.programs, 'powershell.exe': powershell}}),
-    ignoreFirstSwitchSet: options.stickySwitches ?? []
+    ignoreFirstSwitchSet: options.stickySwitches ?? [],
+    refuseMissingSharePath: true
   })
   const firstScriptAtMs: {value: number | undefined} = {value: undefined}
   const guestState: GuestState = {
@@ -196,6 +197,7 @@ function setup(options: WorldOptions = {}) {
     },
     share: () => share,
     xferRoot,
+    makeFolder: path => void mkdirSync(path, {recursive: true}),
     clock: () => time.nowMs,
     sleep: async ms => void (time.nowMs += ms),
     isTerminal: () => options.terminal ?? false,
@@ -213,6 +215,7 @@ function setup(options: WorldOptions = {}) {
     prlctl,
     store,
     share,
+    xferRoot,
     guestState,
     slots,
     signals,
@@ -425,6 +428,21 @@ describe('winImage', () => {
     expect(execs).toEqual([])
     expect(world.scriptsRun()).toEqual([])
     expect(world.baseDisk()).toBe('original')
+  })
+
+  test('provision makes the missing host folder of the vm-xfer share before it adds the share', async () => {
+    const world = setup({
+      withShare: false,
+      programs: {
+        'powershell.exe': () => {
+          writeFileSync(join(world.share.hostDir, 'provision', PWSH_EXIT_FILE), '0')
+          return {code: 0}
+        }
+      }
+    })
+    rmSync(world.xferRoot, {recursive: true, force: true})
+    await world.runStep('provision')
+    expect(world.baseShares()).toContain(XFER_SHARE_NAME)
   })
 
   test('provision bootstraps pwsh and the guest tools, installs the pins, and records their versions', async () => {

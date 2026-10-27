@@ -41,6 +41,8 @@ export type WinImageDeps = {
   provisionHost: ProvisionHost
   share: (base: string) => Share
   xferRoot: string
+  // prlctl refuses a host share whose folder does not exist.
+  makeFolder: (path: string) => void
   clock: () => number
   sleep: (ms: number) => Promise<void>
   isTerminal: () => boolean
@@ -156,6 +158,7 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
     }
     const sharing = deps.prlctl.sharing(vm.uuid)
     const changes = [...isolationChanges(sharing), ...definition.changes(sharing)]
+    changes.forEach(change => (change.kind === 'share-add' ? deps.makeFolder(change.path) : undefined))
     changes.forEach(change => deps.prlctl.set(vm.uuid, change))
     isolationRetry(deps.prlctl.sharing(vm.uuid)).forEach(change => deps.prlctl.set(vm.uuid, change))
   }

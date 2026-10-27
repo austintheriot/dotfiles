@@ -84,6 +84,8 @@ export type FakePrlctlOptions = {
   // Task 16 saw --device-disconnect exit nonzero on a device already disconnected. --device-set exited 0 on a repeat in 20b,
   // but this option keeps the worst case, so a caller must still read the state before it changes a device.
   refuseUnchangedDevice?: boolean
+  // The real prlctl refused a host share whose folder does not exist (20b, 2026-10-27). Opt-in, because tests share made-up paths.
+  refuseMissingSharePath?: boolean
 }
 
 const NOTHING = new Uint8Array()
@@ -253,6 +255,7 @@ export function fakePrlctl(seed: readonly FakeVm[], options: FakePrlctlOptions =
     if (change.kind === 'switch' && stickySwitches.delete(change.switch)) return
     if (change.kind === 'device' && options.refuseUnchangedDevice === true && vm.sharing.devices.some(device => device.kind === change.device && device.connected === change.connected))
       throw refuse(`Failed to ${change.connected ? 'connect' : 'disconnect'} the device "${change.device}": it is already ${change.connected ? 'connected' : 'disconnected'}`)
+    if (change.kind === 'share-add' && options.refuseMissingSharePath === true && !existsSync(change.path)) throw refuse(`Unable to use '${change.path}' because it does not exist.`)
     vms.set(uuid, changed(vm, change, others(uuid)))
   }
 

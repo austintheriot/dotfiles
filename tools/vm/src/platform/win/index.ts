@@ -1,4 +1,5 @@
 import {randomBytes} from 'node:crypto'
+import {mkdirSync} from 'node:fs'
 import {join} from 'node:path'
 import {slotCount, type WinCapacity} from '../../admission'
 import {flockOn, tryFlockOn, type AdmissionLock} from '../../admission-lock'
@@ -46,6 +47,7 @@ export type WinPlatformDeps = {
   files: IShareFiles
   shareFor: (vm: string) => Share
   xferRoot: string
+  makeFolder: (path: string) => void
   capacity: () => WinCapacity
   clock: () => number
   now: () => Date
@@ -155,6 +157,7 @@ export function createWinPlatform(deps: WinPlatformDeps): IWinPlatform {
       provisionHost: createProvisionHost(deps.tools, deps.download),
       share: deps.shareFor,
       xferRoot: deps.xferRoot,
+      makeFolder: deps.makeFolder,
       clock: deps.clock,
       sleep: deps.sleep,
       isTerminal: deps.isTerminal,
@@ -220,6 +223,7 @@ export const productionWinDeps = (capacity: () => WinCapacity): WinPlatformDeps 
   files: fileShareFiles(XFER_ROOT),
   shareFor,
   xferRoot: XFER_ROOT,
+  makeFolder: path => void mkdirSync(path, {recursive: true}),
   capacity,
   clock: Date.now,
   now: () => new Date(),

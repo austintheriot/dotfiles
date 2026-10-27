@@ -69,6 +69,7 @@ export function fakeWinDeps(options: FakeWinOptions) {
     files: fileShareFiles(xferRoot),
     shareFor,
     xferRoot,
+    makeFolder: (path: string) => void mkdirSync(path, {recursive: true}),
     capacity: () => options.capacity ?? {kind: 'unlicensed'},
     clock: time.clock,
     now: () => new Date(time.clock()),

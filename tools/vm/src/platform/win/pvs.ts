@@ -26,6 +26,10 @@ function withElement(configXml: string, tag: string, value: string): string {
 
 const sourceDescription = (base: string) => `vm-source=${base}`
 
-// prlctl set refuses a suspended VM, so the clone identity goes into the copy's config.pvs before register.
+// prlctl resume takes no view and opens the view the copy was saved with (window after the signin step), so a clone
+// starts headless. 5 is the WindowMode that prlctl list -i reads as "Startup view: headless" (20b, 2026-10-27).
+const HEADLESS_WINDOW_MODE = '5'
+
+// prlctl set refuses a suspended VM, so the clone identity and view go into the copy's config.pvs before register.
 export const withCloneIdentity = (configXml: string, name: string, source: string): string =>
-  withElement(withElement(configXml, 'VmName', name), 'VmDescription', sourceDescription(source))
+  withElement(withElement(withElement(configXml, 'VmName', name), 'VmDescription', sourceDescription(source)), 'WindowMode', HEADLESS_WINDOW_MODE)

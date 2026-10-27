@@ -8,10 +8,11 @@ import {pvsElement, withCloneIdentity} from './pvs'
 const fixture = readFileSync(join(import.meta.dir, 'fixtures', 'config-suspended.pvs'), 'utf8')
 
 describe('withCloneIdentity', () => {
-  test('withCloneIdentity sets the name and source on the fixture and changes nothing else', () => {
+  test('withCloneIdentity sets the name, the source, and the headless view on the fixture and changes nothing else', () => {
     const expected = fixture
       .replace('<VmName>pr-qa-spike-win</VmName>', '<VmName>pr-qa-7-win</VmName>')
       .replace('<VmDescription></VmDescription>', '<VmDescription>vm-source=pr-qa-base-win-1</VmDescription>')
+      .replace('<WindowMode>0</WindowMode>', '<WindowMode>5</WindowMode>')
     expect(expected).not.toBe(fixture)
     expect(withCloneIdentity(fixture, 'pr-qa-7-win', 'pr-qa-base-win-1')).toBe(expected)
   })

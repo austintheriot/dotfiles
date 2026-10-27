@@ -125,6 +125,12 @@ describe('clone', () => {
     expect(world.store.readConfig(BASE_HOME)).toBe(FIXTURE)
   })
 
+  test('the clone config starts headless (WindowMode 5, measured in 20b) whatever view the base was saved with', () => {
+    const world = setup()
+    world.hypervisor.clone(BASE, CLONE)
+    expect(pvsElement(world.store.readConfig(CLONE_HOME), 'WindowMode')).toBe('5')
+  })
+
   test('a base that changes state during the copy leaves no clone and no partial', () => {
     const world = setup({
       wrapStore: (store, control) => ({

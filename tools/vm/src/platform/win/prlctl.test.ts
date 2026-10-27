@@ -305,9 +305,9 @@ describe('createRealPrlctl', () => {
     prlctl.set(uuid, {kind: 'setting', setting: 'pause-idle', on: false})
     prlctl.set(uuid, {kind: 'setting', setting: 'high-resolution', on: false})
     expect(commands).toEqual([
-      ['prlctl', 'set', uuid, '--tools-autoupdate', 'no'],
-      ['prlctl', 'set', uuid, '--pause-idle', 'off'],
-      ['prlctl', 'set', uuid, '--high-resolution', 'off']
+      ['prlctl', 'set', uuid, '--tools-autoupdate', 'no', '--auto-share-gamepad', 'off'],
+      ['prlctl', 'set', uuid, '--pause-idle', 'off', '--auto-share-gamepad', 'off'],
+      ['prlctl', 'set', uuid, '--high-resolution', 'off', '--auto-share-gamepad', 'off']
     ])
   })
 
@@ -322,8 +322,27 @@ describe('createRealPrlctl', () => {
     prlctl.set(uuid, {kind: 'device', device: 'sound0', connected: false})
     prlctl.set(uuid, {kind: 'device', device: 'sound0', connected: true})
     expect(commands).toEqual([
-      ['prlctl', 'set', uuid, '--device-set', 'sound0', '--disconnect'],
-      ['prlctl', 'set', uuid, '--device-set', 'sound0', '--connect']
+      ['prlctl', 'set', uuid, '--device-set', 'sound0', '--disconnect', '--auto-share-gamepad', 'off'],
+      ['prlctl', 'set', uuid, '--device-set', 'sound0', '--connect', '--auto-share-gamepad', 'off']
+    ])
+  })
+
+  test('every config write keeps gamepad sharing off, because Parallels turns it back on at any other write', () => {
+    const commands: string[][] = []
+    const recording: Runner = command => {
+      commands.push(command)
+      return {code: 0, stdout: '', stderr: ''}
+    }
+    const prlctl = createRealPrlctl(recording)
+    const uuid = '00000000-0000-4000-8000-000000000001'
+    prlctl.set(uuid, {kind: 'switch', switch: 'USB and Bluetooth/Automatic sharing gamepads', on: false})
+    prlctl.set(uuid, {kind: 'switch', switch: 'USB and Bluetooth/Automatic sharing cameras', on: false})
+    prlctl.start(uuid, true)
+    expect(commands).toEqual([
+      ['prlctl', 'set', uuid, '--auto-share-gamepad', 'off'],
+      ['prlctl', 'set', uuid, '--auto-share-camera', 'off', '--auto-share-gamepad', 'off'],
+      ['prlctl', 'set', uuid, '--startup-view', 'window', '--auto-share-gamepad', 'off'],
+      ['prlctl', 'start', uuid]
     ])
   })
 })

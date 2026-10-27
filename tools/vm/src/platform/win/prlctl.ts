@@ -362,6 +362,11 @@ const SETTING_VALUES: Readonly<Record<BaseSetting, {on: string; off: string}>> =
   'high-resolution': {on: 'on', off: 'off'}
 }
 
+// Parallels turns gamepad sharing back on at any other config write, on a stopped or a running VM, and the flag in the
+// same call keeps it off (20b, 2026-10-27). vm never turns it on, so every write carries the off flag.
+const GAMEPAD_FLAG = `--${switchFlag('USB and Bluetooth/Automatic sharing gamepads', false).flag}`
+const withGamepadOff = (args: readonly string[]): string[] => (args.includes(GAMEPAD_FLAG) ? [...args] : [...args, GAMEPAD_FLAG, 'off'])
+
 const STOP_FLAGS: Readonly<Record<PrlStopMode, readonly string[]>> = {kill: ['--kill'], 'drop-state': ['--drop-state'], graceful: []}
 const userArgs = (user: PrlUser): string[] => (user === 'desktop' ? ['--current-user'] : [])
 // Parallels key codes follow X11 key codes: 42 typed "g" in Task 2. 50 is the left Shift key, which types nothing.
@@ -489,10 +494,10 @@ export function createRealPrlctl(runner: Runner = run): IPrlctl {
     list: listAll,
     sharing: readSharing,
     register: registerBundle,
-    set: (uuid, change) => void prlctl('set', uuid, ...setArgs(change)),
+    set: (uuid, change) => void prlctl('set', uuid, ...withGamepadOff(setArgs(change))),
     resume: uuid => void prlctl('resume', uuid),
     start: (uuid, window) => {
-      prlctl('set', uuid, '--startup-view', window ? 'window' : 'headless')
+      prlctl('set', uuid, ...withGamepadOff(['--startup-view', window ? 'window' : 'headless']))
       prlctl('start', uuid)
     },
     suspend: uuid => void prlctl('suspend', uuid),

@@ -18,7 +18,8 @@ export const isolationChanges = (sharing: PrlSharing): PrlChange[] => [
   ...micChanges(DEFAULT_AUDIO).filter(change => sharing.devices.find(device => device.kind === change.device)?.connected !== change.connected)
 ]
 
-// Task 11 measured the gamepads switch still on after one full pass, and off after a second change of that switch alone.
+// Task 11 measured the gamepads switch still on after one full pass. 20b found the cause: any later config write turned it
+// back on. Real set now keeps it off on every write, and this read-back still catches any switch that did not take.
 export const isolationRetry = (sharing: PrlSharing): PrlChange[] => ISOLATION_CHANGES.filter(change => sharing.switches[change.switch] === true)
 
 // The same decision as the launch check, with no microphone, so a base that passes it also passes vm up. Every image

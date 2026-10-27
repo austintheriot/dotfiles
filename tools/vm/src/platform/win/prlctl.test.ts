@@ -310,4 +310,20 @@ describe('createRealPrlctl', () => {
       ['prlctl', 'set', uuid, '--high-resolution', 'off']
     ])
   })
+
+  test('a device change uses --device-set, which the real prlctl accepts on a stopped VM and on a running one', () => {
+    const commands: string[][] = []
+    const recording: Runner = command => {
+      commands.push(command)
+      return {code: 0, stdout: '', stderr: ''}
+    }
+    const prlctl = createRealPrlctl(recording)
+    const uuid = '00000000-0000-4000-8000-000000000001'
+    prlctl.set(uuid, {kind: 'device', device: 'sound0', connected: false})
+    prlctl.set(uuid, {kind: 'device', device: 'sound0', connected: true})
+    expect(commands).toEqual([
+      ['prlctl', 'set', uuid, '--device-set', 'sound0', '--disconnect'],
+      ['prlctl', 'set', uuid, '--device-set', 'sound0', '--connect']
+    ])
+  })
 })

@@ -711,7 +711,7 @@ describe.skipIf(suiteSkip !== undefined)('win contract: guest', () => {
         return error instanceof Error ? error.message : String(error)
       }
     })
-    console.log(`measured: --device-disconnect twice: ${JSON.stringify(outcomes)}`)
+    console.log(`measured: --device-set --disconnect twice: ${JSON.stringify(outcomes)}`)
     const inputs = realPrlctl.sharing(uuid).devices.filter(device => /^sound\d+\/input$/.test(device.kind))
     expect(inputs.filter(device => device.connected)).toEqual([])
   })

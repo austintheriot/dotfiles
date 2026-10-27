@@ -81,8 +81,8 @@ export type FakePrlctlOptions = {
   // The real prlctl left the gamepads switch on after the first change of a full isolate pass (Task 11). The fake ignores
   // the first set of each named switch, so a caller must read back and set it again.
   ignoreFirstSwitchSet?: readonly string[]
-  // Not measured: Task 16 saw that --device-disconnect on a device that is already disconnected can exit nonzero.
-  // This option models that worst case, so a caller must read the state before it changes a device.
+  // Task 16 saw --device-disconnect exit nonzero on a device already disconnected. --device-set exited 0 on a repeat in 20b,
+  // but this option keeps the worst case, so a caller must still read the state before it changes a device.
   refuseUnchangedDevice?: boolean
 }
 

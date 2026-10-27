@@ -346,8 +346,9 @@ function setArgs(change: PrlChange): string[] {
       const {flag, value} = switchFlag(change.switch, change.on)
       return [`--${flag}`, value]
     }
+    // --device-disconnect refuses a stopped VM. --device-set took both states and a repeat in 20b (2026-10-27).
     case 'device':
-      return [change.connected ? '--device-connect' : '--device-disconnect', change.device]
+      return ['--device-set', change.device, change.connected ? '--connect' : '--disconnect']
     case 'setting': {
       const values = SETTING_VALUES[change.setting]
       return [`--${change.setting}`, change.on ? values.on : values.off]

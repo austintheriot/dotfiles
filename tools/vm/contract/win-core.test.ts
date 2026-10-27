@@ -93,8 +93,12 @@ describe('meanRgb', () => {
 describe('firstChangedFrame', () => {
   const frames = (...values: number[][]) => new Uint8Array(values.flat())
 
-  test('returns the index of the first frame that differs from frame 0 by more than the threshold', () => {
+  test('returns the index of the first frame that differs from the frame before it by more than the threshold', () => {
     expect(firstChangedFrame(frames([0, 0], [1, 1], [0, 2], [90, 90]), 2, 5)).toBe(3)
+  })
+
+  test('ignores a slow drift that moves far from frame 0 one small step at a time, as a fresh capture does', () => {
+    expect(firstChangedFrame(frames([0, 0], [4, 4], [8, 8], [12, 12], [30, 30]), 2, 5)).toBe(4)
   })
 
   test('returns undefined when no frame changes, and refuses a buffer that is not whole frames', () => {

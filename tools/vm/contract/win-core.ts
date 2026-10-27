@@ -57,11 +57,12 @@ export function meanAbsoluteDifference(left: Uint8Array, right: Uint8Array): num
   return total / left.length
 }
 
+// Compares each frame with the one before it, because a fresh capture drifts from frame 0 during its first second (20b).
 export function firstChangedFrame(frames: Uint8Array, frameBytes: number, threshold: number): number | undefined {
   if (frameBytes <= 0 || frames.length % frameBytes !== 0) throw new Error(`${frames.length} bytes is not a whole number of ${frameBytes}-byte frames`)
   const count = frames.length / frameBytes
-  const first = frames.subarray(0, frameBytes)
-  return Array.from({length: count}, (_, index) => index).find(index => meanAbsoluteDifference(first, frames.subarray(index * frameBytes, (index + 1) * frameBytes)) > threshold)
+  const frame = (index: number) => frames.subarray(index * frameBytes, (index + 1) * frameBytes)
+  return Array.from({length: count}, (_, index) => index).find(index => index > 0 && meanAbsoluteDifference(frame(index - 1), frame(index)) > threshold)
 }
 
 // Parses ffprobe frame=pts_time CSV. libx264 side data on the first frame adds an empty second field ("0.000000,").

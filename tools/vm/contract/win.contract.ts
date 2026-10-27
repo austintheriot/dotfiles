@@ -104,7 +104,8 @@ const CURSOR_SLACK_PX = 1
 const TOAST_WATCH_MS = 30_000
 // Gray levels: a still desktop differs only by capture noise, and a toast or a window moves the mean far past this.
 const SCREEN_STILL_MAD = 1.5
-const CURSOR_MOVED_MAD = 8
+// 20b measured a 64 px crop: the cursor arrival changed it by 3.72 from the frame before, and capture noise by 0.72 at most.
+const CURSOR_MOVED_MAD = 2
 const TASKBAR_PX = 48
 const STAMP_MTIME_SLACK_MS = 1000
 const GUEST_QUIET_POLLS = 15

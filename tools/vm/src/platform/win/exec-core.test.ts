@@ -155,6 +155,15 @@ describe('commandScript', () => {
     expect(decode(scriptPrelude('home'))).not.toContain('the guest worktree is missing')
   })
 
+  test('both preludes send Write-Warning to stderr and keep -WarningAction SilentlyContinue silent, because redirected pwsh writes warnings to stdout', () => {
+    for (const cwd of ['checkout', 'home'] as const) {
+      const prelude = decode(scriptPrelude(cwd))
+      expect(prelude).toContain('function Write-Warning')
+      expect(prelude).toContain('[Console]::Error.WriteLine("WARNING: $Message")')
+      expect(prelude).toContain("$WarningPreference -in 'SilentlyContinue', 'Ignore'")
+    }
+  })
+
   test('a home script keeps the text byte-exact between the home prelude and the postlude', () => {
     expect(slotOf(commandScript({kind: 'text', text: 'Write-Output $env:X'}, 'home'), scriptPrelude('home'))).toEqual(utf8('Write-Output $env:X'))
   })

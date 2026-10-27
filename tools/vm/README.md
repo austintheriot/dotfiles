@@ -348,6 +348,7 @@ The sections below describe what `win` does today. `vm pull`, `vm record`, `vm b
 - `--script <name>` runs the `.ps1` file `<name>` from the share inbox. Run `vm push <pr> win <name>` first. The name is a plain file name that ends in `.ps1`.
 - `vm` reads all of stdin to the end before the command starts. It does not stream stdin. A command that reads stdin gets the whole input, then end of file.
 - `vm` does not change line endings in stdin, stdout, or stderr. PowerShell can change them in its own output.
+- `Write-Warning` writes `WARNING: <message>` to stderr, so stdout holds only the output of the command. A compiled cmdlet that writes its own warning still writes it to stdout, because PowerShell sends warnings to stdout when stdout is a file.
 - Each run has a folder `~/.cache/vm/xfer/<vm>/runs/<run-id>/` on the host. The guest reaches it as `\\Mac\vm-xfer\<vm>\runs\<run-id>`. The folder holds the script, the stdin, the stdout, the stderr, and the status, exit, code, and launcher files. When the run ends, `vm` deletes the folder.
 - The exit code of `prlctl` is not the result of the command. The guest launcher writes the real code to the exit file, and `vm` reads it from there. A failed `prlctl` call only makes `vm` call the launcher again.
 - A guest code from 0 to 124 passes through. Any other guest code becomes 125, and `vm` prints a stderr note with the real code in decimal and hex.

@@ -69,7 +69,10 @@ const PRELUDE_LINES = [
   '[Console]::OutputEncoding = $vmUtf8',
   '[Console]::InputEncoding = $vmUtf8',
   '$OutputEncoding = $vmUtf8',
-  `function ${FINISH}([int]$vmCode) { [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'code'), "$vmCode"); exit $vmCode }`
+  `function ${FINISH}([int]$vmCode) { [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'code'), "$vmCode"); exit $vmCode }`,
+  // Redirected pwsh writes warnings to stdout, and pwsh reserves 3>&2, so this function moves Write-Warning to stderr
+  // (20b, 2026-10-27). A compiled cmdlet that warns through the engine still writes to stdout.
+  "function Write-Warning { [CmdletBinding()] param([Parameter(Position = 0, ValueFromPipeline = $true)][string]$Message) process { if ($WarningPreference -in 'SilentlyContinue', 'Ignore') { return }; [Console]::Error.WriteLine(\"WARNING: $Message\") } }"
 ]
 const ENTER_CHECKOUT = `try { Set-Location -LiteralPath (Join-Path $env:USERPROFILE 'wt') -ErrorAction Stop } catch { [Console]::Error.WriteLine("vm: the guest worktree is missing: $($_.Exception.Message)"); ${FINISH} ${EXIT.noInput} }`
 const HOME_PRELUDE = encode([...PRELUDE_LINES, 'Set-Location -LiteralPath $env:USERPROFILE', ''].join('\n'))

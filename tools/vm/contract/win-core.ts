@@ -64,6 +64,19 @@ export function firstChangedFrame(frames: Uint8Array, frameBytes: number, thresh
   return Array.from({length: count}, (_, index) => index).find(index => meanAbsoluteDifference(first, frames.subarray(index * frameBytes, (index + 1) * frameBytes)) > threshold)
 }
 
+// Parses ffprobe frame=pts_time CSV. libx264 side data on the first frame adds an empty second field ("0.000000,").
+export function framePtsTimes(csv: string): number[] {
+  return csv
+    .split('\n')
+    .filter(line => line.trim() !== '')
+    .map((line, index) => {
+      const field = line.split(',')[0] ?? ''
+      const time = Number(field)
+      if (field.trim() === '' || !Number.isFinite(time)) throw new Error(`frame ${index + 1} has no time: '${line}'`)
+      return time
+    })
+}
+
 const escapeXml = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 // Parallels reads host shares from <HostSharing>; the isolation case needs one share there that vm never allows.

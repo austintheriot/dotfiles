@@ -67,6 +67,7 @@ import {
   copyCleanupPlan,
   everLeftIdle,
   firstChangedFrame,
+  framePtsTimes,
   leftoverText,
   meanAbsoluteDifference,
   meanRgb,
@@ -231,11 +232,7 @@ function probeMedia(path: string): MediaFacts {
 function framePts(path: string): number[] {
   const probed = Bun.spawnSync(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'frame=pts_time', '-of', 'csv=p=0', path])
   if (probed.exitCode !== 0) throw new Error(`ffprobe could not list frames of ${path}: ${probed.stderr.toString()}`)
-  return probed.stdout
-    .toString()
-    .split('\n')
-    .filter(line => line.trim() !== '')
-    .map(Number)
+  return framePtsTimes(probed.stdout.toString())
 }
 
 const Recording = z

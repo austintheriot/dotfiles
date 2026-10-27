@@ -6,6 +6,7 @@ import {
   copyCleanupPlan,
   everLeftIdle,
   firstChangedFrame,
+  framePtsTimes,
   leftoverText,
   meanAbsoluteDifference,
   meanRgb,
@@ -196,5 +197,15 @@ describe('parseGuestLeftovers', () => {
   test('the text names each leftover', () => {
     expect(leftoverText({pwsh: [], tasks: []})).toBe('no guest pwsh and no vm task left')
     expect(leftoverText({pwsh: ['pwsh -c Start-Sleep 600'], tasks: ['vm-1']})).toBe('guest pwsh left: [pwsh -c Start-Sleep 600], vm tasks left: [vm-1]')
+  })
+})
+
+describe('framePtsTimes', () => {
+  test('reads the first field, because x264 side data adds an empty field to the first frame', () => {
+    expect(framePtsTimes('0.000000,\n0.067000\n0.133000\n\n')).toEqual([0, 0.067, 0.133])
+  })
+
+  test('throws on a frame with no time, so a NaN never reaches a rate', () => {
+    expect(() => framePtsTimes('0.000000\nN/A\n')).toThrow("frame 2 has no time: 'N/A'")
   })
 })

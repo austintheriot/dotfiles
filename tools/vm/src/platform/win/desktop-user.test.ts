@@ -63,6 +63,13 @@ describe('waitForDesktopUser', () => {
     expect(world.queries.count).toBe(2)
   })
 
+  test('the GetResult form of the exec flake, which 20b also measured on the first query, is asked again', async () => {
+    const getResultFlake = 'PrlJob_GetResult: Invalid argument. An invalid argument was passed.'
+    const world = setup(() => (world.queries.count === 1 ? {code: 255, stderr: getResultFlake} : {code: 0, stdout: encoder.encode('PC\\qa\r\n')}))
+    expect(await world.wait()).toBe('PC\\qa')
+    expect(world.queries.count).toBe(2)
+  })
+
   test('an exec flake that does not clear ends the wait after a few asks with its own error', async () => {
     const world = setup(() => ({code: 255, stderr: FLAKE}))
     const error = await rejection(world.wait)

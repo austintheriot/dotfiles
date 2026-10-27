@@ -126,9 +126,14 @@ const scratch = (prefix: string) => mkdtempSync(join(tmpdir(), `vm-contract-${pr
 const exec = (command: string, stdin?: Uint8Array) => runVm(vmArgs('exec', target, [command]), stdin === undefined ? {} : {stdin})
 const execElevated = (command: string) => runVm(vmArgs('exec --elevated', target, [command]))
 
+// A failed vm call throws with its stderr, because a toEqual on [code, stderr] hides stderr from the diff.
+function requireOk(result: VmResult, what: string): void {
+  if (result.code !== 0) throw new Error(`${what} exited ${result.code}: ${result.stderr}`)
+}
+
 async function execText(command: string, stdin?: Uint8Array): Promise<string> {
   const result = await exec(command, stdin)
-  expect([result.code, result.stderr]).toEqual([0, result.stderr])
+  requireOk(result, `vm exec ${command}`)
   return trimmed(result.stdout)
 }
 
@@ -244,17 +249,17 @@ type StoppedStep = {kept: string; recording: z.infer<typeof Recording>; output: 
 async function recordStep(step: string, during: () => Promise<void>, recordTarget: Target = target): Promise<StoppedStep & {hostSpan: {beforeStart: number; afterStart: number; beforeStop: number; afterStop: number}}> {
   const beforeStart = Date.now()
   const started = await runVm(vmArgs('record start', recordTarget, [step, 'contract caption']))
-  expect([started.code, started.stderr]).toEqual([0, started.stderr])
+  requireOk(started, `vm record start ${step}`)
   const afterStart = Date.now()
   await during()
   const beforeStop = Date.now()
   const stopped = await runVm(vmArgs('record stop', recordTarget, []))
   const afterStop = Date.now()
-  expect([stopped.code, stopped.stderr]).toEqual([0, stopped.stderr])
+  requireOk(stopped, `vm record stop ${step}`)
   const kept = trimmed(stopped.stdout)
   const recording = Recording.parse(JSON.parse(readFileSync(join(kept, 'recording.json'), 'utf8')))
   const rendered = await runVm(vmArgs('render', recordTarget, [step]))
-  expect([rendered.code, rendered.stderr]).toEqual([0, rendered.stderr])
+  requireOk(rendered, `vm render ${step}`)
   return {kept, recording, output: trimmed(rendered.stdout), hostSpan: {beforeStart, afterStart, beforeStop, afterStop}}
 }
 
@@ -592,7 +597,7 @@ describe.skipIf(suiteSkip !== undefined)('win contract: guest', () => {
     writeFileSync(join(inbox, name), sent)
     try {
       const pushed = await runVm(vmArgs('push', target, [name]))
-      expect([pushed.code, pushed.stderr]).toEqual([0, pushed.stderr])
+      requireOk(pushed, `vm push ${name}`)
       const guestPath = trimmed(pushed.stdout)
       expect(guestPath.endsWith(`\\${name}`)).toBe(true)
       expect(await execText(`(Get-FileHash -Algorithm SHA256 -LiteralPath ${psLiteral(guestPath)}).Hash.ToLower()`)).toBe(sha256(sent))
@@ -1142,7 +1147,7 @@ describe.skipIf(suiteSkip !== undefined)('win contract: restart', () => {
     await withVm(target, async () => {
       const restartStarted = Date.now()
       const restarted = await runVm(vmArgs('restart', target, ['--headless']))
-      expect([restarted.code, restarted.stderr]).toEqual([0, restarted.stderr])
+      requireOk(restarted, 'vm restart')
       expect(await execText('Write-Output ok')).toBe('ok')
       const explorerMs = Number(await execText('[Console]::Out.Write([DateTimeOffset]::new((Get-Process explorer | Sort-Object StartTime | Select-Object -First 1).StartTime).ToUnixTimeMilliseconds())'))
       const signInMs = explorerMs - restartStarted

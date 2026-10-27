@@ -140,7 +140,10 @@ const ffmpegInstall = (zip: string): string =>
     `Copy-Item -LiteralPath $vmFfmpeg.FullName -Destination ${psLiteral(GUEST_FFMPEG_PATH)} -Force`,
     'Remove-Item -LiteralPath $vmFfmpegDir -Recurse -Force',
     `$vmFeatures = @('-filters', '-devices', '-encoders') | ForEach-Object { & ${psLiteral(GUEST_FFMPEG_PATH)} -hide_banner $_ 2>&1 | Out-String }`,
-    `foreach ($vmFeature in @('ddagrab', 'gdigrab', 'libx264')) { if (($vmFeatures -join '') -notmatch $vmFeature) { [Console]::Error.WriteLine("vm: the pinned ffmpeg has no $vmFeature"); exit ${EXIT.unavailable} } }`
+    '$vmProbeExit = $LASTEXITCODE',
+    "$vmProbeHead = ($vmFeatures -join '').Trim()",
+    'if ($vmProbeHead.Length -gt 400) { $vmProbeHead = $vmProbeHead.Substring(0, 400) }',
+    `foreach ($vmFeature in @('ddagrab', 'gdigrab', 'libx264')) { if (($vmFeatures -join '') -notmatch $vmFeature) { [Console]::Error.WriteLine("vm: the pinned ffmpeg has no $vmFeature. ffmpeg exited $vmProbeExit and printed: $vmProbeHead"); exit ${EXIT.unavailable} } }`
   ].join('\n')
 
 const playwrightInstall = (): string =>

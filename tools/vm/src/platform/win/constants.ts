@@ -36,11 +36,13 @@ export const PROVISION_PINS: ProvisionPins = {
     gap: 'Google publishes no SHA-256 and no versioned address for the Chrome enterprise MSI, so the version is whatever stable is on the day of the build'
   },
   // A GPL build of the BtbN monthly autobuild: it has ddagrab, gdigrab, libx264, matroska, and pgm. Sum from its checksums.sha256.
+  // The x64 build runs under the Windows x64 emulation. The winarm64 build of the same autobuild exited 0xC0000005 at start
+  // in the base, and the x64 build recorded with ddagrab and gdigrab there (20b, 2026-10-27).
   ffmpeg: {
     version: 'n8.1.3-9-g29e619e767',
-    url: 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-30-13-08/ffmpeg-n8.1.3-9-g29e619e767-winarm64-gpl-8.1.zip',
-    file: 'ffmpeg-n8.1.3-9-g29e619e767-winarm64-gpl-8.1.zip',
-    sha256: '061a770557c30bbf8e0b6ca3810288a60f72b85088378b84be03277746f34f17'
+    url: 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-30-13-08/ffmpeg-n8.1.3-9-g29e619e767-win64-gpl-8.1.zip',
+    file: 'ffmpeg-n8.1.3-9-g29e619e767-win64-gpl-8.1.zip',
+    sha256: '7b801cdd3a1a0bb54ae6f572187e68b4ed54f52086cfee133fab2180bfb429fa'
   }
 }
 

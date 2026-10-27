@@ -412,6 +412,11 @@ function checkedRun(runner: Runner, args: readonly string[]): string {
   return result.stdout
 }
 
+function openBundle(runner: Runner, home: string): void {
+  const result = runner(['/usr/bin/open', home], {timeoutMs: PRLCTL_TIMEOUT_MS})
+  if (result.code !== 0) throw unavailable(`open ${home} failed, so the VM runs without a window: ${result.stderr.trim() || `exit ${result.code}`}`)
+}
+
 function readConfigPvs(home: string): string {
   const path = join(home, 'config.pvs')
   try {
@@ -491,6 +496,12 @@ export function createRealPrlctl(runner: Runner = run): IPrlctl {
     return parsePrlSharing(json, readConfigPvs(vm.home))
   }
 
+  const homeOf = (uuid: string): string => {
+    const vm = listAll().find(entry => entry.uuid === uuid)
+    if (vm === undefined) throw unavailable(`prlctl list returned no VM for ${uuid}, so vm cannot open its window`)
+    return vm.home
+  }
+
   const registerBundle = (bundlePath: string): string => {
     prlctl('register', bundlePath)
     const home = withoutTrailingSlash(bundlePath)
@@ -509,7 +520,14 @@ export function createRealPrlctl(runner: Runner = run): IPrlctl {
     sharing: readSharing,
     register: registerBundle,
     set: (uuid, change) => void prlctl('set', uuid, ...withGamepadOff(setArgs(change))),
-    resume: uuid => void prlctl('resume', uuid),
+    // The clone copy starts headless, and resume takes no view. After a headless resume, opening the bundle alone showed
+    // no window, and the window view set on the running VM and then the open did (20b, 2026-10-27).
+    resume: (uuid, window) => {
+      prlctl('resume', uuid)
+      if (!window) return
+      prlctl('set', uuid, ...withGamepadOff(['--startup-view', 'window']))
+      openBundle(runner, homeOf(uuid))
+    },
     start: (uuid, window) => {
       prlctl('set', uuid, ...withGamepadOff(['--startup-view', window ? 'window' : 'headless']))
       prlctl('start', uuid)

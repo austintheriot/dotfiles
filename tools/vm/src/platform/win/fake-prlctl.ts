@@ -299,8 +299,9 @@ export function fakePrlctl(seed: readonly FakeVm[], options: FakePrlctlOptions =
     sharing: uuid => structuredClone(vmFor(uuid).sharing),
     register,
     set,
-    // A suspended VM refuses `set --startup-view`, so a resume comes back in the view it was suspended in.
-    resume: uuid => moveState(uuid, ['suspended', 'paused'], 'running', 'resume'),
+    // A suspended VM refuses `set --startup-view`, so a headless resume comes back in the view it was suspended in. A
+    // resume with a window shows it, as the real resume does after the resume.
+    resume: (uuid, window) => moveState(uuid, ['suspended', 'paused'], 'running', 'resume', window ? true : undefined),
     start: (uuid, window) => moveState(uuid, ['stopped'], 'running', 'start', window),
     suspend: uuid => moveState(uuid, ['running'], 'suspended', 'suspend'),
     stop: (uuid, mode) => {

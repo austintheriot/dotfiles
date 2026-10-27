@@ -217,6 +217,17 @@ describe('launch and stop', () => {
     expect(world.cloneState()).toBe('running')
   })
 
+  test('launch resumes a suspended clone in a window when the option asks for one, and headless otherwise', () => {
+    const windowed = setup()
+    windowed.hypervisor.clone(BASE, CLONE)
+    windowed.hypervisor.launch(CLONE, {window: true, network: 'isolated', mic: 'none'})
+    expect(windowed.clones().map(vm => [vm.state, vm.window])).toEqual([['running', true]])
+    const headless = setup()
+    headless.hypervisor.clone(BASE, CLONE)
+    headless.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})
+    expect(headless.clones().map(vm => [vm.state, vm.window])).toEqual([['running', false]])
+  })
+
   test('launch starts a stopped clone in the window the option names', () => {
     const world = setup()
     world.hypervisor.clone(BASE, CLONE)

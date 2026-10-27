@@ -105,15 +105,18 @@ describe('fakePrlctl', () => {
     expect(prlctl.list().map(vm => vm.state)).toEqual(['stopped'])
   })
 
-  test('start, suspend, and resume move the VM through its states, and resume keeps the view it was suspended in', () => {
+  test('start, suspend, and resume move the VM through its states, a headless resume keeps the saved view, and a window resume shows the window', () => {
     const vm = fakeVm({name: 'pr-qa-1-win', state: 'stopped'})
     const prlctl = fakePrlctl([vm])
     prlctl.start(vm.uuid, false)
     expect(prlctl.vms().map(each => [each.state, each.window])).toEqual([['running', false]])
     prlctl.suspend(vm.uuid)
     expect(prlctl.list().map(each => each.state)).toEqual(['suspended'])
-    prlctl.resume(vm.uuid, true)
+    prlctl.resume(vm.uuid, false)
     expect(prlctl.vms().map(each => [each.state, each.window])).toEqual([['running', false]])
+    prlctl.suspend(vm.uuid)
+    prlctl.resume(vm.uuid, true)
+    expect(prlctl.vms().map(each => [each.state, each.window])).toEqual([['running', true]])
   })
 
   test('unregisterAndDelete removes the VM and its bundle', () => {

@@ -363,4 +363,27 @@ describe('createRealPrlctl', () => {
       ['prlctl', 'start', uuid]
     ])
   })
+
+  const resumeCommands = (window: boolean): string[][] => {
+    const commands: string[][] = []
+    const recording: Runner = command => {
+      commands.push(command)
+      return {code: 0, stdout: command[1] === 'list' ? fixture('prlctl-list-info-suspended.json') : '', stderr: ''}
+    }
+    createRealPrlctl(recording).resume('00000000-0000-4000-8000-000000000001', window)
+    return commands.filter(command => command[1] !== 'list')
+  }
+
+  test('a headless resume only resumes, because the clone copy starts headless', () => {
+    expect(resumeCommands(false)).toEqual([['prlctl', 'resume', '00000000-0000-4000-8000-000000000001']])
+  })
+
+  test('a resume with a window sets the window view on the running VM and opens its bundle, which 20b measured to show the window', () => {
+    const uuid = '00000000-0000-4000-8000-000000000001'
+    expect(resumeCommands(true)).toEqual([
+      ['prlctl', 'resume', uuid],
+      ['prlctl', 'set', uuid, '--startup-view', 'window', '--auto-share-gamepad', 'off'],
+      ['/usr/bin/open', '/Users/qauser/Parallels/pr-qa-spike-win.pvm']
+    ])
+  })
 })

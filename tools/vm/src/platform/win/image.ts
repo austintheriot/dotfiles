@@ -58,6 +58,8 @@ type StepContext = {base: string; uuid: string; share: Share; guest: IStepGuest}
 type StepDefinition = {
   person: boolean
   window: boolean
+  // The person pastes into the guest, so the host clipboard is shared while the step runs.
+  clipboard: boolean
   // Applied with the isolation changes that every step applies to the stopped base before its cold start.
   changes: (sharing: PrlSharing) => readonly PrlChange[]
   run: (context: StepContext) => Promise<StepOutcome>
@@ -70,6 +72,7 @@ const AGENT_POLL_MS = 1000
 const SNAPSHOT_TIMEOUT_MS = 60_000
 const XFER_SHARE_ROOT = `\\\\Mac\\${XFER_SHARE_NAME}`
 const NO_CHANGES = (): readonly PrlChange[] => []
+const CLIPBOARD_SWITCH = 'Miscellaneous Sharing/Shared clipboard mode'
 
 // Lists what may still be running or mapped when the step ends. The run's own scheduled task is named after its run folder.
 export const SNAPSHOT_SCRIPT = [
@@ -98,7 +101,7 @@ function slotOf(base: string): number {
 
 export function winImage(deps: WinImageDeps): IImageBuilder {
   const definitionFor = (step: WinStep, request: ImageRequest, warm: WarmPlan | undefined): StepDefinition => {
-    const plain = (run: StepDefinition['run'], changes: StepDefinition['changes'] = NO_CHANGES): StepDefinition => ({person: false, window: false, changes, run})
+    const plain = (run: StepDefinition['run'], changes: StepDefinition['changes'] = NO_CHANGES): StepDefinition => ({person: false, window: false, clipboard: false, changes, run})
     switch (step) {
       case 'provision':
         if (request.profile.provisionFiles.length > 0)
@@ -119,7 +122,7 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
         return plain(async ({share, guest}) => audioStep({download: deps.provisionHost.download, driver: deps.loopbackDriver}, share, guest))
       case 'signin': {
         const guide = signinGuide(request.profile.signin)
-        return {person: true, window: true, changes: NO_CHANGES, run: async ({guest}) => (await signinStep(deps, guest, guide), done())}
+        return {person: true, window: true, clipboard: true, changes: NO_CHANGES, run: async ({guest}) => (await signinStep(deps, guest, guide), done())}
       }
       case 'warm':
         if (warm === undefined) throw new VmError('the warm step needs a checkout and a warm step in the vm profile', EXIT.usage)
@@ -173,6 +176,18 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
     // Every step runs a standard or elevated command, at least the quiescence check, and both need the desktop session
     // that the automatic sign-in starts after a cold boot. The warm secrets file also grants read to that user.
     await waitForDesktopUser(deps, vm.uuid, vm.name)
+  }
+
+  // The owner chose to share the clipboard for the signin step only (20b, 2026-10-27). It goes on after the isolation check
+  // and the cold start, and off on the running base before vm checks it again and suspends it. A failed step restores the
+  // copy from before the step, which has it off.
+  const withClipboard = async <Outcome>(uuid: string, definition: StepDefinition, run: () => Promise<Outcome>): Promise<Outcome> => {
+    if (!definition.clipboard) return run()
+    deps.prlctl.set(uuid, {kind: 'switch', switch: CLIPBOARD_SWITCH, on: true})
+    const outcome = await run()
+    deps.prlctl.set(uuid, {kind: 'switch', switch: CLIPBOARD_SWITCH, on: false})
+    requireIsolatedBase(deps.prlctl, uuid)
+    return outcome
   }
 
   const checkQuiescent = (base: string, guest: IStepGuest): void => {
@@ -229,7 +244,7 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
         await deps.signals.checkpoint()
         const share = deps.share(base)
         const guest = deps.guest(vm.uuid, share)
-        const outcome = await definition.run({base, uuid: vm.uuid, share, guest})
+        const outcome = await withClipboard(vm.uuid, definition, () => definition.run({base, uuid: vm.uuid, share, guest}))
         await deps.signals.checkpoint()
         checkQuiescent(base, guest)
         deps.prlctl.suspend(vm.uuid)

@@ -379,6 +379,10 @@ When the isolation check fails, `vm up win` exits 78, prints the cause, and dele
 
 Every Windows image step isolates the stopped base before it starts the base. The step turns the switches off, removes every host share other than `vm-xfer`, and disconnects `sound0`. Then it runs the same check as `vm up`. When the check fails, the step exits 78, and the base does not start. So `provision` never runs while the base shares the Mac home folder, and `warm` writes no secret into a base that shares with the host. The `isolate` step runs the check again and records its marker.
 
+The `signin` step is the one exception to the shared clipboard rule, because the person pastes credentials into the base. After the check and the cold start, the step turns the shared clipboard on. When the person presses Enter, the step turns it off, runs the check again, and then suspends the base. A failed step restores the copy of the base from before the step, which has the clipboard off.
+
+Parallels turns automatic gamepad sharing back on at every other `prlctl set`. So every `prlctl set` from `vm` also sets `--auto-share-gamepad off` in the same call.
+
 No `prlctl` flag turns `Shared Applications/enabled` off, so the check allows it. The image steps still turn off the four Shared Applications sub-switches, which have `prlctl` flags.
 
 `vm setup network` needs a terminal and root. Run `sudo vm setup network`. It does these steps:

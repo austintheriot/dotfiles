@@ -40,6 +40,7 @@ const pin = (name: string, bytes: string): Pin => ({version: `${name}-1`, url: `
 const TOOLS_STAMP = 'tools-stamp-1'
 const PINS: ProvisionPins = {pwsh: pin('pwsh', 'pwsh'), git: pin('git', 'git'), node: pin('node', 'node'), chrome: pin('chrome', 'chrome'), ffmpeg: pin('ffmpeg', 'ffmpeg')}
 
+const CLIPBOARD = 'Miscellaneous Sharing/Shared clipboard mode'
 const PROFILE: ImageProfile = {mediaOrigins: [], provisionFiles: [], warm: undefined, worktreePaths: [], signin: {tabs: [], steps: []}, keepCookies: []}
 const REQUEST: ImageRequest = {checkout: undefined, profile: PROFILE}
 
@@ -78,6 +79,8 @@ type WorldOptions = {
   userQueryFails?: boolean
   extraShare?: string
   shareRemoveIgnored?: boolean
+  // Runs while the person step waits for Enter, so a test can read the base as the person sees it.
+  onEnter?: () => void
 }
 
 function setup(options: WorldOptions = {}) {
@@ -201,7 +204,7 @@ function setup(options: WorldOptions = {}) {
     clock: () => time.nowMs,
     sleep: async ms => void (time.nowMs += ms),
     isTerminal: () => options.terminal ?? false,
-    waitForEnter: async () => undefined,
+    waitForEnter: async () => options.onEnter?.(),
     log: line => void logs.push(line),
     now: () => new Date('2026-10-24T08:00:00.000Z'),
     pins: PINS,
@@ -523,6 +526,24 @@ describe('winImage', () => {
     expect(error.exitCode).toBe(EXIT.config)
     expect(world.scriptsRun()).toEqual([])
     expect(world.backups()).toEqual([])
+  })
+
+  test('signin turns the shared clipboard on while the person signs in, and off before the base suspends', async () => {
+    const clipboard = () => world.prlctl.sharing(world.prlctl.vms().find(vm => vm.name === BASE)?.uuid ?? '').switches[CLIPBOARD]
+    const seen: (boolean | undefined)[] = []
+    const world = setup({terminal: true, onEnter: () => void seen.push(clipboard())})
+    await world.runStep('signin')
+    expect(seen).toEqual([true])
+    expect(clipboard()).toBe(false)
+    expect(world.baseState()).toBe('suspended')
+    expect(world.markers().signin).toBeDefined()
+  })
+
+  test('no step but signin turns the shared clipboard on', async () => {
+    const world = setup({onEnter: () => undefined})
+    await world.runStep('logon')
+    const uuid = world.prlctl.vms().find(vm => vm.name === BASE)?.uuid ?? ''
+    expect(world.prlctl.sharing(uuid).switches[CLIPBOARD]).toBe(false)
   })
 
   test('signin refuses a tab that holds a double quote, before it touches the base', async () => {

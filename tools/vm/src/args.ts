@@ -1,5 +1,5 @@
 import {Argument, Command as Program, CommanderError, InvalidArgumentError, Option} from '@commander-js/extra-typings'
-import {basename, join} from 'node:path'
+import {join} from 'node:path'
 import manifest from '../package.json'
 import {ELECTRON_PORT} from './config'
 import {MAC_STEPS, stepNames} from './image/steps'
@@ -15,7 +15,7 @@ export type ExecTarget = {platform: 'mac'} | {platform: 'win'; token: 'standard'
 export type Command =
   | {kind: 'up'; id: VmId; worktree: string; window: boolean; audio: Audio}
   | {kind: 'exec'; id: VmId; commandLine: string; target: ExecTarget}
-  | {kind: 'pull'; id: VmId; path: string}
+  | {kind: 'pull'; id: VmId; path: string; name: string}
   | {kind: 'push'; id: VmId; name: string; to?: string}
   | {kind: 'record-start'; id: VmId; step: StepName; caption: string}
   | {kind: 'record-stop'; id: VmId}
@@ -93,12 +93,9 @@ function parseFileName(value: string): string {
   return value
 }
 
-// The file lands on the host as <drop root>/<vm>/<name>, so the name must be plain.
-function parsePullPath(value: string): string {
-  const name = value.split('/').at(-1) ?? ''
-  if (!PLAIN_NAME.test(name)) throw new InvalidArgumentError(`refusing file name '${name}'`)
-  return value
-}
+const GUEST_SEPARATORS: Readonly<Record<PlatformName, RegExp>> = {mac: /\//, win: /[\\/]/}
+
+const lastGuestSegment = (platform: PlatformName, path: string): string => path.split(GUEST_SEPARATORS[platform]).at(-1) ?? ''
 
 export function parseMarkText(value: string): string {
   const length = textLength(value)
@@ -186,12 +183,15 @@ function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, o
     .description(`copy one VM file to the host: ${host.dropRoot}/pr-qa-<pr>-<platform>/<name>`)
     .addArgument(prArgument())
     .addArgument(platformArgument())
-    .argument('<vm-path>', 'the file in the VM', parsePullPath)
+    .argument('<vm-path>', 'the file in the VM')
     .addOption(new Option('--to <dir>').hideHelp())
     .action((pr, platform, path, options) => {
       const id = vmId(pr, platform)
-      if (options.to !== undefined) refuse(`vm pull has no --to. It writes the file to ${join(host.dropRoot, vmName(id), basename(path))}. Copy it from there`)
-      emit({kind: 'pull', id, path})
+      // The file lands on the host as <drop root>/<vm>/<name>, so the name must be plain.
+      const name = lastGuestSegment(id.platform, path)
+      if (!PLAIN_NAME.test(name)) refuse(`refusing file name '${name}'`)
+      if (options.to !== undefined) refuse(`vm pull has no --to. It writes the file to ${join(host.dropRoot, vmName(id), name)}. Copy it from there`)
+      emit({kind: 'pull', id, path, name})
     })
 
   program

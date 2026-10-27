@@ -279,13 +279,13 @@ export function down(hypervisor: IHypervisor, id: VmId, env: Env, shell: DownShe
   })
 }
 
-type PullRequest = {path: string; home: string; now: Date}
+type PullRequest = {path: string; name: string; home: string; now: Date}
 
 const vmOf = (platform: IPlatform, id: VmId): string => (id.platform === 'mac' ? resolveVm(id, platform.hypervisor.listVms()) : vmName(id))
 
 function pull(platform: IPlatform, id: VmId, request: PullRequest): void {
   const {path, home, now} = request
-  const name = requireFileName(basename(path))
+  const name = requireFileName(request.name)
   const vm = vmOf(platform, id)
   const target = pullTarget({dropRoot: dropRootFor(home), vm, name})
   pruneDrop(home, now)
@@ -595,7 +595,7 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
           return command.target satisfies never
       }
     case 'pull':
-      pull(platform, command.id, {path: command.path, home, now: now()})
+      pull(platform, command.id, {path: command.path, name: command.name, home, now: now()})
       return 0
     case 'push':
       requireHardFloor(freeBytes, 'vm push')

@@ -1025,7 +1025,7 @@ describe('orderedSegments', () => {
 
 const GUARDED: VmCommand[] = [
   {kind: 'exec', id: MAC_7, commandLine: 'true', target: {platform: 'mac'}},
-  {kind: 'pull', id: MAC_7, path: '/tmp/a'},
+  {kind: 'pull', id: MAC_7, path: '/tmp/a', name: 'a'},
   {kind: 'push', id: MAC_7, name: 'a.png'},
   {kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'open'},
   {kind: 'record-stop', id: MAC_7},
@@ -1721,7 +1721,7 @@ const guestPulling = (bytes: string, pulled: string[] = []): IPlatform => {
   return {...noVmsPlatform, guest: {...noVmsPlatform.guest, pull}}
 }
 
-const pullCommand = (path = '/tmp/shot.png'): Extract<Command, {kind: 'pull'}> => ({kind: 'pull', id: MAC_7, path})
+const pullCommand = (path = '/tmp/shot.png'): Extract<Command, {kind: 'pull'}> => ({kind: 'pull', id: MAC_7, path, name: path.split('/').at(-1) ?? ''})
 const DAY_MS = 24 * 60 * 60 * 1000
 
 describe('execute pull', () => {

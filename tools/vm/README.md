@@ -371,6 +371,7 @@ A Windows clone must not share files, devices, or the clipboard with the Mac. Th
 - **Isolation check.** `vm` reads the sharing state of the clone through `prlctl`. Any of these makes `vm` refuse the clone:
   - A host share other than `vm-xfer` exists.
   - A sharing switch is on, other than `Host Shared Folders/enabled` and `Shared Applications/enabled`. Shared clipboard and automatic USB sharing are examples.
+  - `Host defined sharing` is not `Off`. One exception: `Unknown` counts as off when the `config.pvs` of the clone has `ShareAllMacDisks` 0 and `ShareUserHomeDir` 0. Parallels shows `Unknown` on every clone of a suspended base, and `prlctl` cannot change a suspended VM.
   - A connected device is not on the allowed list: hard disk, CD-ROM, sound, USB controller, CPU, memory, video, and a network adapter of type `shared`.
   - A host microphone (`sound<n>/input`) is connected, and the VM does not have `--mic host`. Before `vm` starts a stopped clone, it sets `sound0` to the microphone of the lease. So `vm restart --mic none` disconnects the host microphone of a clone.
 - **pf rules.** `vm up win` does not check the pf rules now. Only root can read pf, and `vm up win` runs as your user. The check is parked as a hardening task. Until you load the rules with `sudo vm setup network`, a clone can reach this Mac and the local network.

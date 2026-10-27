@@ -231,10 +231,28 @@ describe('parsePrlSharing', () => {
     ])
   })
 
-  test('reads the host share switch and the host defined sharing after a run', () => {
+  test('reads the host share switch after a run, and Unknown host defined sharing is off when config.pvs shares no Mac disk and no home folder', () => {
     const sharing = parsePrlSharing(fixture('prlctl-list-info-stopped-after-run.json'), fixture('config-stopped.pvs'))
     expect(sharing.switches['Host Shared Folders/enabled']).toBe(true)
-    expect(sharing.switches['Host defined sharing']).toBe(true)
+    expect(sharing.switches['Host defined sharing']).toBe(false)
+  })
+
+  const UNKNOWN_HOST_DEFINED = fixture('prlctl-list-info-stopped-after-run.json')
+  const hostDefinedWith = (configPvs: string) => parsePrlSharing(UNKNOWN_HOST_DEFINED, configPvs).switches['Host defined sharing']
+
+  test('Unknown host defined sharing stays on when config.pvs shares all Mac disks or the home folder', () => {
+    expect(hostDefinedWith(fixture('config-stopped.pvs').replace('<ShareAllMacDisks>0</ShareAllMacDisks>', '<ShareAllMacDisks>1</ShareAllMacDisks>'))).toBe(true)
+    expect(hostDefinedWith(fixture('config-stopped.pvs').replace('<ShareUserHomeDir>0</ShareUserHomeDir>', '<ShareUserHomeDir>1</ShareUserHomeDir>'))).toBe(true)
+  })
+
+  test('Unknown host defined sharing stays on when config.pvs does not name both fields', () => {
+    expect(hostDefinedWith(fixture('config-stopped.pvs').replace('<ShareUserHomeDir>0</ShareUserHomeDir>', ''))).toBe(true)
+    expect(hostDefinedWith(fixture('config-stopped.pvs').replace(/<HostSharing[\s\S]*<\/HostSharing>/, ''))).toBe(true)
+  })
+
+  test('a host defined sharing value other than Off or Unknown stays on, whatever config.pvs says', () => {
+    const json = withEntry(UNKNOWN_HOST_DEFINED, entry => (entry['Host defined sharing'] = 'Home'))
+    expect(parsePrlSharing(json, fixture('config-stopped.pvs')).switches['Host defined sharing']).toBe(true)
   })
 
   test('parses the SMBIOS serial', () => {

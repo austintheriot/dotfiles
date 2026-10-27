@@ -274,6 +274,20 @@ function parseSmbiosUuid(configPvs: string): string {
   return match[1].toLowerCase()
 }
 
+const HOST_DEFINED = 'Host defined sharing'
+
+const pvsHostSharingField = (configPvs: string, field: string): string | undefined =>
+  /<HostSharing[\s>][\s\S]*?<\/HostSharing>/.exec(configPvs)?.[0].match(new RegExp(`<${field}>([^<]*)</${field}>`))?.[1]
+
+// Parallels shows Unknown when it registers a copy of a suspended VM that has a host share, and prlctl set refuses a
+// suspended VM, so the display cannot be turned Off before resume (20b, 2026-10-27). config.pvs then still shares no Mac
+// disk and no home folder, and the guest reached only \\Mac\vm-xfer. Only that config makes Unknown read as off.
+function hostDefinedOn(entry: PrlEntry, configPvs: string): boolean {
+  const display = entry[HOST_DEFINED]
+  const sharesNoHostFolder = ['ShareAllMacDisks', 'ShareUserHomeDir'].every(field => pvsHostSharingField(configPvs, field) === '0')
+  return display === 'Unknown' && sharesNoHostFolder ? false : switchValue(display)
+}
+
 // Expects the output of `prlctl list -i --json <uuid>` and the text of that VM's config.pvs.
 export function parsePrlSharing(json: string, configPvs: string): PrlSharing {
   const entries = parseEntries(json)
@@ -281,7 +295,7 @@ export function parsePrlSharing(json: string, configPvs: string): PrlSharing {
   if (entry === undefined || entries.length !== 1) throw new VmError(`prlctl list -i returned ${entries.length} VMs, expected 1`, EXIT.unavailable)
   return {
     hostShares: parseHostShares(entry),
-    switches: parseSwitches(entry),
+    switches: {...parseSwitches(entry), [HOST_DEFINED]: hostDefinedOn(entry, configPvs)},
     devices: parseDevices(entry),
     macAddress: parseMacAddress(entry),
     smbiosUuid: parseSmbiosUuid(configPvs),

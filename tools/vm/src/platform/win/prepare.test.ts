@@ -181,6 +181,13 @@ describe('prepare of a win clone', () => {
     expect(world.shareLeftovers()).toEqual([])
   })
 
+  test('the copy script deletes old tools one at a time inside a catch and ends on a success, so the running launcher it renamed cannot fail the copy', () => {
+    const cleanup = COPY_TOOLS_SCRIPT.slice(COPY_TOOLS_SCRIPT.indexOf("'vm-*.exe.old-*'"))
+    expect(cleanup).toContain('try { Remove-Item -LiteralPath $vmOld.FullName -Force -ErrorAction Stop } catch {')
+    expect(cleanup).not.toContain('SilentlyContinue')
+    expect(COPY_TOOLS_SCRIPT.trimEnd().endsWith('$vmCopied = $true')).toBe(true)
+  })
+
   test('prepare copies no tool when every guest tool matches the host build', () => {
     const world = prepareWorld({guestTools: {'vm-launcher': 'launcher 1'}, hostTools: {'vm-launcher': 'launcher 1'}})
     world.guest.prepare(VM, world.setup(NONE))

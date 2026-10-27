@@ -43,7 +43,8 @@ foreach ($vmName in $vmArgs.names) {
 [Console]::Out.Write(($vmHashes | ConvertTo-Json -Compress))`
 
 // Windows will not overwrite a running .exe but will rename it, so the old file moves aside first. A later prepare deletes the
-// moved files once nothing runs them.
+// moved files once nothing runs them. This run's own vm-launcher is one of them, and a failed delete leaves $? false, which
+// the postlude turns into exit 1 (20b, 2026-10-27). So each delete is caught, and the script ends on a success.
 export const COPY_TOOLS_SCRIPT = `${READ_ARGS}foreach ($vmTool in $vmArgs.tools) {
   $vmTarget = Join-Path $vmArgs.dir ($vmTool.name + '.exe')
   if (Test-Path -LiteralPath $vmTarget) { Move-Item -LiteralPath $vmTarget -Destination ($vmTarget + '.old-' + [guid]::NewGuid().ToString('N')) -Force }
@@ -51,7 +52,8 @@ export const COPY_TOOLS_SCRIPT = `${READ_ARGS}foreach ($vmTool in $vmArgs.tools)
   $vmSum = (Get-FileHash -LiteralPath $vmTarget -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($vmSum -ne $vmTool.sha256) { [Console]::Error.WriteLine("vm: $vmTarget has SHA-256 $vmSum, not $($vmTool.sha256)"); exit ${EXIT.ioErr} }
 }
-Get-ChildItem -LiteralPath $vmArgs.dir -Filter 'vm-*.exe.old-*' | Remove-Item -Force -ErrorAction SilentlyContinue`
+foreach ($vmOld in Get-ChildItem -LiteralPath $vmArgs.dir -Filter 'vm-*.exe.old-*') { try { Remove-Item -LiteralPath $vmOld.FullName -Force -ErrorAction Stop } catch { } }
+$vmCopied = $true`
 
 // A list policy is a key of numbered values, so the key goes first and a shorter list leaves no old entry behind.
 export const CHROME_POLICY_SCRIPT = `${READ_ARGS}foreach ($vmKey in $vmArgs.listKeys) { Remove-Item -LiteralPath ('Registry::' + $vmKey) -Recurse -Force -ErrorAction SilentlyContinue }

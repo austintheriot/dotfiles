@@ -125,14 +125,15 @@ export function planBuild(plan: InstallPlan, stamp: string, environment: Record<
   };
 }
 
-export type ReloadStep = { step: "kickstart" } | { step: "bootout" } | { step: "bootstrap"; tries: number; delayMs: number };
+export type ReloadStep = { step: "bootout" } | { step: "bootstrap"; tries: number; delayMs: number };
 
 // 24 tries 500 ms apart outlast the daemon's 7 s SIGTERM stop, which can hold up bootout's teardown.
 export const BOOTSTRAP_TRIES = 24;
 export const BOOTSTRAP_RETRY_DELAY_MS = 500;
 
-export function planReload(state: { loaded: boolean; plistChanged: boolean }): ReadonlyArray<ReloadStep> {
-  if (state.loaded && !state.plistChanged) return [{ step: "kickstart" }];
+// Never `kickstart`: launchd keeps the code identity it saw at bootstrap, and every install signs
+// a new ad hoc identity, so a kickstarted daemon dies with a launch constraint violation.
+export function planReload(): ReadonlyArray<ReloadStep> {
   return [{ step: "bootout" }, { step: "bootstrap", tries: BOOTSTRAP_TRIES, delayMs: BOOTSTRAP_RETRY_DELAY_MS }];
 }
 

@@ -37,16 +37,39 @@ const SIGNATURE_WARN_DAYS: i64 = 30;
 const DAY_MS: i64 = 86_400_000;
 
 /// Whether launchd runs the daemon.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchdState {
-    /// Loaded in the user's GUI domain.
-    Loaded,
+    /// Loaded in the user's GUI domain, with a live process.
+    Running,
+    /// Loaded, but launchd has no live process for it, for example while it
+    /// retries a spawn that the kernel kills.
+    NotRunning(LaunchdJob),
     /// Not loaded.
     NotLoaded,
     /// Turned off in Login Items.
     Disabled,
     /// `launchctl` or `id` did not answer in time, or did not start.
     Unknown,
+}
+
+/// What `launchctl print` says about a loaded job, in launchctl's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchdJob {
+    /// The job's `state`, such as `running` or `spawn scheduled`.
+    pub state: String,
+    /// The `last exit code`. `None` when the job never exited.
+    pub last_exit: Option<String>,
+}
+
+/// The answer to `launchctl print <domain>/<label>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PrintAnswer {
+    /// launchctl did not answer in time, or did not start.
+    NoAnswer,
+    /// launchctl answered that the job is not loaded.
+    NotLoaded,
+    /// The job is loaded, and this is the printed text.
+    Loaded(String),
 }
 
 /// The CLI log file.
@@ -136,7 +159,7 @@ pub fn evaluate(facts: &DoctorFacts) -> Vec<Check> {
         Some(path) => check("fallback notifier", CheckStatus::Pass, path.display().to_string()),
         None => check("fallback notifier", CheckStatus::Warn, "terminal-notifier or notify-send not found: no notification when the daemon is down"),
     });
-    if let Some(state) = facts.launchd {
+    if let Some(state) = &facts.launchd {
         checks.push(login_item_check(state));
     }
     checks.push(cli_log_check(facts.cli_log.as_ref()));
@@ -177,10 +200,7 @@ fn current_check(report: &StatusReport, installed: Option<&str>) -> Check {
         Some(stamp) => check(
             "daemon is current",
             CheckStatus::Warn,
-            format!(
-                "running {}, installed {stamp}: run `launchctl kickstart -k gui/$(id -u)/{LAUNCHD_LABEL}`",
-                report.daemon.stamp
-            ),
+            format!("running {}, installed {stamp}: run `config build --tools`", report.daemon.stamp),
         ),
         None => check("daemon is current", CheckStatus::Warn, "no install stamp: run `config build --tools`"),
     }
@@ -309,9 +329,18 @@ fn tmux_checks(facts: &DoctorFacts) -> Vec<Check> {
     checks
 }
 
-fn login_item_check(state: LaunchdState) -> Check {
+fn login_item_check(state: &LaunchdState) -> Check {
     match state {
-        LaunchdState::Loaded => check("login item", CheckStatus::Pass, format!("{LAUNCHD_LABEL} is loaded")),
+        LaunchdState::Running => check("login item", CheckStatus::Pass, format!("{LAUNCHD_LABEL} is loaded and running")),
+        LaunchdState::NotRunning(job) => check(
+            "login item",
+            CheckStatus::Fail,
+            format!(
+                "{LAUNCHD_LABEL} is loaded but not running (state {}, last exit {}): run `config build --tools`, and look for a crash report in ~/Library/Logs/DiagnosticReports/thumperd-*.ips",
+                job.state,
+                job.last_exit.as_deref().unwrap_or("none")
+            ),
+        ),
         LaunchdState::NotLoaded => check("login item", CheckStatus::Fail, format!("{LAUNCHD_LABEL} is not loaded: run `config build --tools`")),
         LaunchdState::Disabled => check(
             "login item",
@@ -434,24 +463,46 @@ fn launchd_state() -> LaunchdState {
     let Some(uid) = run_text("/usr/bin/id", &["-u"]).map(|text| text.trim().to_string()) else { return LaunchdState::Unknown };
     let domain = format!("gui/{uid}");
     let disabled = run_text("/bin/launchctl", &["print-disabled", &domain]).map(|output| parse_disabled(&output, LAUNCHD_LABEL));
-    let loaded = run_status("/bin/launchctl", &["print", &format!("{domain}/{LAUNCHD_LABEL}")]);
-    launchd_from(disabled, loaded)
+    let printed = print_job("/bin/launchctl", &["print", &format!("{domain}/{LAUNCHD_LABEL}")]);
+    launchd_from(disabled, printed)
 }
 
 /// `None` means the question got no answer. A loaded agent whose disabled
 /// check never ran is `Unknown`, because a Login Items switch can be off.
-fn launchd_from(disabled: Option<bool>, loaded: Option<bool>) -> LaunchdState {
-    match (disabled, loaded) {
+fn launchd_from(disabled: Option<bool>, printed: PrintAnswer) -> LaunchdState {
+    match (disabled, printed) {
         (Some(true), _) => LaunchdState::Disabled,
-        (_, Some(false)) => LaunchdState::NotLoaded,
-        (Some(false), Some(true)) => LaunchdState::Loaded,
-        (None, Some(true)) | (_, None) => LaunchdState::Unknown,
+        (_, PrintAnswer::NotLoaded) => LaunchdState::NotLoaded,
+        (Some(false), PrintAnswer::Loaded(text)) => match parse_job(&text) {
+            Some(job) if job.state == "running" => LaunchdState::Running,
+            Some(job) => LaunchdState::NotRunning(job),
+            None => LaunchdState::Unknown,
+        },
+        (None, PrintAnswer::Loaded(_)) | (_, PrintAnswer::NoAnswer) => LaunchdState::Unknown,
     }
 }
 
-fn run_status(program: &str, arguments: &[&str]) -> Option<bool> {
-    let mut child = Command::new(program).args(arguments).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
-    wait_bounded(&mut child, CHILD_LIMIT).ok().map(|status| status.success())
+/// The top-level `state` and `last exit code` of a `launchctl print` job.
+/// Nested blocks, such as endpoints, carry their own `state` lines.
+pub fn parse_job(printed: &str) -> Option<LaunchdJob> {
+    let top_level = |key: &str| {
+        printed
+            .lines()
+            .filter(|line| line.starts_with('\t') && !line.starts_with("\t\t"))
+            .find_map(|line| line.trim().strip_prefix(key)?.trim_start().strip_prefix('=').map(|value| value.trim().to_string()))
+    };
+    let state = top_level("state")?;
+    let last_exit = top_level("last exit code").filter(|code| code != "(never exited)");
+    Some(LaunchdJob { state, last_exit })
+}
+
+fn print_job(program: &str, arguments: &[&str]) -> PrintAnswer {
+    let Ok(mut child) = Command::new(program).args(arguments).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+        return PrintAnswer::NoAnswer;
+    };
+    let Ok(status) = wait_bounded(&mut child, CHILD_LIMIT) else { return PrintAnswer::NoAnswer };
+    let Ok(output) = child.wait_with_output() else { return PrintAnswer::NoAnswer };
+    if status.success() { PrintAnswer::Loaded(String::from_utf8_lossy(&output.stdout).into_owned()) } else { PrintAnswer::NotLoaded }
 }
 
 fn run_text(program: &str, arguments: &[&str]) -> Option<String> {
@@ -511,7 +562,7 @@ mod tests {
             pane_session_tag: Some(true),
             focus_events: Some(true),
             fallback_notifier: Some(PathBuf::from("/opt/homebrew/bin/terminal-notifier")),
-            launchd: Some(LaunchdState::Loaded),
+            launchd: Some(LaunchdState::Running),
             cli_log: Some(LogFile { path: PathBuf::from("/home/dev/Library/Logs/thumper/cli.log"), bytes: 1_024 }),
             now: EpochMs(SIGNED_SHORTCUT_EXPIRES_MS - 365 * DAY_MS),
         }
@@ -656,11 +707,13 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_daemon_warns_with_the_restart_command() {
+    fn a_stale_daemon_warns_with_the_reinstall_command_not_a_kickstart() {
         let facts = DoctorFacts { installed_stamp: Some("stamp-2".to_string()), ..healthy() };
         let checks = evaluate(&facts);
         assert_eq!(status_of(&checks, "daemon is current"), CheckStatus::Warn);
-        assert!(detail_of(&checks, "daemon is current").contains("launchctl kickstart -k"));
+        let detail = detail_of(&checks, "daemon is current");
+        assert!(detail.contains("config build --tools"), "{detail}");
+        assert!(!detail.contains("kickstart"), "a kickstart runs the new binary under the old signature: {detail}");
     }
 
     #[test]
@@ -741,14 +794,41 @@ mod tests {
         assert!(checks.iter().all(|check| check.name != "session tag" && check.name != "focus events"));
     }
 
+    /// Trimmed from a real `launchctl print` while launchd killed every spawn.
+    const PRINT_SPAWN_FAILED: &str = "gui/501/dev.dotfiles.thumperd = {\n\tactive count = 0\n\tstate = spawn scheduled\n\n\truns = 7808\n\tlast exit code = 78: EX_CONFIG\n\n\tendpoints = {\n\t\t\"dev.dotfiles.thumperd\" = {\n\t\t\tstate = active\n\t\t}\n\t}\n\tjob state = spawn failed\n}\n";
+    const PRINT_RUNNING: &str = "gui/501/dev.dotfiles.thumperd = {\n\tactive count = 1\n\tstate = running\n\n\truns = 1\n\tpid = 8745\n\tlast exit code = (never exited)\n\tjob state = running\n}\n";
+
+    fn job(state: &str, last_exit: Option<&str>) -> LaunchdJob {
+        LaunchdJob { state: state.to_string(), last_exit: last_exit.map(str::to_string) }
+    }
+
     #[test]
-    fn a_loaded_agent_is_unknown_when_the_disabled_check_never_ran() {
-        assert_eq!(launchd_from(Some(false), Some(true)), LaunchdState::Loaded);
-        assert_eq!(launchd_from(None, Some(true)), LaunchdState::Unknown);
-        assert_eq!(launchd_from(Some(true), Some(true)), LaunchdState::Disabled);
-        assert_eq!(launchd_from(Some(true), None), LaunchdState::Disabled);
-        assert_eq!(launchd_from(None, Some(false)), LaunchdState::NotLoaded);
-        assert_eq!(launchd_from(Some(false), None), LaunchdState::Unknown);
+    fn launchctl_print_reads_the_top_level_job_state_and_last_exit() {
+        assert_eq!(parse_job(PRINT_SPAWN_FAILED), Some(job("spawn scheduled", Some("78: EX_CONFIG"))));
+        assert_eq!(parse_job(PRINT_RUNNING), Some(job("running", None)));
+        assert_eq!(parse_job("gui/501/dev.dotfiles.thumperd = {\n}\n"), None);
+    }
+
+    #[test]
+    fn the_launchd_state_needs_both_answers_and_a_running_job() {
+        let loaded = |text: &str| PrintAnswer::Loaded(text.to_string());
+        assert_eq!(launchd_from(Some(false), loaded(PRINT_RUNNING)), LaunchdState::Running);
+        assert_eq!(launchd_from(Some(false), loaded(PRINT_SPAWN_FAILED)), LaunchdState::NotRunning(job("spawn scheduled", Some("78: EX_CONFIG"))));
+        assert_eq!(launchd_from(Some(false), loaded("unreadable")), LaunchdState::Unknown);
+        assert_eq!(launchd_from(None, loaded(PRINT_RUNNING)), LaunchdState::Unknown);
+        assert_eq!(launchd_from(Some(true), loaded(PRINT_RUNNING)), LaunchdState::Disabled);
+        assert_eq!(launchd_from(Some(true), PrintAnswer::NoAnswer), LaunchdState::Disabled);
+        assert_eq!(launchd_from(None, PrintAnswer::NotLoaded), LaunchdState::NotLoaded);
+        assert_eq!(launchd_from(Some(false), PrintAnswer::NoAnswer), LaunchdState::Unknown);
+    }
+
+    #[test]
+    fn a_loaded_agent_that_launchd_cannot_spawn_fails_with_its_state_and_exit() {
+        let facts = DoctorFacts { launchd: Some(LaunchdState::NotRunning(job("spawn scheduled", Some("78: EX_CONFIG")))), ..healthy() };
+        let checks = evaluate(&facts);
+        assert_eq!(status_of(&checks, "login item"), CheckStatus::Fail);
+        let detail = detail_of(&checks, "login item");
+        assert!(detail.contains("spawn scheduled") && detail.contains("78: EX_CONFIG") && detail.contains("config build --tools"), "{detail}");
     }
 
     #[test]

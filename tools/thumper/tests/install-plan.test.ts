@@ -43,13 +43,8 @@ test("the build plan is the same with no CARGO_TARGET_DIR set", () => {
   expect(foreign.builtPath).toBe(unset.builtPath);
 });
 
-test.each([
-  { loaded: true, plistChanged: false, steps: [{ step: "kickstart" }] },
-  { loaded: true, plistChanged: true, steps: [{ step: "bootout" }, { step: "bootstrap", tries: 24, delayMs: 500 }] },
-  { loaded: false, plistChanged: false, steps: [{ step: "bootout" }, { step: "bootstrap", tries: 24, delayMs: 500 }] },
-  { loaded: false, plistChanged: true, steps: [{ step: "bootout" }, { step: "bootstrap", tries: 24, delayMs: 500 }] },
-])("reload with loaded=$loaded and plistChanged=$plistChanged", ({ loaded, plistChanged, steps }) => {
-  expect(planReload({ loaded, plistChanged })).toEqual(steps);
+test("every reload boots the agent out and back in, so launchd sees the newly signed binary", () => {
+  expect(planReload()).toEqual([{ step: "bootout" }, { step: "bootstrap", tries: 24, delayMs: 500 }]);
 });
 
 test("the stamp covers the workspace files the core crate inherits from", () => {

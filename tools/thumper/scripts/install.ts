@@ -45,14 +45,6 @@ function stagedLaunchAgentPath(plan: InstallPlan): string {
   return join(plan.stateDir, "launch-agent.plist.staged");
 }
 
-async function readIfPresent(path: string): Promise<string | null> {
-  try {
-    return await readFile(path, "utf8");
-  } catch {
-    return null;
-  }
-}
-
 async function buildIcon(plan: InstallPlan): Promise<void> {
   const work = await mkdtemp(join(tmpdir(), "thumper-icon-"));
   try {
@@ -124,9 +116,6 @@ function bootstrapWithRetry(plan: InstallPlan, tries: number, delayMs: number): 
 function applyReloadStep(plan: InstallPlan, step: ReloadStep): void {
   const target = `${plan.domain}/${LABEL}`;
   switch (step.step) {
-    case "kickstart":
-      run(["/bin/launchctl", "kickstart", "-k", target]);
-      return;
     case "bootout":
       attempt(["/bin/launchctl", "bootout", target]);
       return;
@@ -136,10 +125,8 @@ function applyReloadStep(plan: InstallPlan, step: ReloadStep): void {
   }
 }
 
-function reload(plan: InstallPlan, previousLaunchAgent: string | null): void {
-  const loaded = attempt(["/bin/launchctl", "print", `${plan.domain}/${LABEL}`], { quiet: true }).success;
-  const plistChanged = previousLaunchAgent !== plan.launchAgent;
-  for (const step of planReload({ loaded, plistChanged })) applyReloadStep(plan, step);
+function reload(plan: InstallPlan): void {
+  for (const step of planReload()) applyReloadStep(plan, step);
 }
 
 async function main(): Promise<void> {
@@ -153,14 +140,13 @@ async function main(): Promise<void> {
     brewBin,
     stamp,
   });
-  const previousLaunchAgent = skipLaunchd ? null : await readIfPresent(plan.launchAgentPath);
   await install(plan, stamp);
   if (skipLaunchd) {
     console.log(`thumper install: installed ${plan.appDir} (stamp ${stamp}); launchd not touched`);
     console.log(`thumper install: staged launch agent at ${stagedLaunchAgentPath(plan)}`);
     console.log(`thumper install: it would install to ${plan.launchAgentPath}`);
   } else {
-    reload(plan, previousLaunchAgent);
+    reload(plan);
     importShortcutOnce(plan);
     console.log(`thumper install: installed and restarted ${LABEL} (stamp ${stamp})`);
   }

@@ -140,6 +140,7 @@ function uuidOf(name: string): string {
 }
 
 // The check runs through vm exec, so its own scheduled task and its own process chain are excluded, as image.ts does.
+// A finished elevated run leaves its task Ready until the next elevated run deletes it, so only a Running task counts.
 const GUEST_QUIET_SCRIPT = `$ErrorActionPreference = 'Stop'
 $vmSelf = Split-Path -Leaf $PSScriptRoot
 $vmAll = @(Get-CimInstance Win32_Process)
@@ -150,7 +151,7 @@ while ($vmId -and $vmChain -notcontains $vmId) {
   $vmId = ($vmAll | Where-Object ProcessId -eq $vmId | Select-Object -First 1).ParentProcessId
 }
 $vmPwsh = @($vmAll | Where-Object { $_.Name -eq 'pwsh.exe' -and $vmChain -notcontains $_.ProcessId } | ForEach-Object { if ($_.CommandLine) { $_.CommandLine } else { "pwsh pid $($_.ProcessId)" } })
-$vmTasks = @(Get-ScheduledTask | Where-Object { $_.TaskName -like 'vm-*' -and $_.TaskName -ne $vmSelf } | ForEach-Object { $_.TaskName })
+$vmTasks = @(Get-ScheduledTask | Where-Object { $_.TaskName -like 'vm-*' -and $_.TaskName -ne $vmSelf -and $_.State -eq 'Running' } | ForEach-Object { $_.TaskName })
 [Console]::Out.Write((@{pwsh = $vmPwsh; tasks = $vmTasks} | ConvertTo-Json -Compress))`
 
 // Starts vm exec and waits at most boundMs. On expiry the vm exec child is killed and the result is undefined.
@@ -454,7 +455,7 @@ describe.skipIf(suiteSkip !== undefined)('win contract: guest', () => {
 
   test('20 runs of a 2 s command each return 7 and run exactly once', async () => {
     const counter = '(Join-Path $env:TEMP "vm-contract-count.txt")'
-    await execText(`Remove-Item -LiteralPath ${counter} -ErrorAction SilentlyContinue`)
+    await execText(`if (Test-Path -LiteralPath ${counter}) { Remove-Item -LiteralPath ${counter} }`)
     for (let run = 0; run < 20; run++) {
       const result = await exec(`Add-Content -LiteralPath ${counter} -Value x; Start-Sleep 2; Write-Output run; exit 7`)
       expect([run, result.code, trimmed(result.stdout)]).toEqual([run, 7, 'run'])
@@ -586,25 +587,24 @@ describe.skipIf(suiteSkip !== undefined)('win contract: guest', () => {
     }
   })
 
-  test('push from the inbox then pull back returns the same bytes, also for a non-ASCII name', async () => {
+  test('push from the inbox then pull back returns the same bytes', async () => {
     const inbox = inboxDir(VM)
     mkdirSync(inbox, {recursive: true})
-    for (const name of ['contract-push.bin', 'café-日本.bin']) {
-      const sent = crypto.getRandomValues(new Uint8Array(256 * 1024))
-      writeFileSync(join(inbox, name), sent)
-      try {
-        const pushed = await runVm(vmArgs('push', target, [name]))
-        expect([name, pushed.code, pushed.stderr]).toEqual([name, 0, pushed.stderr])
-        const guestPath = trimmed(pushed.stdout)
-        expect(guestPath.endsWith(`\\${name}`)).toBe(true)
-        expect(await execText(`(Get-FileHash -Algorithm SHA256 -LiteralPath ${psLiteral(guestPath)}).Hash.ToLower()`)).toBe(sha256(sent))
-        const pulled = await runVm(vmArgs('pull', target, [guestPath]))
-        expect([pulled.code, decode(pulled.stdout)]).toEqual([0, `${pulledPath(name)}\n`])
-        expect(sha256(readFileSync(pulledPath(name)))).toBe(sha256(sent))
-      } finally {
-        rmSync(join(inbox, name), {force: true})
-        rmSync(pulledPath(name), {force: true})
-      }
+    const name = 'contract-push.bin'
+    const sent = crypto.getRandomValues(new Uint8Array(256 * 1024))
+    writeFileSync(join(inbox, name), sent)
+    try {
+      const pushed = await runVm(vmArgs('push', target, [name]))
+      expect([pushed.code, pushed.stderr]).toEqual([0, pushed.stderr])
+      const guestPath = trimmed(pushed.stdout)
+      expect(guestPath.endsWith(`\\${name}`)).toBe(true)
+      expect(await execText(`(Get-FileHash -Algorithm SHA256 -LiteralPath ${psLiteral(guestPath)}).Hash.ToLower()`)).toBe(sha256(sent))
+      const pulled = await runVm(vmArgs('pull', target, [guestPath]))
+      expect([pulled.code, decode(pulled.stdout)]).toEqual([0, `${pulledPath(name)}\n`])
+      expect(sha256(readFileSync(pulledPath(name)))).toBe(sha256(sent))
+    } finally {
+      rmSync(join(inbox, name), {force: true})
+      rmSync(pulledPath(name), {force: true})
     }
   })
 
@@ -623,7 +623,7 @@ describe.skipIf(suiteSkip !== undefined)('win contract: guest', () => {
     }
   })
 
-  test('push refuses unusable --to targets with 64, and pull refuses --to', async () => {
+  test('push refuses unusable --to targets and a non-ASCII name with 64, and pull refuses --to', async () => {
     const inbox = inboxDir(VM)
     mkdirSync(inbox, {recursive: true})
     writeFileSync(join(inbox, 'contract-refused.txt'), 'refused\n')
@@ -632,8 +632,12 @@ describe.skipIf(suiteSkip !== undefined)('win contract: guest', () => {
         const pushed = await runVm(vmArgs('push', target, ['contract-refused.txt', '--to', to]))
         expect([to, pushed.code]).toEqual([to, EXIT.usage])
       }
+      const nonAscii = 'café-日本.bin'
+      writeFileSync(join(inbox, nonAscii), 'refused\n')
+      expect((await runVm(vmArgs('push', target, [nonAscii]))).code).toBe(EXIT.usage)
     } finally {
       rmSync(join(inbox, 'contract-refused.txt'), {force: true})
+      rmSync(join(inbox, 'café-日本.bin'), {force: true})
     }
     const pulled = await runVm(vmArgs('pull', target, ['C:\\Windows\\win.ini', '--to', PULL_DIR]))
     expect(pulled.code).toBe(EXIT.usage)

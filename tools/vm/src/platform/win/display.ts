@@ -14,13 +14,15 @@ export const DISPLAY_CHANGES: readonly PrlChange[] = [{kind: 'setting', setting:
 // across a sign-in. The scale takes effect at the next sign-in, which the suspend and the next cold start give it.
 // Not measured: whether Parallels Tools resizes the guest back to the window size. config.pvs has a DynamicResolution
 // attribute, but no measurement ties it to that behavior, so Task 20 checks the size after a clone resumes.
+// The DEVMODE calls stay inside C#: Windows PowerShell 5.1 passing the struct as [ref] made EnumDisplaySettings fail in
+// the ARM64 base, and the same call inside C# read 2548x2094 (20b, 2026-10-27).
 export const DISPLAY_SCRIPT = `$ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class VmDisplay {
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-  public struct DEVMODE {
+  struct DEVMODE {
     [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
     public short dmSpecVersion; public short dmDriverVersion; public short dmSize; public short dmDriverExtra; public int dmFields;
     public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation; public int dmDisplayFixedOutput;
@@ -30,25 +32,40 @@ public static class VmDisplay {
     public int dmDisplayFlags; public int dmDisplayFrequency; public int dmICMMethod; public int dmICMIntent; public int dmMediaType;
     public int dmDitherType; public int dmReserved1; public int dmReserved2; public int dmPanningWidth; public int dmPanningHeight;
   }
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE devMode);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int ChangeDisplaySettingsEx(string device, ref DEVMODE devMode, IntPtr window, int flags, IntPtr parameter);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE devMode);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettingsEx(string device, ref DEVMODE devMode, IntPtr window, int flags, IntPtr parameter);
+  const int ENUM_CURRENT_SETTINGS = -1;
+  const int DM_PELSWIDTH_AND_HEIGHT = 0x00180000;
+  const int CDS_UPDATEREGISTRY = 0x00000001;
+  const int DISP_CHANGE_FAILED = -1;
+  static bool ReadCurrent(out DEVMODE mode) {
+    mode = new DEVMODE();
+    mode.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+    return EnumDisplaySettings(null, ENUM_CURRENT_SETTINGS, ref mode);
+  }
+  // Empty when Windows cannot read the current mode.
+  public static int[] Size() {
+    DEVMODE mode;
+    return ReadCurrent(out mode) ? new[] { mode.dmPelsWidth, mode.dmPelsHeight } : new int[0];
+  }
+  public static int Change(int width, int height) {
+    DEVMODE mode;
+    if (!ReadCurrent(out mode)) return DISP_CHANGE_FAILED;
+    mode.dmPelsWidth = width;
+    mode.dmPelsHeight = height;
+    mode.dmFields = DM_PELSWIDTH_AND_HEIGHT;
+    return ChangeDisplaySettingsEx(null, ref mode, IntPtr.Zero, CDS_UPDATEREGISTRY, IntPtr.Zero);
+  }
 }
 '@
-$vmMode = New-Object VmDisplay+DEVMODE
-$vmMode.dmSize = [System.Runtime.InteropServices.Marshal]::SizeOf($vmMode)
-if (-not [VmDisplay]::EnumDisplaySettings($null, -1, [ref]$vmMode)) { [Console]::Error.WriteLine('vm: could not read the current display mode'); exit ${EXIT.unavailable} }
-$vmMode.dmPelsWidth = ${SCREEN_WIDTH}
-$vmMode.dmPelsHeight = ${SCREEN_HEIGHT}
-$vmMode.dmFields = 0x00180000
-$vmResult = [VmDisplay]::ChangeDisplaySettingsEx($null, [ref]$vmMode, [IntPtr]::Zero, 0x00000001, [IntPtr]::Zero)
+if ([VmDisplay]::Size().Length -ne 2) { [Console]::Error.WriteLine('vm: could not read the current display mode'); exit ${EXIT.unavailable} }
+$vmResult = [VmDisplay]::Change(${SCREEN_WIDTH}, ${SCREEN_HEIGHT})
 if ($vmResult -ne 0) { [Console]::Error.WriteLine("vm: Windows refused the ${SCREEN_WIDTH}x${SCREEN_HEIGHT} display mode (ChangeDisplaySettingsEx returned $vmResult)"); exit ${EXIT.unavailable} }
 $vmDesktop = 'HKCU:\\Control Panel\\Desktop'
 Set-ItemProperty -LiteralPath $vmDesktop -Name 'LogPixels' -Value ${LOGICAL_DPI_100_PERCENT} -Type DWord
 Set-ItemProperty -LiteralPath $vmDesktop -Name 'Win8DpiScaling' -Value 1 -Type DWord
-$vmCheck = New-Object VmDisplay+DEVMODE
-$vmCheck.dmSize = [System.Runtime.InteropServices.Marshal]::SizeOf($vmCheck)
-$null = [VmDisplay]::EnumDisplaySettings($null, -1, [ref]$vmCheck)
-if ($vmCheck.dmPelsWidth -ne ${SCREEN_WIDTH} -or $vmCheck.dmPelsHeight -ne ${SCREEN_HEIGHT}) { [Console]::Error.WriteLine("vm: the display is $($vmCheck.dmPelsWidth)x$($vmCheck.dmPelsHeight) after the change"); exit ${EXIT.unavailable} }`
+$vmCheck = [VmDisplay]::Size()
+if ($vmCheck.Length -ne 2 -or $vmCheck[0] -ne ${SCREEN_WIDTH} -or $vmCheck[1] -ne ${SCREEN_HEIGHT}) { [Console]::Error.WriteLine("vm: the display is $($vmCheck -join 'x') after the change"); exit ${EXIT.unavailable} }`
 
 export const DISPLAY_INPUTS = contentInputs(DISPLAY_SCRIPT, DISPLAY_CHANGES)
 

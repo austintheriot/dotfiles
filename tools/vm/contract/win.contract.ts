@@ -735,10 +735,11 @@ describe.skipIf(suiteSkip !== undefined)('win contract: guest', () => {
   })
 
   // The pf gate is parked (owner, 2026-10-26), so reach to the Mac and the LAN is logged for the hardening task, not asserted.
+  // A ping that cannot leave the guest (an IPv6 host address) is a non-terminating error, which exits 1, so it counts as False.
   test('the guest can reach the internet, and the run logs whether it reaches the Mac and the local network', async () => {
     const facts = sharedNetworkFacts(parseSharedNetwork(output(['prlsrvctl', 'net', 'info', 'Shared'])), parseInterfaces(output(['ifconfig'])))
     for (const address of [...facts.hostAddresses, '192.168.0.1']) {
-      const reached = await execText(`Test-Connection -TargetName ${psLiteral(address)} -Count 1 -TimeoutSeconds 2 -Quiet`)
+      const reached = await execText(`try { Test-Connection -TargetName ${psLiteral(address)} -Count 1 -TimeoutSeconds 2 -Quiet -ErrorAction Stop } catch { $false }`)
       console.log(`measured: guest reaches ${address} = ${reached}`)
     }
     expect(await execText('(Invoke-WebRequest -Uri https://www.google.com -UseBasicParsing -TimeoutSec 20).StatusCode')).toBe('200')

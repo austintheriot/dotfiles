@@ -367,3 +367,19 @@ export function parseScreenPoints(output: string): Size | undefined {
   const match = /^(\d+)x(\d+)$/.exec(output.trim())
   return match ? {width: Number(match[1]), height: Number(match[2])} : undefined
 }
+
+const positiveSeconds = (text: string | undefined): number | undefined => {
+  const seconds = Number(text?.trim() || Number.NaN)
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
+}
+
+export const formatDuration = (output: string): number | undefined => positiveSeconds(output)
+
+// A recorder killed mid-segment never writes the Matroska duration, but its packets play up to the last flush.
+export function lastPacketEnd(csv: string): number | undefined {
+  const last = csv.split('\n').filter(line => line.trim() !== '').at(-1)
+  const [pts, duration] = last?.split(',') ?? []
+  const start = Number(pts?.trim() || Number.NaN)
+  if (!Number.isFinite(start)) return undefined
+  return start + (positiveSeconds(duration) ?? 0)
+}

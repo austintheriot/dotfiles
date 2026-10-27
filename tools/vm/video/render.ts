@@ -5,7 +5,7 @@
 import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {buildSegments, filterGraph, holdPad, holdsBetween, inputWarnings, mapTime, outputCanvas, overlayPlan, screenOf, stepDuration, stillTail, type Layout, type Size, type TimelineEvent} from './core'
+import {buildSegments, filterGraph, formatDuration, holdPad, lastPacketEnd, holdsBetween, inputWarnings, mapTime, outputCanvas, overlayPlan, screenOf, stepDuration, stillTail, type Layout, type Size, type TimelineEvent} from './core'
 import {bandHtml, chipHtml, FONT_FILES, OVERLAY_SIZES, RENDER_TIMEOUT_MS, renderPngs, ringHtml, speedHtml, type Fonts, type OverlayJob} from './overlays'
 
 export type Recording = {step: number | string; caption: string; startedAt: number; stoppedAt?: number; captureLag?: number; segments?: {startedAt: number; resumed?: boolean}[]; screen?: Size}
@@ -22,10 +22,11 @@ async function run(command: string[]): Promise<string> {
 }
 
 async function durationOf(movie: string): Promise<number> {
-  const output = await run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', movie])
-  const duration = Number(output.trim())
-  if (!Number.isFinite(duration) || duration <= 0) throw new Error(`ffprobe gave no duration for ${movie}`)
-  return duration
+  const header = formatDuration(await run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', movie]))
+  if (header !== undefined) return header
+  const packets = lastPacketEnd(await run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', movie]))
+  if (packets === undefined || packets <= 0) throw new Error(`ffprobe gave no duration and no packet times for ${movie}`)
+  return packets
 }
 
 async function frameSize(movie: string): Promise<{width: number; height: number}> {

@@ -285,6 +285,7 @@ describe('parseArgs', () => {
     expect(await run(['down', '7', 'mac'])).toEqual({kind: 'down', id: MAC_7, force: false})
     expect(await run(['down', '--force', '7', 'mac'])).toEqual({kind: 'down', id: MAC_7, force: true})
     expect(await run(['browser', '7', 'win'])).toEqual({kind: 'browser', id: WIN_7})
+    expect(await run(['log', '7', 'win'])).toEqual({kind: 'log', id: WIN_7})
     expect(await run(['list'])).toEqual({kind: 'list', json: false})
     expect(await run(['ls'])).toEqual({kind: 'list', json: false})
     expect(await run(['list', '--json'])).toEqual({kind: 'list', json: true})

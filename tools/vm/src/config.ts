@@ -9,6 +9,8 @@ export const SESSION_KEY_SERVICE = 'vm-qa-google-session-key'
 // The sandbox config runs vm exec, vm pull, and vm record outside the agent sandbox. Those commands write host files only
 // here. No sandbox allowWrite entry covers this path or a parent of it, so the agent cannot create, rename, or link anything in it.
 export const dropRootFor = (home: string): string => join(home, 'Library/Caches/vm/drop')
+// vm down never deletes this, so the record of a VM's commands outlives the VM.
+export const runLogRootFor = (home: string): string => join(home, 'Library/Logs/vm')
 export const imageStateFileFor = (home: string): string => join(home, '.cache/pr-review/vm-image-state.json')
 export const GUEST_TOOL_FILES = ['cdp-session.ts']
 export const ELECTRON_PORT = 9224

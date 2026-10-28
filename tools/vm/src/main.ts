@@ -1,7 +1,7 @@
 import {writeFileSync} from 'node:fs'
 import {hostMicRefusal, parseArgs} from './args'
 import {capacityOf, execute, listVms} from './commands'
-import {dropRootFor, EXIT} from './config'
+import {dropRootFor, EXIT, runLogRootFor} from './config'
 import {checkedPlatforms, doctor, printChecks} from './doctor'
 import {bunTooOld, MIN_BUN} from './doctor-core'
 import {createMacPlatform} from './platform/mac'
@@ -15,6 +15,9 @@ import {run, warn} from './proc'
 import {HOME} from './host-home'
 import {setupNetwork} from '../setup/win-network'
 import {PARALLELS_HOST} from './platform/win/parallels-host'
+import {printRunLog, runLogPath, withRunLog} from './run-log'
+import {FILE_RUN_LOG_STORE} from './run-log-file'
+import {vmName} from './naming'
 
 async function main(argv: string[], env: Record<string, string | undefined>): Promise<number> {
   if (bunTooOld(Bun.version, MIN_BUN)) {
@@ -28,6 +31,7 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
     return parsed.code
   }
   if (parsed.command.kind === 'setup-network') return runSetupNetwork()
+  if (parsed.command.kind === 'log') return printLog(vmName(parsed.command.id))
   const micRefusal = hostMicRefusal(parsed.command, process.stdin.isTTY === true)
   if (micRefusal !== undefined) {
     console.error(micRefusal)
@@ -53,13 +57,16 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
       return platform.code
     }
     const openExecIo = execIoFor(platform.name)
-    return await execute(parsed.command, env, () => loadProfile(profilePath.path).profile, platform, {
-      hypervisors: enabledHypervisors(registry),
-      freeBytes: hostFreeBytes,
-      home: HOME,
-      parallels: PARALLELS_HOST,
-      ...(openExecIo === undefined ? {} : {openExecIo})
-    })
+    const command = parsed.command
+    return await withRunLog(command, runLogDeps(), () =>
+      execute(command, env, () => loadProfile(profilePath.path).profile, platform, {
+        hypervisors: enabledHypervisors(registry),
+        freeBytes: hostFreeBytes,
+        home: HOME,
+        parallels: PARALLELS_HOST,
+        ...(openExecIo === undefined ? {} : {openExecIo})
+      })
+    )
   } catch (error) {
     if (error instanceof VmError) {
       if (error.message !== '') console.error(error.message)
@@ -67,6 +74,15 @@ async function main(argv: string[], env: Record<string, string | undefined>): Pr
     }
     throw error
   }
+}
+
+const runLogDeps = () => ({store: FILE_RUN_LOG_STORE, root: runLogRootFor(HOME), now: () => performance.now(), iso: () => new Date().toISOString(), pid: process.pid, ppid: process.ppid, warn})
+
+function printLog(vm: string): number {
+  const result = printRunLog(FILE_RUN_LOG_STORE, runLogPath(runLogRootFor(HOME), vm), text => process.stdout.write(text))
+  if (result.ok) return 0
+  console.error(result.reason)
+  return EXIT.noInput
 }
 
 function runSetupNetwork(): number {

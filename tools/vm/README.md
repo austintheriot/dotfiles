@@ -78,6 +78,7 @@ The old call form, with no platform, never runs. `vm exec 1234 'cd app'` exits 6
 | `vm image warm <platform> <checkout>` | Fill the package caches in `pr-qa-base-mac` with the profile's `warm.installs`, run on a copy of the checkout |
 | `vm session inject-electron <pr> <platform> [--port <port>] [--url <substring>]` | Write the stored Google cookies into an Electron app in the PR VM, so an OAuth2 Proxy page passes without a password |
 | `vm down [--force] <pr> <platform>` | Stop and delete the VM, then delete its inbox, its Windows slot, its lease, and its fonts. Then delete `/tmp/pr-review-qa/<vm>/` when it is empty. `<vm>-image.txt` stays. `vm down` runs inside the agent sandbox, so it cannot delete the drop root. It refuses with 73 a VM that another running session owns. `--force` deletes that VM anyway, with the same full cleanup, and prints `vm: --force: deleting it anyway: <vm> belongs to pid <n>, which is still running` on stderr. The session that owned the VM loses it. `--force` still refuses a lease that this vm cannot read, because its owner is unknown. See [The rule](#the-rule) |
+| `vm log <pr> <platform>` | Print the run log of one VM: one JSON line for each `vm` command that named the VM. See [vm log](#vm-log). A VM with no log exits 66 and names the path |
 | `vm setup network` | Load the pf rules that keep Windows guests off this Mac and the local network. Run it as `sudo vm setup network` in a terminal. It is not tied to one VM. See [Windows isolation and network](#windows-isolation-and-network) |
 | `vm list [--json]` (alias `vm ls`) | List the QA VMs of every enabled platform with platform, state, slot, audio, and the session that owns each one. See [vm list](#vm-list) |
 | `vm doctor [<platform>]` | Check that this Mac can run QA VMs, and show which profile `vm` reads. See [vm doctor](#vm-doctor) |
@@ -85,6 +86,10 @@ The old call form, with no platform, never runs. `vm exec 1234 'cd app'` exits 6
 `vm up` warns when the Google session in the new VM is signed out or expired. When it does, run `vm image signin mac`.
 
 `vm <command> --help` shows the arguments for each command.
+
+### vm log
+
+Each `vm` command that names a VM appends one JSON line to `~/Library/Logs/vm/<vm>.jsonl`. The line has `at`, `vm`, `verb`, `pid`, `ppid`, `exit`, and `durationMs`. A failed command also has `diagnosis`: the first line of its error, at most 300 characters. An `exec` line has `detail` with the SHA-256 and the length of the command line, the token, and the script name. The log never holds the command line text or stdin, because a command line can carry a token. `vm down` does not delete the log, so it is the record of a run after the VM is gone. When the log cannot be written (for example, inside the agent sandbox), `vm` prints one warning and the command keeps its exit code.
 
 ### vm list
 

@@ -26,6 +26,7 @@ export type Command =
   | {kind: 'restart'; id: VmId; window: boolean; mic?: Audio['mic']}
   | {kind: 'down'; id: VmId; force: boolean}
   | {kind: 'browser'; id: VmId}
+  | {kind: 'log'; id: VmId}
   | {kind: 'list'; json: boolean}
   | {kind: 'image-build'; platform: PlatformName; checkout: string | undefined}
   | {kind: 'image-provision'; platform: PlatformName}
@@ -45,7 +46,7 @@ export const EX_USAGE = 64
 const MIC_DEVICES = ['none', 'loopback', 'host'] as const
 const MIC_ACCESS = ['prompt', 'granted'] as const
 const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
-const PR_FIRST_VERBS = ['up', 'exec', 'pull', 'push', 'render', 'restart', 'down', 'browser']
+const PR_FIRST_VERBS = ['up', 'exec', 'pull', 'push', 'render', 'restart', 'down', 'browser', 'log']
 const PR_SECOND_VERBS = ['record', 'session']
 
 const requestsHostMic = (command: Command): boolean => (command.kind === 'up' ? command.audio.mic === 'host' : command.kind === 'restart' && command.mic === 'host')
@@ -352,6 +353,13 @@ function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, o
     .addArgument(prArgument())
     .addArgument(platformArgument())
     .action((pr, platform) => emit({kind: 'browser', id: vmId(pr, platform)}))
+
+  program
+    .command('log')
+    .description('print the run log of one VM: one JSON line per vm command, kept after vm down')
+    .addArgument(prArgument())
+    .addArgument(platformArgument())
+    .action((pr, platform) => emit({kind: 'log', id: vmId(pr, platform)}))
 
   program
     .command('list')

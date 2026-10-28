@@ -11,7 +11,7 @@ async function commandOf(argv: string[]): Promise<VmCommand> {
   const parsed = await parseArgs(argv, {}, HOST)
   if (parsed.kind !== 'run') throw new Error(`expected a command from ${argv.join(' ')}, got ${parsed.stderr}`)
   const {command} = parsed
-  if (command.kind === 'doctor' || command.kind === 'list' || command.kind === 'setup-network') throw new Error(`expected a VM command from ${argv.join(' ')}`)
+  if (command.kind === 'doctor' || command.kind === 'list' || command.kind === 'log' || command.kind === 'setup-network') throw new Error(`expected a VM command from ${argv.join(' ')}`)
   return command
 }
 

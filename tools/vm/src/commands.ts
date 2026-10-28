@@ -411,7 +411,7 @@ async function execOnWin(platform: IPlatform, id: VmId, commandLine: string, tar
 }
 
 // doctor and list read every enabled platform, and setup-network changes only the host, so none of them runs through one platform's commands.
-export type VmCommand = Exclude<Command, {kind: 'doctor'} | {kind: 'list'} | {kind: 'setup-network'}>
+export type VmCommand = Exclude<Command, {kind: 'doctor'} | {kind: 'list'} | {kind: 'log'} | {kind: 'setup-network'}>
 
 const imageProfile = (profile: PlatformProfile): ImageProfile => ({
   mediaOrigins: profile.chrome.mediaOrigins,

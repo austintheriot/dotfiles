@@ -84,7 +84,7 @@ describe('run with a time bound', () => {
   })
 
   test('reports no timeout for a child that ends inside its bound', () => {
-    expect(run(['true'], {timeoutMs: 10_000})).toEqual({code: 0, stdout: '', stderr: '', timedOut: false})
+    expect(run(['true'], {timeoutMs: 10_000})).toEqual({code: 0, stdout: '', stderr: '', timedOut: false, stdoutBytes: new Uint8Array()})
   })
 })
 
@@ -97,6 +97,13 @@ describe('run and the signal that ended a command', () => {
     expect(run(['/usr/bin/true']).signal).toBeUndefined()
     const killed = run(['/bin/sleep', '5'], {timeoutMs: 100})
     expect({timedOut: killed.timedOut, signal: killed.signal}).toEqual({timedOut: true, signal: undefined})
+  })
+})
+
+describe('run with bytes', () => {
+  test('passes stdin bytes through unchanged and returns the exact stdout bytes', () => {
+    const bytes = new Uint8Array([0xff, 0x00, 0xc3])
+    expect(run(['/bin/cat'], {stdin: bytes}).stdoutBytes).toEqual(bytes)
   })
 })
 

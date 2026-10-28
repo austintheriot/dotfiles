@@ -1,3 +1,4 @@
+import {holdsGuest, macGuestsHeld, type HostGuest} from './host-guests-core'
 import {claimVm, describeVms, type Owner, type Proc, type StoredLease} from './lease'
 import {parseVmName, vmName, type PlatformName, type VmId} from './naming'
 import type {Capacity, HypervisorVm, VmState} from './vm-types'
@@ -10,6 +11,7 @@ export type AdmitInput = {
   capacity: Capacity
   winCapacity?: WinCapacity
   vms: HypervisorVm[]
+  hostGuests: readonly HostGuest[]
   leases: StoredLease[]
   processes: Proc[]
   owner: Owner | undefined
@@ -43,15 +45,14 @@ export function hardFloorDecision(freeBytes: number, command: string): FloorDeci
   return {ok: false, code: 74, reason: `the host has ${gigabytes(freeBytes)} free, and ${command} needs at least ${gigabytes(DISK.hardFloorBytes)}. Free disk space, then retry`}
 }
 
-// A paused or transitioning VM still holds its guest process, and a suspended one has given it up.
-export const holdsGuest = (state: VmState): boolean => state === 'running' || state === 'paused' || state === 'transitioning'
-
 const isCloneOf = (platform: PlatformName, vm: HypervisorVm): boolean => parseVmName(vm.name)?.id.platform === platform
 
 export function runningClones(platform: PlatformName, vms: readonly HypervisorVm[]): Record<PlatformName, number> {
   const count = vms.filter(vm => isCloneOf(platform, vm) && holdsGuest(vm.state)).length
   return platform === 'mac' ? {mac: count, win: 0} : {mac: 0, win: count}
 }
+
+export const hostRunningClones = (guests: readonly HypervisorVm[]): Record<PlatformName, number> => ({mac: runningClones('mac', guests).mac, win: runningClones('win', guests).win})
 
 const sameOwner = (left: Owner, right: Owner): boolean => left.pid === right.pid && left.started === right.started
 const isLive = (owner: Owner, processes: readonly Proc[]): boolean => processes.some(entry => sameOwner({pid: entry.pid, started: entry.started}, owner))
@@ -91,12 +92,13 @@ function ownerTexts(input: AdmitInput): Map<string, string> {
   return new Map(describeVms(input.vms, input.leases, [], input.processes).map(row => [row.vm, row.owner]))
 }
 
+// Only Tart VMs have leases, so a Parallels guest has no owner that vm knows.
 function guestLimit(input: AdmitInput, max: number): Admit {
-  const own = vmName(input.id)
-  const guests = input.vms.filter(vm => vm.name !== own && holdsGuest(vm.state))
+  const guests = macGuestsHeld(input.hostGuests, vmName(input.id))
   if (guests.length < max) return {kind: 'admit'}
   const owners = ownerTexts(input)
-  const named = guests.map(vm => `${vm.name} (owner ${owners.get(vm.name) ?? 'unknown'})`).join(', ')
+  const ownerOf = (guest: HostGuest): string => (guest.hypervisor === 'tart' ? (owners.get(guest.name) ?? 'unknown') : 'unknown')
+  const named = guests.map(guest => `${guest.name} (${guest.hypervisor}, owner ${ownerOf(guest)})`).join(', ')
   return refuse(`the host already runs ${guests.length} macOS guests, its limit: ${named}. Retry when one stops`, 75)
 }
 

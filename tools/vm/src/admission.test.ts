@@ -1,6 +1,7 @@
 import {describe, expect, test} from 'bun:test'
-import {admit, DISK, diskOk, hardFloorDecision, parseCapacity, planSlotRelease, runningClones, slotCount, type AdmitInput, type DiskFacts, type Slot, type WinCapacity} from './admission'
+import {admit, DISK, diskOk, hardFloorDecision, hostRunningClones, parseCapacity, planSlotRelease, runningClones, slotCount, type AdmitInput, type DiskFacts, type Slot, type WinCapacity} from './admission'
 import {EXIT} from './config'
+import type {HostGuest} from './host-guests-core'
 import {leaseId, type Audio, type Lease, type Owner, type Proc, type StoredLease} from './lease'
 import {vmName, type VmId} from './naming'
 import type {HypervisorVm, VmState} from './vm-types'
@@ -20,13 +21,17 @@ const MAC_GUESTS = {kind: 'guests', max: 2} as const
 const SLOTS = {kind: 'slots'} as const
 
 const vm = (name: string, state: VmState = 'running'): HypervisorVm => ({name, state})
+const tartGuest = (entry: HypervisorVm): HostGuest => ({...entry, hypervisor: 'tart', os: 'macos'})
+const parallelsGuest = (name: string, os: HostGuest['os'], state: VmState = 'running'): HostGuest => ({name, hypervisor: 'parallels', os, state})
 const macLease = (pr: number, owner: Owner): StoredLease => known({version: 2, platform: 'mac', pr, owner, audio: AUDIO})
 const winLease = (pr: number, slot: number, owner: Owner): StoredLease => known({version: 2, platform: 'win', pr, slot, owner, audio: AUDIO})
 const known = (lease: Lease): StoredLease => ({file: `${vmName(leaseId(lease))}.json`, id: leaseId(lease), kind: 'known', lease})
 const roomyDisk: DiskFacts = {freeBytes: 100 * GB, runningClones: {mac: 0, win: 0}, reclaimableBytes: 0}
 
+// The census of a mac up lists the Tart VMs it is given, as vm up builds it from tart list.
 function input(overrides: Partial<AdmitInput> & Pick<AdmitInput, 'id'>): AdmitInput {
-  const base: AdmitInput = {id: overrides.id, capacity: MAC_GUESTS, vms: [], leases: [], processes: LIVE, owner: SELF, slots: [], disk: roomyDisk}
+  const vms = overrides.vms ?? []
+  const base: AdmitInput = {id: overrides.id, capacity: MAC_GUESTS, vms, hostGuests: vms.map(tartGuest), leases: [], processes: LIVE, owner: SELF, slots: [], disk: roomyDisk}
   return {...base, ...overrides}
 }
 
@@ -64,6 +69,38 @@ describe('admit on mac', () => {
   test('counts a running base image against the limit, because it is a mac guest too', () => {
     const decision = admit(input({id: MAC_3, vms: [vm('pr-qa-base-mac'), vm('pr-qa-1-mac')], leases: [macLease(1, OTHER)]}))
     expect(decision).toMatchObject({kind: 'refuse', code: EXIT.tempFail})
+  })
+
+  test('two running Parallels macOS guests refuse a Tart up with 75 and name both', () => {
+    const hostGuests = [parallelsGuest('pr-qa-spike-macpd-base', 'macos'), parallelsGuest('pr-qa-spike-macpd', 'macos')]
+    const decision = admit(input({id: MAC_3, hostGuests}))
+    expect(decision.kind).toBe('refuse')
+    if (decision.kind !== 'refuse') return
+    expect(decision.code).toBe(EXIT.tempFail)
+    expect(decision.reason).toContain('pr-qa-spike-macpd-base (parallels, owner unknown)')
+    expect(decision.reason).toContain('pr-qa-spike-macpd (parallels, owner unknown)')
+  })
+
+  test('one Tart and one Parallels macOS guest refuse a third', () => {
+    const vms = [vm('pr-qa-1-mac')]
+    const decision = admit(input({id: MAC_3, vms, hostGuests: [...vms.map(tartGuest), parallelsGuest('pr-qa-spike-macpd-base', 'macos')], leases: [macLease(1, OTHER)]}))
+    expect(decision.kind).toBe('refuse')
+    if (decision.kind !== 'refuse') return
+    expect(decision.code).toBe(EXIT.tempFail)
+    expect(decision.reason).toContain('pr-qa-1-mac (tart, owner pid 200')
+    expect(decision.reason).toContain('pr-qa-spike-macpd-base (parallels, owner unknown)')
+  })
+
+  test('a running Windows guest does not count against the macOS limit', () => {
+    const vms = [vm('pr-qa-1-mac')]
+    const hostGuests = [...vms.map(tartGuest), parallelsGuest('pr-qa-5-win', 'windows'), parallelsGuest('Windows 11', 'windows')]
+    expect(admit(input({id: MAC_3, vms, hostGuests, leases: [macLease(1, OTHER)]}))).toEqual({kind: 'admit'})
+  })
+
+  test('a suspended Parallels macOS guest does not count', () => {
+    const vms = [vm('pr-qa-1-mac')]
+    const hostGuests = [...vms.map(tartGuest), parallelsGuest('pr-qa-spike-macpd-base', 'macos', 'suspended')]
+    expect(admit(input({id: MAC_3, vms, hostGuests, leases: [macLease(1, OTHER)]}))).toEqual({kind: 'admit'})
   })
 
   test('refuses with 73 when the same VM id is leased to another live owner', () => {
@@ -163,6 +200,11 @@ describe('the disk decision', () => {
   test('the hard floor is 3 GB, below the admission threshold', () => {
     expect(DISK.hardFloorBytes).toBe(3 * GB)
     expect(DISK.hardFloorBytes).toBeLessThan(DISK.thresholdBytes)
+  })
+
+  test('hostRunningClones counts the running clones of both platforms from the census, whichever platform asks', () => {
+    const hostGuests = [tartGuest(vm('pr-qa-4-mac')), tartGuest(vm('pr-qa-base-mac')), parallelsGuest('pr-qa-7-win', 'windows'), parallelsGuest('pr-qa-8-win', 'windows', 'paused'), parallelsGuest('pr-qa-9-win', 'windows', 'suspended'), parallelsGuest('pr-qa-spike-macpd-base', 'macos')]
+    expect(hostRunningClones(hostGuests)).toEqual({mac: 1, win: 2})
   })
 
   test('runningClones counts the QA clones that run, per platform', () => {

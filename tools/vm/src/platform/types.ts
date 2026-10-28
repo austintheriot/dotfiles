@@ -1,8 +1,10 @@
 import type {MarkKind} from '../args'
+import type {Audio} from '../lease'
 import type {CdpCookie} from '../image/session'
 import type {Markers, StepInputs, StepPolicy} from '../image/steps'
 import type {KeepCookie, PlatformProfile, WarmConfig} from '../profile-core'
 import type {PlatformName, StepName} from '../naming'
+import type {CommandBody} from './win/exec-core'
 import type {Capacity, CopyComplete, GuestCommand, GuestRun, GuestSetup, HypervisorVm, InboxFile, OsAction, PlatformFacts, StopOutcome} from '../vm-types'
 
 export type ImageProfile = {
@@ -22,7 +24,8 @@ export interface IHypervisor {
   listVms(): HypervisorVm[]
   clone(base: string, vm: string): void
   // Returns once the hypervisor lists the VM as running, within a bound, so vm up can run it under the admission lock.
-  launch(vm: string, options: {window: boolean; network: 'isolated' | 'shared'}): void
+  // mic is the microphone the VM will run with, which the launch checks and, where it can, sets before the start.
+  launch(vm: string, options: {window: boolean; network: 'isolated' | 'shared'; mic: Audio['mic']}): void
   // Gives the event loop a turn between probes, so a signal listener can run during the wait.
   waitForAgent(vm: string): Promise<void>
   stop(vm: string): StopOutcome
@@ -90,3 +93,34 @@ export interface IPlatform {
   image: IImageBuilder
   doctorFacts(): PlatformFacts
 }
+
+export type WinExecToken = 'standard' | 'elevated'
+// The caller owns the host side: stdin is read before the call, and an abort with ReaderClosedError means the reader of stdout left.
+export type WinExecRequest = {
+  body: CommandBody
+  token: WinExecToken
+  stdin: Uint8Array | undefined
+  stdout: (bytes: Uint8Array) => void
+  stderr: (bytes: Uint8Array) => void
+  signal: AbortSignal
+}
+
+// The host side of one exec: stdin read in full when piped, writers for the two streams, and a signal that ends the run.
+export type ExecIo = {
+  stdin: Uint8Array | undefined
+  stdout: (bytes: Uint8Array) => void
+  stderr: (bytes: Uint8Array) => void
+  signal: AbortSignal
+  close: () => void
+}
+
+export interface IWinPlatform extends IPlatform {
+  name: 'win'
+  execWin(vm: string, request: WinExecRequest): Promise<number>
+  // Undefined when the guest cannot answer.
+  activation(vm: string): boolean | undefined
+  // The versions the provision marker of the base records, as one line. Undefined when the base has no provision marker.
+  imageVersions(base: string): string | undefined
+}
+
+export const isWinPlatform = (platform: IPlatform): platform is IWinPlatform => platform.name === 'win' && 'execWin' in platform

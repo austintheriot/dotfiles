@@ -25,3 +25,7 @@ export const MIC_POLL_SECONDS = 15
 export const MIC_CHECK_TIMEOUT_MS = 30_000
 // Not measured: one sqlite3 write to a TCC database, or one lookup of the guest agent path.
 export const MIC_GRANT_TIMEOUT_MS = 30_000
+
+// Measured in Plan 2 Tasks 1 and 2: resume 6.0 s and 8.6 s, capture 0.9 to 3.5 s, register of a copy well under 1 s.
+// The bound is about 7 times the slowest measured call, and caps how long a wedged Parallels dispatcher holds vm.
+export const PRLCTL_TIMEOUT_MS = 60_000

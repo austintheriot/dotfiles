@@ -2,7 +2,22 @@ import {describe, expect, test} from 'bun:test'
 import {mkdtempSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {FIRST_FRAME_BYTES, firstFrameWritten, mayStartCapture, PAUSE_FILE, recordingActive} from './recording-state'
+import {
+  FIRST_FRAME_BYTES,
+  firstFrameWritten,
+  keptSegments,
+  markEvent,
+  MARK_SECONDS,
+  MAX_SEGMENTS,
+  mayStartCapture,
+  PAUSE_FILE,
+  pauseEvent,
+  pauseReason,
+  QUICK_DEATH_SECONDS,
+  recordingActive,
+  REFUSAL,
+  STEP_PATTERN
+} from './recording-state'
 
 function recordingDir(recording: object | undefined, paused = false): string {
   const dir = mkdtempSync(join(tmpdir(), 'qa-video-state-'))
@@ -56,5 +71,56 @@ describe('firstFrameWritten', () => {
   test('is true once the new file holds a frame', () => {
     expect(firstFrameWritten(before, [{name: 'new.mov', size: FIRST_FRAME_BYTES}])).toBe(true)
     expect(firstFrameWritten(before, [{name: 'stale.mov', size: 10}, {name: 'new.mov', size: 86_213}])).toBe(true)
+  })
+})
+
+describe('markEvent', () => {
+  test('a key mark is a short Pressed chip with the key parts', () => {
+    expect(markEvent({kind: 'key', key: 'Meta+n'}, 10)).toEqual({ok: true, event: {kind: 'key', label: 'Pressed', text: '⌘ N', keys: ['⌘', 'N'], at: 10, endAt: 10 + MARK_SECONDS}})
+  })
+
+  test('a note mark is trimmed, and a note longer than the chip refuses', () => {
+    expect(markEvent({kind: 'note', text: '  Saved  '}, 10)).toEqual({ok: true, event: {kind: 'note', label: 'Action', text: 'Saved', at: 10, endAt: 10 + MARK_SECONDS}})
+    expect(markEvent({kind: 'note', text: 'x'.repeat(41)}, 10)).toEqual({ok: false, reason: 'the note is 41 characters, and the video chip shows at most 40'})
+  })
+
+  test('an empty key mark refuses with the mac usage text', () => {
+    expect(markEvent({kind: 'key', key: ''}, 10)).toEqual({ok: false, reason: 'usage: mark key <key> | mark note (text on stdin)'})
+  })
+})
+
+describe('pauseReason and pauseEvent', () => {
+  test('an empty reason is a human sign-in, and a long one refuses', () => {
+    expect(pauseReason('  ')).toEqual({ok: true, reason: 'human sign-in'})
+    expect(pauseReason('x'.repeat(41))).toEqual({ok: false, reason: 'the reason is 41 characters, and the video chip shows at most 40'})
+  })
+
+  test('the pause event spans from the pause to the first frame after resume', () => {
+    expect(pauseEvent({at: 5, reason: 'human sign-in'}, 9)).toEqual({kind: 'pause', label: 'Paused', text: 'human sign-in', at: 5, endAt: 9})
+  })
+})
+
+describe('keptSegments', () => {
+  test('drops a segment whose movie is missing or empty', () => {
+    const sizes: Record<string, number> = {'a.mov': 10, 'b.mov': 0}
+    const segments = [{movie: 'a.mov', startedAt: 1}, {movie: 'b.mov', startedAt: 2}, {movie: 'c.mov', startedAt: 3}]
+    expect(keptSegments(segments, path => sizes[path])).toEqual([{movie: 'a.mov', startedAt: 1}])
+  })
+})
+
+describe('refusal texts', () => {
+  test('match the mac recorder word for word', () => {
+    expect(REFUSAL.badStep('a b')).toBe("step must be letters, digits, or dashes, got 'a b'")
+    expect(REFUSAL.stillRecording('save-note')).toBe('step save-note is still recording. Run stop first.')
+    expect(REFUSAL.noRecording).toBe('no recording is running')
+    expect(REFUSAL.stopWhilePaused).toBe('the step is paused. Run resume first, so the video ends on the outcome.')
+    expect(REFUSAL.noMovie('/v/step.mov')).toBe('no movie at /v/step.mov')
+    expect(REFUSAL.markNoRecording).toBe('no recording is running, so the mark was not logged')
+    expect(REFUSAL.markWhilePaused).toBe('the recording is paused, so the mark was not logged')
+    expect(REFUSAL.pauseNoRecording).toBe('no recording is running, so there is nothing to pause')
+    expect(REFUSAL.resumeNoRecording).toBe('no recording is running, so there is nothing to resume')
+    expect(REFUSAL.notPaused('save-note')).toBe('step save-note is not paused')
+    expect(STEP_PATTERN.test('save-note-2')).toBe(true)
+    expect([MAX_SEGMENTS, QUICK_DEATH_SECONDS]).toEqual([50, 2])
   })
 })

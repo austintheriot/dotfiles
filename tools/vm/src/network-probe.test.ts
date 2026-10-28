@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {diagnoseNetwork, parseProbe} from './network'
+import {diagnoseNetwork, parseProbe} from './network-probe'
 
 describe('diagnoseNetwork', () => {
   test('says nothing when DNS and the probe host answer', () => {

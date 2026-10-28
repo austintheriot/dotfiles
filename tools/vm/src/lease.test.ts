@@ -206,7 +206,7 @@ describe('the admitter of a lease', () => {
   })
 
   test('restartLease drops the admitter, because a restarted VM is no longer a reservation', () => {
-    expect(restartLease(mac(4), [reservation(4, 100, 500)], {pid: 100, started: STARTED}, {platform: 'mac', pr: 4, audio: BOOTED_AUDIO})).toEqual(raw(4, 100))
+    expect(restartLease(mac(4), [reservation(4, 100, 500)], {pid: 100, started: STARTED}, () => ({platform: 'mac', pr: 4, audio: BOOTED_AUDIO}))).toEqual(raw(4, 100))
   })
 })
 
@@ -736,16 +736,16 @@ describe('restartLease', () => {
     ['v2 file listed first', [stored(hostAudio), v1Lease('pr-qa-12', 300)]]
   ] as const) {
     test(`keeps the audio of the v2 lease when a v1 lease also exists, ${order}`, () => {
-      expect(restartLease(mac(12), leases, owner, fallback)).toStrictEqual({...hostAudio, owner})
+      expect(restartLease(mac(12), leases, owner, () => fallback)).toStrictEqual({...hostAudio, owner})
     })
   }
 
   test('uses the v1 lease when it is the only lease', () => {
-    expect(restartLease(mac(12), [v1Lease('pr-qa-12', 300)], owner, fallback)).toStrictEqual(raw(12, 100))
+    expect(restartLease(mac(12), [v1Lease('pr-qa-12', 300)], owner, () => fallback)).toStrictEqual(raw(12, 100))
   })
 
   test('uses the fallback when there is no lease', () => {
-    expect(restartLease(mac(12), [], owner, fallback)).toStrictEqual(raw(12, 100))
+    expect(restartLease(mac(12), [], owner, () => fallback)).toStrictEqual(raw(12, 100))
   })
 })
 

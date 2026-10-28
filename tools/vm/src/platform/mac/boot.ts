@@ -2,6 +2,7 @@ import {spawn} from 'node:child_process'
 import {existsSync, openSync, readFileSync} from 'node:fs'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
+import {isGuestLimitRefusal} from '../../host-guests-core'
 import {run, sleep, succeeds} from '../../proc'
 import {AGENT_PROBE_TIMEOUT_MS, AGENT_WAIT_MS, LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS} from '../time-bounds'
 import {readTartList} from './tart'
@@ -22,10 +23,13 @@ export function judgeLaunch(check: LaunchCheck): LaunchVerdict {
   return check.elapsedMs >= LAUNCH_TIMEOUT_MS ? {kind: 'hung'} : {kind: 'wait'}
 }
 
-// tart run exits at once when the host already runs two macOS VMs.
+// tart run exits at once when the host already runs two macOS guests. Admission counts the guests it can see, and a
+// guest it cannot see, such as another app on the Virtualization framework, still makes the kernel refuse here.
 export function runnerExitError(vm: string, log: string): VmError {
-  if (log.includes('exceeds the system limit')) return new VmError(`${vm} did not start: the host is at its VM limit`, EXIT.tempFail)
-  return new VmError(`${vm} did not start: ${log.trim().split('\n').at(-1) || 'tart run exited'}`, EXIT.unavailable)
+  const lines = log.trim().split('\n')
+  const refusal = lines.find(isGuestLimitRefusal)
+  if (refusal !== undefined) return new VmError(`${vm} did not start: the host refused a third macOS guest: ${refusal.trim()}`, EXIT.tempFail)
+  return new VmError(`${vm} did not start: ${lines.at(-1) || 'tart run exited'}`, EXIT.unavailable)
 }
 
 export function watchLaunch(vm: string, run: TartRun, isRunning: () => boolean, clock: Clock): void {

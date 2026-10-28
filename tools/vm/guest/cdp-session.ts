@@ -4,7 +4,7 @@ type Action = 'export' | 'import' | 'probe' | 'open'
 export type Invocation = {action: Action; port: number; url: string | undefined; target: string | undefined}
 
 const USAGE = 'usage: cdp-session.ts export|import|probe|open [--port N] [--url SUBSTRING] [URL]'
-const CALL_TIMEOUT_MS = 10_000
+export const CALL_TIMEOUT_MS = 10_000
 const ACTIONS: readonly string[] = ['export', 'import', 'probe', 'open']
 
 export function parseInvocation(argv: string[]): Invocation | string {

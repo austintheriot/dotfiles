@@ -9,3 +9,13 @@ export function vmErrorFrom(action: () => unknown): VmError {
   }
   throw new Error('expected a VmError, but the action returned')
 }
+
+export async function rejectionOf(action: () => Promise<unknown>): Promise<VmError> {
+  try {
+    await action()
+  } catch (error) {
+    if (error instanceof VmError) return error
+    throw error
+  }
+  throw new Error('expected a VmError, but the action resolved')
+}

@@ -2,7 +2,7 @@ import {closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdte
 import {randomBytes} from 'node:crypto'
 import {basename, dirname, join} from 'node:path'
 import {dropRootFor, EXIT, fontsDir, PULL_DIR} from './config'
-import {VmError} from './errors'
+import {errorCode, VmError} from './errors'
 import {
   dropChain,
   dropChainDecision,
@@ -26,7 +26,6 @@ import {
 import type {StepName} from './naming'
 import {COPY_COMPLETE, type CopyComplete, type InboxFile} from './vm-types'
 
-const errorCode = (error: unknown): string | undefined => (error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined)
 
 const isMissing = (error: unknown): boolean => errorCode(error) === 'ENOENT' || errorCode(error) === 'ENOTDIR'
 

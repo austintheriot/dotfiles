@@ -5,7 +5,9 @@ import {
   elementName,
   ELEMENT_NAME_SOURCE,
   filterGraph,
+  formatDuration,
   holdPad,
+  lastPacketEnd,
   holdsBetween,
   inputWarnings,
   keyLabel,
@@ -477,5 +479,26 @@ describe('holdPad', () => {
 
   test('fills the gap before a resumed segment with dark frames', () => {
     expect(holdPad(60, true)).toBe('tpad=stop_mode=add:color=0x171A20:stop_duration=60.000')
+  })
+})
+
+describe('movie duration', () => {
+  test('formatDuration reads the header duration, and N/A or zero is no duration', () => {
+    expect(formatDuration('5.066000\n')).toBe(5.066)
+    expect(formatDuration('N/A\n')).toBeUndefined()
+    expect(formatDuration('0.000000\n')).toBeUndefined()
+  })
+
+  test('lastPacketEnd ends at the last packet time plus its duration, as a killed recorder leaves no header duration', () => {
+    expect(lastPacketEnd('0.000000,0.066000\n0.067000,0.066000\n2.933000,0.066000\n')).toBeCloseTo(2.999, 6)
+  })
+
+  test('lastPacketEnd reads the first field of a line with side data and takes a missing packet duration as zero', () => {
+    expect(lastPacketEnd('0.000000,0.066000,\n1.000000,N/A\n')).toBe(1)
+  })
+
+  test('lastPacketEnd has no answer for a movie with no packet time', () => {
+    expect(lastPacketEnd('')).toBeUndefined()
+    expect(lastPacketEnd('N/A,N/A\n')).toBeUndefined()
   })
 })

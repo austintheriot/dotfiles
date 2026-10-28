@@ -98,4 +98,14 @@ export const flockOn =
     }
   }
 
+// For a reader that must not wait: returns the release, or undefined while another process holds the lock.
+export function tryFlockOn(path: string): (() => void) | undefined {
+  const fd = openLockFile(path)
+  const taken = flock(fd, LOCK_EX | LOCK_NB)
+  if (taken.ok) return () => closeSync(fd)
+  closeSync(fd)
+  if (taken.errno === EWOULDBLOCK) return undefined
+  throw flockFailure(path, taken.errno)
+}
+
 export const withAdmissionLock: AdmissionLock = flockOn(ADMISSION_LOCK_FILE)

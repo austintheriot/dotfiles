@@ -23,7 +23,12 @@ import {
 import {baseName, vmName, type VmId} from './naming'
 import {ADMISSION_WAIT_MS, HOLDER_WORST_CASE_MS, RECLAIM_LIMIT, VM_LOCK_POLL_MS, VM_LOCK_TIMEOUT_MS} from './admission-budget'
 import {createMacHypervisor} from './platform/mac/hypervisor'
-import {LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from './platform/time-bounds'
+import {memoryBundleStore} from './platform/win/bundles'
+import {fakePrlctl, fakeVm, type FakeVm} from './platform/win/fake-prlctl'
+import {createRealPrlctl} from './platform/win/prlctl'
+import {installedParallelsGuests} from './platform/win/parallels-host'
+import type {RunResult} from './proc'
+import {LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS, PRLCTL_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from './platform/time-bounds'
 import type {Hypervisors, IHypervisor} from './platform/types'
 import {createFakeTart, type TartFailures} from './test-support/fake-tart'
 import {createMemoryHypervisor} from './test-support/memory-hypervisor'
@@ -78,13 +83,17 @@ type SetupOptions = {
   tart?: Partial<TartFailures>
   others?: Hypervisors
   pullDir?: string
+  parallels?: FakeVm[]
+  prlctlList?: RunResult
+  partials?: string[]
 }
 
 const NO_PULL_DIR = join(tmpdir(), 'vm-leases-test-no-pull-dir')
+const CLONE_DIR = '/Users/qauser/Parallels'
 
 // afterFirstRead runs right after prepareLease takes its first snapshot, so a test can act as another session in that gap.
 function setup(vms: Record<string, VmState>, leases: StoredLease[], options: SetupOptions = {owner: SELF}) {
-  const {owner, freshTable = TABLE, afterFirstRead, freeBytes = 100 * GB, slots = [], placement = MAC_PLACEMENT, tart: failures = {}, others = {}, pullDir = NO_PULL_DIR} = options
+  const {owner, freshTable = TABLE, afterFirstRead, freeBytes = 100 * GB, slots = [], placement = MAC_PLACEMENT, tart: failures = {}, others = {}, pullDir = NO_PULL_DIR, parallels = [], prlctlList, partials = []} = options
   const tart = createFakeTart(vms, failures)
   const hypervisor = createMacHypervisor(tart.runner, tart)
   const reads = {count: 0}
@@ -96,10 +105,15 @@ function setup(vms: Record<string, VmState>, leases: StoredLease[], options: Set
   const admission = createMemoryAdmission()
   const slotStore = createMemorySlots(slots)
   const sinks = collectingReport()
-  const shell = {store: store.store, lock: lock.lock, readTable: () => freshTable, admission: admission.admission, slots: slotStore.store, freeBytes: () => freeBytes, selfPid: ADMITTER.pid, pullDir}
+  const prlctl = fakePrlctl(parallels)
+  // prlctlList runs the real prlctl wrapper over one canned result, so its failure and time-bound errors are the real ones.
+  const parallelsGuests = prlctlList === undefined ? () => prlctl.list() : installedParallelsGuests(() => true, () => createRealPrlctl(() => prlctlList))
+  const bundles = memoryBundleStore()
+  partials.forEach(path => bundles.seed(path, {'config.pvs': '<ParallelsVirtualMachine/>'}))
+  const shell = {store: store.store, lock: lock.lock, readTable: () => freshTable, admission: admission.admission, slots: slotStore.store, freeBytes: () => freeBytes, selfPid: ADMITTER.pid, pullDir, parallelsGuests, clones: {bundles, dir: CLONE_DIR}}
   const prepareAs = (request: UpRequest, onHypervisor: IHypervisor = hypervisor) => prepareLease(request, () => owner, {...others, ...on(request.platform, onHypervisor)}, placement, shell, sinks.report)
   const prepare = (pr: number) => prepareAs(macRequest(pr))
-  return {tart, hypervisor, store, lock, admission, slots: slotStore, sinks, shell, prepare, prepareAs}
+  return {tart, hypervisor, store, lock, admission, slots: slotStore, sinks, shell, bundles, prepare, prepareAs}
 }
 
 const heldLeases = (world: {store: {files: Map<string, StoredLease>}}) => [...world.store.files.values()]
@@ -270,7 +284,7 @@ describe('prepareLease admits under one host lock', () => {
     const world = setup({'pr-qa-1-mac': 'running', 'pr-qa-2-mac': 'running'}, [stored(macLease(1, OTHER)), stored(macLease(2, OTHER))])
     const refusal = await rejectionOf(() => world.prepare(3))
     expect(refusal.exitCode).toBe(EXIT.tempFail)
-    expect(refusal.message).toContain('pr-qa-1-mac (owner pid 200 (claude))')
+    expect(refusal.message).toContain('pr-qa-1-mac (tart, owner pid 200 (claude))')
     expect([...world.tart.table.keys()]).toEqual(['pr-qa-1-mac', 'pr-qa-2-mac'])
     expect(heldLeases(world)).toEqual([stored(macLease(1, OTHER)), stored(macLease(2, OTHER))])
   })
@@ -347,7 +361,7 @@ describe('prepareLease admits under one host lock', () => {
     expect(outcomes.map(outcome => outcome.status)).toEqual(['fulfilled', 'rejected'])
     const refusal = outcomes[1]?.status === 'rejected' ? outcomes[1].reason : undefined
     expect(refusal instanceof VmError ? refusal.exitCode : refusal).toBe(EXIT.tempFail)
-    expect(refusal instanceof VmError ? refusal.message : '').toContain('pr-qa-1-mac (owner pid 100 (claude))')
+    expect(refusal instanceof VmError ? refusal.message : '').toContain('pr-qa-1-mac (tart, owner pid 100 (claude))')
     expect(world.tart.launched.map(entry => entry.vm)).toEqual(['pr-qa-1-mac'])
     expect([...world.tart.table]).toEqual([
       ['pr-qa-5-mac', 'running'],
@@ -393,6 +407,30 @@ describe('prepareLease admits under one host lock', () => {
     await world.prepareAs(winRequest(9))
     expect(world.slots.store.read()).toEqual([{slot: 1, vm: 'pr-qa-9-win', owner: SELF}])
     expect(world.sinks.notes).toEqual(['released Windows slot 1: pr-qa-5-win is missing and its owner, pid 900, exited'])
+  })
+
+  test('reclaim removes an unregistered pr-qa-990001-win.pvm.partial bundle', async () => {
+    const partial = `${CLONE_DIR}/pr-qa-990001-win.pvm.partial-4242`
+    const world = setup({}, [], {owner: SELF, placement: winPlacement({kind: 'unlicensed'}), partials: [partial]})
+    await world.prepareAs(winRequest(9))
+    expect(world.bundles.directories()).toEqual([])
+    expect(world.sinks.notes).toEqual([`removed ${partial}: the vm up that copied it, pid 4242, exited`])
+  })
+
+  test('reclaim keeps a partial bundle whose copying process still runs, and one that is not a win clone copy', async () => {
+    const live = `${CLONE_DIR}/pr-qa-990001-win.pvm.partial-200`
+    const foreign = `${CLONE_DIR}/Windows 11.pvm.partial-4242`
+    const world = setup({}, [], {owner: SELF, placement: winPlacement({kind: 'unlicensed'}), partials: [live, foreign]})
+    await world.prepareAs(winRequest(9))
+    expect(world.bundles.directories().sort()).toEqual([foreign, live].sort())
+    expect(world.sinks.notes).toEqual([])
+  })
+
+  test('a mac vm up leaves partial win bundles alone, because only the win platform owns them', async () => {
+    const partial = `${CLONE_DIR}/pr-qa-990001-win.pvm.partial-4242`
+    const world = setup({}, [], {owner: SELF, partials: [partial]})
+    await world.prepare(1)
+    expect(world.bundles.directories()).toEqual([partial])
   })
 
   test('releases the slot of a win VM that it reclaims', async () => {
@@ -466,11 +504,58 @@ describe('prepareLease on every enabled platform', () => {
 
   test('counts the headroom of running win clones in the disk check of a mac up', async () => {
     const win = createMemoryHypervisor({'pr-qa-7-win': 'running', 'pr-qa-8-win': 'running'})
-    const world = setup({}, [], {owner: SELF, freeBytes: 15 * GB, others: {win: win.hypervisor}})
+    const parallels = [fakeVm({name: 'pr-qa-7-win', state: 'running'}), fakeVm({name: 'pr-qa-8-win', state: 'running'})]
+    const world = setup({}, [], {owner: SELF, freeBytes: 15 * GB, others: {win: win.hypervisor}, parallels})
     const refusal = await rejectionOf(() => world.prepare(1))
     expect(refusal.exitCode).toBe(EXIT.ioErr)
     expect(refusal.message).toContain('less 10.0 GB of headroom')
     expect([...world.tart.table]).toEqual([])
+  })
+
+  test('a mac up counts the headroom of two running win clones', async () => {
+    const parallels = [fakeVm({name: 'pr-qa-7-win', state: 'running'}), fakeVm({name: 'pr-qa-8-win', state: 'running'})]
+    const world = setup({}, [], {owner: SELF, freeBytes: 15 * GB, parallels})
+    const refusal = await rejectionOf(() => world.prepare(1))
+    expect(refusal.exitCode).toBe(EXIT.ioErr)
+    expect(refusal.message).toContain('less 10.0 GB of headroom')
+    expect([...world.tart.table]).toEqual([])
+    expect(heldLeases(world)).toEqual([])
+  })
+
+  test('a running Parallels macOS guest takes a guest of the limit in a mac up, so a third guest is refused with 75 before any clone', async () => {
+    const parallels = [fakeVm({name: 'pr-qa-spike-macpd-base', os: 'macos', state: 'running'}), fakeVm({name: 'pr-qa-5-win', state: 'running'})]
+    const world = setup({'pr-qa-5-mac': 'running'}, [stored(macLease(5, OTHER))], {owner: SELF, parallels})
+    const refusal = await rejectionOf(() => world.prepare(1))
+    expect(refusal.exitCode).toBe(EXIT.tempFail)
+    expect(refusal.message).toBe(
+      'refusing pr-qa-1-mac: the host already runs 2 macOS guests, its limit: pr-qa-5-mac (tart, owner pid 200 (claude)), pr-qa-spike-macpd-base (parallels, owner unknown). Retry when one stops'
+    )
+    expect([...world.tart.table]).toEqual([['pr-qa-5-mac', 'running']])
+    expect(heldLeases(world)).toEqual([stored(macLease(5, OTHER))])
+  })
+
+  test('a failing prlctl list admits a mac up on Tart rows and warns', async () => {
+    const world = setup({'pr-qa-5-mac': 'running'}, [stored(macLease(5, OTHER))], {owner: SELF, prlctlList: {code: 1, stdout: '', stderr: 'Parallels Desktop license has expired\n'}})
+    await world.prepare(1)
+    expect([...world.tart.table]).toEqual([
+      ['pr-qa-5-mac', 'running'],
+      ['pr-qa-1-mac', 'running']
+    ])
+    expect(world.sinks.notes).toEqual(['vm: could not list Parallels guests (prlctl list failed: Parallels Desktop license has expired); counting Tart guests only'])
+  })
+
+  test('a prlctl list past its bound admits on Tart rows and warns', async () => {
+    const world = setup({}, [], {owner: SELF, prlctlList: {code: 1, stdout: '', stderr: '', timedOut: true}})
+    await world.prepare(1)
+    expect([...world.tart.table]).toEqual([['pr-qa-1-mac', 'running']])
+    expect(world.sinks.notes).toEqual(['vm: could not list Parallels guests (prlctl list ran longer than its 60 s bound, so vm killed it); counting Tart guests only'])
+  })
+
+  test('a failing prlctl list still counts the Tart guests, so two running Tart guests refuse a third with 75', async () => {
+    const world = setup({'pr-qa-5-mac': 'running', 'pr-qa-6-mac': 'running'}, [stored(macLease(5, OTHER)), stored(macLease(6, OTHER))], {owner: SELF, prlctlList: {code: 1, stdout: '', stderr: 'no license\n'}})
+    const refusal = await rejectionOf(() => world.prepare(1))
+    expect(refusal.exitCode).toBe(EXIT.tempFail)
+    expect(world.tart.table.has('pr-qa-1-mac')).toBe(false)
   })
 
   test('refuses with 69 when no hypervisor serves the requested platform', async () => {
@@ -681,13 +766,26 @@ describe('the reclaims of one admission', () => {
         return world.shell.lock.hold(id, body)
       }
     }
-    const refusal = await rejectionOf(() => prepareLease(macRequest(7), () => SELF, {mac: launching, win}, MAC_PLACEMENT, {...world.shell, lock: countingLock}, world.sinks.report))
+    const census = {parallelsLists: 0}
+    const countingCensus = () => {
+      census.parallelsLists += 1
+      return world.shell.parallelsGuests()
+    }
+    const refusal = await rejectionOf(() => prepareLease(macRequest(7), () => SELF, {mac: launching, win}, MAC_PLACEMENT, {...world.shell, lock: countingLock, parallelsGuests: countingCensus}, world.sinks.report))
     expect(refusal.exitCode).toBe(EXIT.unavailable)
     const outsideLaunch = [...world.tart.bounds.slice(0, launchWindow.from), ...world.tart.bounds.slice(launchWindow.to), ...winTart.bounds]
     const boundOf = (verb: string) => outsideLaunch.filter(bound => bound.verb === verb).length
-    expect({list: boundOf('list'), stop: boundOf('stop'), delete: boundOf('delete'), clone: boundOf('clone'), holds: holds.count}).toEqual({list: 13, stop: 3, delete: 4, clone: 1, holds: 2})
+    expect({list: boundOf('list'), stop: boundOf('stop'), delete: boundOf('delete'), clone: boundOf('clone'), holds: holds.count, parallelsLists: census.parallelsLists}).toEqual({
+      list: 12,
+      stop: 3,
+      delete: 4,
+      clone: 1,
+      holds: 2,
+      parallelsLists: 1
+    })
     const spentMs =
       outsideLaunch.reduce((total, bound) => total + (bound.timeoutMs ?? Number.NaN), 0) +
+      census.parallelsLists * PRLCTL_TIMEOUT_MS +
       (LAUNCH_TIMEOUT_MS + LAUNCH_POLL_MS + TART_LIST_TIMEOUT_MS) +
       holds.count * (VM_LOCK_TIMEOUT_MS + VM_LOCK_POLL_MS)
     expect(spentMs).toBe(HOLDER_WORST_CASE_MS)

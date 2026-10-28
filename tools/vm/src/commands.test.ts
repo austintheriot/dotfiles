@@ -8,10 +8,11 @@ import {collectVms, commandPlatform, down, execute, listVms, orderedSegments, ow
 import {dropRootFor, EXIT, fontsDir} from './config'
 import {inboxDir} from './host-paths'
 import {VmError} from './errors'
-import {leaseId, type Audio, type Lease, type Owner, type Proc, type StoredLease} from './lease'
+import {DEFAULT_AUDIO, leaseId, renderList, type Audio, type Lease, type Owner, type Proc, type StoredLease} from './lease'
 import {callerFrom} from './leases'
 import {PLATFORM_NAMES, requireStepName, vmName, type PlatformName, type VmId} from './naming'
-import type {Hypervisors, IHypervisor, IImageBuilder, IPlatform, ImageFacts, ImageRequest} from './platform/types'
+import type {Hypervisors, IHypervisor, IImageBuilder, IPlatform, IWinPlatform, ImageFacts, ImageRequest} from './platform/types'
+import type {Slot} from './admission'
 import {MAC_STEPS, type Markers, type StepPolicy} from './image/steps'
 import {createMemoryHypervisor} from './test-support/memory-hypervisor'
 import {DEFAULT_PROFILE, profileFor, type PlatformProfile, type Profile} from './profile-core'
@@ -24,6 +25,10 @@ import {createMemoryAdmission, createMemoryLeases, createMemoryLock, createMemor
 import {vmErrorFrom} from './test-support/vm-error'
 import type {RunResult} from './proc'
 import {COPY_COMPLETE, type GuestSetup, type VmState} from './vm-types'
+import {memoryBundleStore} from './platform/win/bundles'
+import {fakeVm, type FakeVm} from './platform/win/fake-prlctl'
+import {fakeWinDeps} from './test-support/fake-win-deps'
+import {createWinPlatform} from './platform/win/index'
 
 const STEP_1 = requireStepName('1')
 const MAC_1 = {pr: 1, platform: 'mac'} as const
@@ -54,7 +59,7 @@ const leaseShell = (leases: StoredLease[]) => {
 
 const NO_PULL_DIR = join(tmpdir(), 'vm-commands-test-no-pull-dir')
 // home names a directory that no test creates, so a test that writes to the drop root must pass its own temp home.
-const HOST = {freeBytes: () => 100 * 2 ** 30, home: join(tmpdir(), 'vm-commands-test-no-home')}
+const HOST = {freeBytes: () => 100 * 2 ** 30, home: join(tmpdir(), 'vm-commands-test-no-home'), parallels: {parallelsGuests: () => [], clones: {bundles: memoryBundleStore(), dir: join(tmpdir(), 'vm-commands-test-no-parallels')}}}
 
 const upShell = (leases: StoredLease[], pullDir: string = NO_PULL_DIR) => {
   const world = leaseShell(leases)
@@ -64,7 +69,7 @@ const upShell = (leases: StoredLease[], pullDir: string = NO_PULL_DIR) => {
     ...world,
     signals,
     admissionQueue: admission.queue,
-    shell: {...world.shell, admission: admission.admission, slots: createMemorySlots([]).store, freeBytes: () => 100 * 2 ** 30, selfPid: 4242, pullDir, signals: signals.host}
+    shell: {...world.shell, admission: admission.admission, slots: createMemorySlots([]).store, freeBytes: () => 100 * 2 ** 30, selfPid: 4242, pullDir, signals: signals.host, parallelsGuests: () => [], clones: {bundles: memoryBundleStore(), dir: join(pullDir, 'Parallels')}}
   }
 }
 
@@ -351,6 +356,21 @@ async function withWorktree(body: (worktree: string) => Promise<void>): Promise<
 }
 
 describe('up', () => {
+  test('a kernel refusal at launch exits 75 and leaves no clone', async () => {
+    await withWorktree(async worktree => {
+      const tart = createFakeTart({}, {launch: 'exits-at-limit'})
+      const world = upShell([])
+      const refusal = await rejectionOf(() => up(quietPlatform(createMacHypervisor(tart.runner, tart)), MAC_12, worktree, HEADLESS, AS_SELF, MAC_DEFAULT, world.shell))
+      expect({exitCode: refusal.exitCode, message: refusal.message}).toEqual({
+        exitCode: EXIT.tempFail,
+        message: 'pr-qa-12-mac did not start: the host refused a third macOS guest: The number of VMs exceeds the system limit (other running VMs: pr-qa-64956-mac)'
+      })
+      expect([...tart.table]).toEqual([])
+      expect([...world.files.keys()]).toEqual([])
+      expect([...world.held]).toEqual([])
+    })
+  })
+
   test('deletes the VM and releases the lease it took when the launch fails', async () => {
     await withWorktree(async worktree => {
       const vms: FakeVms = new Map()
@@ -1005,7 +1025,7 @@ describe('orderedSegments', () => {
 
 const GUARDED: VmCommand[] = [
   {kind: 'exec', id: MAC_7, commandLine: 'true', target: {platform: 'mac'}},
-  {kind: 'pull', id: MAC_7, path: '/tmp/a'},
+  {kind: 'pull', id: MAC_7, path: '/tmp/a', name: 'a'},
   {kind: 'push', id: MAC_7, name: 'a.png'},
   {kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'open'},
   {kind: 'record-stop', id: MAC_7},
@@ -1106,21 +1126,22 @@ describe('execute', () => {
 
 describe('collectVms', () => {
   const failing: IHypervisor = {...fakeHypervisor(new Map()), listVms: () => { throw new VmError('tart list failed: no hypervisor', EXIT.unavailable) }}
+  const NO_PARALLELS = {win: 'Parallels Desktop Pro is not installed'}
   const collect = (hypervisors: Hypervisors, enabled: readonly PlatformName[] = PLATFORM_NAMES.filter(name => hypervisors[name] !== undefined)) => {
     const warnings: string[] = []
-    return {...collectVms(enabled, hypervisors, message => warnings.push(message)), warnings}
+    return {...collectVms(enabled, hypervisors, NO_PARALLELS, message => warnings.push(message)), warnings}
   }
 
-  test('warns about an enabled platform that this build cannot list, and fails when it is the only one', () => {
+  test('warns about an enabled platform that this host cannot run, with its reason, and fails when it is the only one', () => {
     const result = collect({}, ['win'])
-    expect(result.warnings).toEqual(['win VMs are not listed: the win platform is not available in this build'])
+    expect(result.warnings).toEqual(['win VMs are not listed: Parallels Desktop Pro is not installed'])
     expect(result.allFailed).toBe(true)
   })
 
   test('lists mac and warns about win when the profile enables both', () => {
     const result = collect({mac: fakeHypervisor(new Map([['pr-qa-1-mac', 'running']]))}, ['mac', 'win'])
     expect(result.vms.map(vm => vm.name)).toEqual(['pr-qa-1-mac'])
-    expect(result.warnings).toEqual(['win VMs are not listed: the win platform is not available in this build'])
+    expect(result.warnings).toEqual(['win VMs are not listed: Parallels Desktop Pro is not installed'])
     expect(result.allFailed).toBe(false)
   })
 
@@ -1152,45 +1173,264 @@ describe('collectVms', () => {
   test('vm list with only win enabled exits 69 and never needs the mac platform', () => {
     const spy = spyOn(console, 'error').mockImplementation(() => {})
     try {
-      expect(vmErrorFrom(() => listVms(['win'], {}, false)).exitCode).toBe(EXIT.unavailable)
-      expect(spy.mock.calls.map(call => String(call[0]))).toEqual(['WARNING: win VMs are not listed: the win platform is not available in this build'])
+      expect(vmErrorFrom(() => listVms({enabled: ['win'], platforms: {}, unavailable: NO_PARALLELS}, false)).exitCode).toBe(EXIT.unavailable)
+      expect(spy.mock.calls.map(call => String(call[0]))).toEqual(['WARNING: win VMs are not listed: Parallels Desktop Pro is not installed'])
     } finally {
       spy.mockRestore()
     }
   })
 })
 
-describe('execute for commands this build cannot run yet', () => {
-  const unavailable: VmCommand[] = [
-    {kind: 'exec', id: WIN_7, commandLine: 'ls', target: {platform: 'win', token: 'standard'}}
-  ]
-  for (const command of unavailable) {
-    test(`${command.kind} exits 69 and touches nothing`, async () => {
-      const error = await execute(command, {}, noProfile, untouchedPlatform, {...HOST, guard: () => {}}).then(
-        () => undefined,
-        (failure: unknown) => failure
-      )
-      expect(error).toBeInstanceOf(VmError)
-      expect(error instanceof VmError ? error.exitCode : undefined).toBe(EXIT.unavailable)
-    })
-  }
+const winLease = (pr: number, owner: Owner, slot: number, audio: Audio = NO_MIC): Lease => ({version: 2, platform: 'win', pr, owner, slot, audio})
+const WIN_DEFAULT = profileFor(DEFAULT_PROFILE, 'win')
+
+const quietWinPlatform = (hypervisor: IHypervisor, extras: Partial<Pick<IWinPlatform, 'execWin' | 'activation' | 'imageVersions' | 'guest'>> = {}): IWinPlatform => ({
+  ...quietPlatform(hypervisor),
+  name: 'win',
+  capacity: {kind: 'slots'},
+  execWin: unused('execWin'),
+  activation: () => true,
+  imageVersions: () => undefined,
+  ...extras
 })
 
-describe('a win id never reaches a mac VM', () => {
-  test('execute of down for win deletes nothing and exits 69', async () => {
-    const vms: FakeVms = new Map([['pr-qa-7-mac', 'stopped']])
-    const error = await execute({kind: 'down', id: WIN_7}, {}, noProfile, quietPlatform(fakeHypervisor(vms)), HOST).then(
-      () => undefined,
-      (failure: unknown) => failure
+const HOST_MIC: Audio = {mic: 'host', access: 'prompt'}
+const winCloneWithHostMic = (): FakeVm => {
+  const template = fakeVm({name: 'pr-qa-7-win'})
+  const devices = [...template.sharing.devices, {kind: 'sound0/input', connected: true}]
+  return {...template, state: 'running', sharing: {...template.sharing, devices}}
+}
+const hostInputOf = (vm: FakeVm): boolean | undefined => vm.sharing.devices.find(device => device.kind === 'sound0/input')?.connected
+
+const winUpShell = (leases: StoredLease[], slots: Slot[], pullDir: string) => {
+  const world = upShell(leases, pullDir)
+  const memorySlots = createMemorySlots(slots)
+  return {...world, slots: memorySlots.files, shell: {...world.shell, slots: memorySlots.store}}
+}
+
+describe('the win platform in the VM commands', () => {
+  test('vm up, vm restart, and vm down accept a win target', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        const memory = createMemoryHypervisor({'pr-qa-base-win-1': 'stopped'})
+        const platform = quietWinPlatform(memory.hypervisor)
+        const world = winUpShell([], [], pullDir)
+        await quiet(() => up(platform, WIN_7, worktree, HEADLESS, AS_SELF, WIN_DEFAULT, world.shell))
+        expect(memory.table.get('pr-qa-7-win')).toBe('running')
+        expect([...world.slots.values()].map(slot => [slot.slot, slot.vm])).toEqual([[1, 'pr-qa-7-win']])
+        await quiet(() => restart(platform, WIN_7, {window: false}, AS_SELF, WIN_DEFAULT, world.shell))
+        expect(memory.table.get('pr-qa-7-win')).toBe('running')
+        await quiet(async () => down(memory.hypervisor, WIN_7, AS_SELF, world.shell))
+        expect([...memory.table.keys()]).toEqual(['pr-qa-base-win-1'])
+        expect([...world.files.keys()]).toEqual([])
+        expect([...world.slots.keys()]).toEqual([])
+      })
     )
-    expect(error instanceof VmError ? error.exitCode : undefined).toBe(EXIT.unavailable)
+  })
+
+  test('vm restart win against fakePrlctl leaves a running clone', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'vm-restart-win-'))
+    try {
+      const fake = fakeWinDeps({root, vms: [fakeVm({name: 'pr-qa-7-win', state: 'running'})]})
+      const win = createWinPlatform(fake.deps)
+      const world = winUpShell([stored(winLease(7, SELF, 1))], [{slot: 1, vm: 'pr-qa-7-win', owner: SELF}], NO_PULL_DIR)
+      await quiet(() => restart(quietWinPlatform(win.hypervisor), WIN_7, {window: false}, AS_SELF, WIN_DEFAULT, world.shell))
+      expect(fake.prlctl.vms().map(vm => [vm.name, vm.state])).toEqual([['pr-qa-7-win', 'running']])
+      expect(world.files.get('pr-qa-7-win.json')).toEqual(stored(winLease(7, SELF, 1, DEFAULT_AUDIO)))
+    } finally {
+      rmSync(root, {recursive: true, force: true})
+    }
+  })
+
+  test('vm restart --mic of a stopped win clone with the real win guest sync starts the clone and records the new mic', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'vm-restart-win-'))
+    try {
+      const fake = fakeWinDeps({root, vms: [fakeVm({name: 'pr-qa-7-win', state: 'stopped'})]})
+      const win = createWinPlatform(fake.deps)
+      const quietGuest = quietWinPlatform(win.hypervisor).guest
+      const world = winUpShell([stored(winLease(7, SELF, 1, DEFAULT_AUDIO))], [{slot: 1, vm: 'pr-qa-7-win', owner: SELF}], NO_PULL_DIR)
+      await quiet(() => restart(quietWinPlatform(win.hypervisor, {guest: {...quietGuest, sync: win.guest.sync}}), WIN_7, {window: false, mic: 'none'}, AS_SELF, WIN_DEFAULT, world.shell))
+      expect(fake.prlctl.vms().map(vm => [vm.name, vm.state])).toEqual([['pr-qa-7-win', 'running']])
+      expect(world.files.get('pr-qa-7-win.json')).toEqual(stored(winLease(7, SELF, 1, {...DEFAULT_AUDIO, mic: 'none'})))
+      expect(fake.lines.err.filter(line => line.startsWith('vm: could not flush the disk cache of pr-qa-7-win'))).toHaveLength(1)
+    } finally {
+      rmSync(root, {recursive: true, force: true})
+    }
+  })
+
+  test('vm restart win of a clone whose lease has --mic host keeps the host microphone and restarts it', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'vm-restart-win-'))
+    try {
+      const fake = fakeWinDeps({root, vms: [winCloneWithHostMic()]})
+      const win = createWinPlatform(fake.deps)
+      const world = winUpShell([stored(winLease(7, SELF, 1, HOST_MIC))], [{slot: 1, vm: 'pr-qa-7-win', owner: SELF}], NO_PULL_DIR)
+      await quiet(() => restart(quietWinPlatform(win.hypervisor), WIN_7, {window: false}, AS_SELF, WIN_DEFAULT, world.shell))
+      expect(fake.prlctl.vms().map(vm => [vm.name, vm.state, hostInputOf(vm)])).toEqual([['pr-qa-7-win', 'running', true]])
+    } finally {
+      rmSync(root, {recursive: true, force: true})
+    }
+  })
+
+  test('vm restart --mic none of a win clone that runs with the host microphone disconnects it and restarts the clone', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'vm-restart-win-'))
+    try {
+      const fake = fakeWinDeps({root, vms: [winCloneWithHostMic()]})
+      const win = createWinPlatform(fake.deps)
+      const world = winUpShell([stored(winLease(7, SELF, 1, HOST_MIC))], [{slot: 1, vm: 'pr-qa-7-win', owner: SELF}], NO_PULL_DIR)
+      await quiet(() => restart(quietWinPlatform(win.hypervisor), WIN_7, {window: false, mic: 'none'}, AS_SELF, WIN_DEFAULT, world.shell))
+      expect(fake.prlctl.vms().map(vm => [vm.name, vm.state, hostInputOf(vm)])).toEqual([['pr-qa-7-win', 'running', false]])
+      expect(world.files.get('pr-qa-7-win.json')).toEqual(stored(winLease(7, SELF, 1, {...HOST_MIC, mic: 'none'})))
+    } finally {
+      rmSync(root, {recursive: true, force: true})
+    }
+  })
+
+  test('vm restart --mic whose sync throws restores the microphone the VM booted with and boots nothing', async () => {
+    const memory = createMemoryHypervisor({'pr-qa-7-win': 'stopped'})
+    const world = winUpShell([stored(winLease(7, SELF, 1, NO_MIC))], [{slot: 1, vm: 'pr-qa-7-win', owner: SELF}], NO_PULL_DIR)
+    const quietGuest = quietWinPlatform(memory.hypervisor).guest
+    const failingSync = () => {
+      throw new VmError('the guest did not answer', EXIT.unavailable)
+    }
+    const error = await rejectionOf(() => quiet(() => restart(quietWinPlatform(memory.hypervisor, {guest: {...quietGuest, sync: failingSync}}), WIN_7, {window: false, mic: 'loopback'}, AS_SELF, WIN_DEFAULT, world.shell)))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(world.shell.store.read().map(entry => (entry.kind === 'known' ? entry.lease.audio : undefined))).toEqual([NO_MIC])
+    expect(memory.table.get('pr-qa-7-win')).toBe('stopped')
+  })
+
+  test('vm restart win of a VM with no lease takes its slot from the slot record', async () => {
+    const memory = createMemoryHypervisor({'pr-qa-base-win-2': 'stopped', 'pr-qa-7-win': 'stopped'})
+    const world = winUpShell([], [{slot: 2, vm: 'pr-qa-7-win'}], NO_PULL_DIR)
+    await quiet(() => restart(quietWinPlatform(memory.hypervisor), WIN_7, {window: false}, AS_SELF, WIN_DEFAULT, world.shell, {kind: 'licensed', count: 2}))
+    expect(world.files.get('pr-qa-7-win.json')).toEqual(stored(winLease(7, SELF, 2, DEFAULT_AUDIO)))
+    expect(memory.table.get('pr-qa-7-win')).toBe('running')
+  })
+
+  test('vm restart win of a VM with no lease and no slot record exits 66 and boots nothing', async () => {
+    const memory = createMemoryHypervisor({'pr-qa-7-win': 'stopped'})
+    const world = winUpShell([], [], NO_PULL_DIR)
+    const error = await rejectionOf(() => restart(quietWinPlatform(memory.hypervisor), WIN_7, {window: false}, AS_SELF, WIN_DEFAULT, world.shell))
+    expect(error.exitCode).toBe(EXIT.noInput)
+    expect(memory.table.get('pr-qa-7-win')).toBe('stopped')
+  })
+
+  test('vm restart win admits a stopped clone against the licensed capacity, not one slot', async () => {
+    const memory = createMemoryHypervisor({'pr-qa-8-win': 'running', 'pr-qa-7-win': 'stopped'})
+    const leases = [stored(winLease(8, OTHER, 1)), stored(winLease(7, SELF, 2))]
+    const slots: Slot[] = [{slot: 1, vm: 'pr-qa-8-win', owner: OTHER}, {slot: 2, vm: 'pr-qa-7-win', owner: SELF}]
+    const world = winUpShell(leases, slots, NO_PULL_DIR)
+    await quiet(() => restart(quietWinPlatform(memory.hypervisor), WIN_7, {window: false}, AS_SELF, WIN_DEFAULT, world.shell, {kind: 'licensed', count: 2}))
+    expect(memory.table.get('pr-qa-7-win')).toBe('running')
+  })
+
+  test('vm up win with no license prints the activation note and the image line of its base', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        const memory = createMemoryHypervisor({'pr-qa-base-win-1': 'stopped'})
+        const platform = quietWinPlatform(memory.hypervisor, {activation: () => false, imageVersions: base => (base === 'pr-qa-base-win-1' ? 'pwsh 7.5.1, git 2.49.0' : undefined)})
+        const world = winUpShell([], [], pullDir)
+        const errors = spyOn(console, 'error').mockImplementation(() => {})
+        try {
+          const lines = await captured('log', () => up(platform, WIN_7, worktree, HEADLESS, AS_SELF, WIN_DEFAULT, world.shell))
+          expect(lines).toContain('image: pwsh 7.5.1, git 2.49.0')
+          expect(errors.mock.calls.map(call => String(call[0]))).toContain('Windows is not activated')
+        } finally {
+          errors.mockRestore()
+        }
+      })
+    )
+  })
+
+  test('vm up win says the activation is unknown when the guest cannot answer, and keeps the clone', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        const memory = createMemoryHypervisor({'pr-qa-base-win-1': 'stopped'})
+        const platform = quietWinPlatform(memory.hypervisor, {activation: () => undefined})
+        const errors = spyOn(console, 'error').mockImplementation(() => {})
+        try {
+          await quiet(() => up(platform, WIN_7, worktree, HEADLESS, AS_SELF, WIN_DEFAULT, winUpShell([], [], pullDir).shell))
+          const printed = errors.mock.calls.map(call => String(call[0]))
+          expect(printed).toContain('Windows activation is unknown')
+          expect(printed).not.toContain('Windows is not activated')
+          expect(memory.table.get('pr-qa-7-win')).toBe('running')
+        } finally {
+          errors.mockRestore()
+        }
+      })
+    )
+  })
+
+  test('vm up win prints no activation note when Windows is activated', async () => {
+    await withWorktree(worktree =>
+      withPullDirAsync(async pullDir => {
+        const platform = quietWinPlatform(createMemoryHypervisor({'pr-qa-base-win-1': 'stopped'}).hypervisor)
+        const errors = spyOn(console, 'error').mockImplementation(() => {})
+        try {
+          await quiet(() => up(platform, WIN_7, worktree, HEADLESS, AS_SELF, WIN_DEFAULT, winUpShell([], [], pullDir).shell))
+          expect(errors.mock.calls.map(call => String(call[0]))).not.toContain('Windows is not activated')
+        } finally {
+          errors.mockRestore()
+        }
+      })
+    )
+  })
+
+  test('vm list shows win VMs with their slot', () => {
+    const memory = createMemoryHypervisor({'pr-qa-7-win': 'running'})
+    const {vms} = collectVms(['win'], {win: memory.hypervisor}, {}, () => {})
+    const [line] = renderList(vms, [stored(winLease(7, SELF, 2))], [{slot: 2, vm: 'pr-qa-7-win', owner: SELF}], TABLE, false)
+    expect(line).toContain('pr-qa-7-win')
+    expect(line).toContain('slot 2')
+  })
+
+  test('vm exec win runs a plain command line through the guest exec', async () => {
+    const commands: string[] = []
+    const platform = quietWinPlatform(fakeHypervisor(new Map([['pr-qa-7-win', 'running']])), {
+      guest: {...untouchedPlatform.guest, exec: async (_vm, command) => (commands.push(command.commandLine), {code: 3, stdoutClosed: false}), explainExecFailure: () => undefined}
+    })
+    const code = await execute({kind: 'exec', id: WIN_7, commandLine: 'dir', target: {platform: 'win', token: 'standard'}}, {}, noProfile, platform, {...HOST, guard: () => {}})
+    expect({code, commands}).toEqual({code: 3, commands: ['dir']})
+  })
+
+  for (const target of [{platform: 'win', token: 'elevated'}, {platform: 'win', token: 'standard', script: 'setup.ps1'}] as const) {
+    test(`vm exec win with ${'script' in target ? '--script' : '--elevated'} goes through execWin with the host stdio`, async () => {
+      const requests: {vm: string; body: unknown; token: string; stdin: Uint8Array | undefined}[] = []
+      const platform = quietWinPlatform(fakeHypervisor(new Map([['pr-qa-7-win', 'running']])), {
+        execWin: async (vm, request) => {
+          requests.push({vm, body: request.body, token: request.token, stdin: request.stdin})
+          request.stdout(new TextEncoder().encode('out'))
+          return 5
+        }
+      })
+      const written: string[] = []
+      const closed: boolean[] = []
+      const openExecIo: ExecuteOptions['openExecIo'] = async () => ({
+        stdin: new TextEncoder().encode('in'),
+        stdout: bytes => void written.push(new TextDecoder().decode(bytes)),
+        stderr: () => {},
+        signal: new AbortController().signal,
+        close: () => void closed.push(true)
+      })
+      const code = await execute({kind: 'exec', id: WIN_7, commandLine: 'script' in target ? '' : 'msiexec /i x.msi', target}, {}, noProfile, platform, {...HOST, guard: () => {}, openExecIo})
+      expect(code).toBe(5)
+      expect(requests).toEqual([
+        {vm: 'pr-qa-7-win', body: 'script' in target ? {kind: 'script', name: 'setup.ps1'} : {kind: 'text', text: 'msiexec /i x.msi'}, token: target.token, stdin: new TextEncoder().encode('in')}
+      ])
+      expect({written, closed}).toEqual({written: ['out'], closed: [true]})
+    })
+  }
+
+  test('execute refuses a command whose platform differs from the platform it was given, and touches nothing', async () => {
+    const vms: FakeVms = new Map([['pr-qa-7-mac', 'stopped']])
+    const error = await rejectionOf(() => execute({kind: 'down', id: WIN_7}, {}, noProfile, quietPlatform(fakeHypervisor(vms)), HOST))
+    expect(error.exitCode).toBe(EXIT.software)
     expect([...vms]).toEqual([['pr-qa-7-mac', 'stopped']])
   })
 
-  test('up and restart refuse a win id before they name a VM', async () => {
+  test('up and restart refuse a win id on the mac platform before they name a VM', async () => {
     const platform = quietPlatform(fakeHypervisor(new Map()))
-    expect((await rejectionOf(() => up(platform, WIN_7, '/tmp', HEADLESS, {}, MAC_DEFAULT, upShell([]).shell))).exitCode).toBe(EXIT.unavailable)
-    expect((await rejectionOf(() => restart(platform, WIN_7, {window: false}, {}, MAC_DEFAULT, upShell([]).shell))).exitCode).toBe(EXIT.unavailable)
+    expect((await rejectionOf(() => up(platform, WIN_7, '/tmp', HEADLESS, {}, MAC_DEFAULT, upShell([]).shell))).exitCode).toBe(EXIT.software)
+    expect((await rejectionOf(() => restart(platform, WIN_7, {window: false}, {}, MAC_DEFAULT, upShell([]).shell))).exitCode).toBe(EXIT.software)
   })
 })
 
@@ -1312,6 +1552,33 @@ describe('vm image build', () => {
         }
       }
     ])
+  })
+})
+
+describe('vm image build win', () => {
+  const winImage = () => {
+    const world = imagePlatform({'pr-qa-base-win-1': 'stopped', 'pr-qa-base-win-2': 'stopped'})
+    return {...world, platform: {...world.platform, name: 'win' as const, capacity: {kind: 'slots' as const}}}
+  }
+  const licensed = (licenses: number): Profile => ({...DEFAULT_PROFILE, platforms: {win: {licenses}}})
+
+  test('vm image build win with an unlicensed capacity steps slot 1 only', async () => {
+    const world = winImage()
+    await quiet(() => execute({kind: 'image-build', platform: 'win', checkout: undefined}, {}, () => licensed(0), world.platform, HOST))
+    expect(world.image.booted).toEqual(['pr-qa-base-win-1'])
+  })
+
+  test('vm image build win with two licenses steps slots 1 and 2', async () => {
+    const world = winImage()
+    await quiet(() => execute({kind: 'image-build', platform: 'win', checkout: undefined}, {}, () => licensed(2), world.platform, HOST))
+    expect(world.image.booted).toEqual(['pr-qa-base-win-1', 'pr-qa-base-win-2'])
+  })
+
+  test('vm image audio win with two licenses runs the step on both slot bases and names them', async () => {
+    const world = winImage()
+    const lines = await captured('log', () => execute({kind: 'image-provision', platform: 'win'}, {}, () => licensed(2), world.platform, HOST))
+    expect(world.image.booted).toEqual(['pr-qa-base-win-1', 'pr-qa-base-win-2'])
+    expect(lines.some(line => line.startsWith('provisioned pr-qa-base-win-1, pr-qa-base-win-2'))).toBe(true)
   })
 })
 
@@ -1454,7 +1721,7 @@ const guestPulling = (bytes: string, pulled: string[] = []): IPlatform => {
   return {...noVmsPlatform, guest: {...noVmsPlatform.guest, pull}}
 }
 
-const pullCommand = (path = '/tmp/shot.png'): Extract<Command, {kind: 'pull'}> => ({kind: 'pull', id: MAC_7, path})
+const pullCommand = (path = '/tmp/shot.png'): Extract<Command, {kind: 'pull'}> => ({kind: 'pull', id: MAC_7, path, name: path.split('/').at(-1) ?? ''})
 const DAY_MS = 24 * 60 * 60 * 1000
 
 describe('execute pull', () => {

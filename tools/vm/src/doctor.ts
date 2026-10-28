@@ -34,8 +34,7 @@ function bareVms(registry: Registry): string[] {
 }
 
 function platformFacts(registry: Registry, name: PlatformName): PlatformFacts | undefined {
-  if (name === 'win') return {platform: 'win', available: false}
-  return registry.platforms.mac?.doctorFacts()
+  return registry.platforms[name]?.doctorFacts()
 }
 
 const SNAPSHOT_QUERY_TIMEOUT_MS = 10_000
@@ -70,6 +69,7 @@ export function gatherFacts(env: Record<string, string | undefined>, registry: R
     enabled: registry.enabled,
     ...(requested === undefined ? {} : {requested}),
     perPlatform,
+    unavailable: registry.unavailable,
     profile: profileStatus(resolveProfilePath(env, HOME)),
     disk: diskFacts(shell),
     legacy: {bareVms: bareVms(registry), bareLeases: bareLeases(shell.leaseDir)},

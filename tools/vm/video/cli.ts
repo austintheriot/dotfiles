@@ -10,8 +10,24 @@
 import {appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
-import {type CaptureFile, firstFrameWritten, mayStartCapture, PAUSE_FILE, RECORDER_REFUSED_EXIT} from './recording-state'
-import {keyLabel, keyParts, NOTE_MAX, parseScreenPoints, textLength, type Size, type TimelineEvent} from './core'
+import {
+  type CaptureFile,
+  firstFrameWritten,
+  keptSegments,
+  markEvent,
+  MAX_SEGMENTS,
+  mayStartCapture,
+  PAUSE_FILE,
+  pauseEvent,
+  pauseReason,
+  QUICK_DEATH_SECONDS,
+  RECORDER_REFUSED_EXIT,
+  REFUSAL,
+  STEP_PATTERN,
+  type PendingPause,
+  type RecordingSegment
+} from './recording-state'
+import {parseScreenPoints, type Size} from './core'
 
 const dir = process.env['QA_VIDEO_DIR'] ?? '/tmp/pr-review-qa/video'
 const recordingPath = join(dir, 'recording.json')
@@ -22,17 +38,14 @@ const FIRST_FRAME_TIMEOUT_MS = 20_000
 const stopRequestPath = join(dir, 'stop-requested')
 const supervisorPidPath = join(dir, 'supervisor.pid')
 const pausePath = join(dir, PAUSE_FILE)
-const MARK_SECONDS = 0.3
 const SCREEN_POINTS_QUERY = 'ObjC.import("AppKit"); const f = $.NSScreen.mainScreen.frame; `${f.size.width}x${f.size.height}`'
-const MAX_SEGMENTS = 50
-const QUICK_DEATH_SECONDS = 2
 const STOP_LOG_TIMEOUT_MS = 3000
 const STOP_LOG_PREDICATE =
   'process == "screencapture" OR process == "replayd" OR subsystem == "com.apple.screencapturekit" OR subsystem == "com.apple.coremedia"'
 const stopLogPath = (step: string, index: number) => join(dir, `step-${step}.stop${index}.log`)
 
-type Segment = {movie: string; startedAt: number; resumed?: true}
-type Pause = {at: number; reason: string}
+type Segment = RecordingSegment
+type Pause = PendingPause
 type Recording = {step: string; caption: string; startedAt: number; movie: string; segments: Segment[]; screen?: Size; stoppedAt?: number}
 
 const now = () => Date.now() / 1000
@@ -81,9 +94,9 @@ async function waitFor(condition: () => boolean, timeoutMs: number): Promise<boo
 }
 
 async function start(step: string) {
-  if (!/^[A-Za-z0-9-]+$/.test(step)) fail(`step must be letters, digits, or dashes, got '${step}'`)
+  if (!STEP_PATTERN.test(step)) fail(REFUSAL.badStep(step))
   const running = activeRecording()
-  if (running) fail(`step ${running.step} is still recording. Run stop first.`)
+  if (running) fail(REFUSAL.stillRecording(running.step))
   if (capturing()) fail('another screencapture is running in the VM')
   mkdirSync(dir, {recursive: true})
   const caption = (await Bun.stdin.text()).trim()
@@ -163,16 +176,16 @@ async function supervise() {
 }
 
 async function stop() {
-  if (!activeRecording()) fail('no recording is running')
-  if (paused()) fail('the step is paused. Run resume first, so the video ends on the outcome.')
+  if (!activeRecording()) fail(REFUSAL.noRecording)
+  if (paused()) fail(REFUSAL.stopWhilePaused)
   writeFileSync(stopRequestPath, '')
   if (!(await waitFor(() => !supervisorAlive(), 10_000))) fail('the capture supervisor did not exit within 10 s')
   Bun.spawnSync(['/usr/bin/pkill', '-INT', '-x', 'screencapture'])
   if (!(await waitFor(() => !capturing(), 30_000))) fail('screencapture did not stop within 30 s')
   const stoppedAt = now()
   const recording = readRecording()
-  const segments = recording.segments.filter(segment => existsSync(segment.movie) && statSync(segment.movie).size > 0)
-  if (segments.length === 0) fail(`no movie at ${recording.movie}`)
+  const segments = keptSegments(recording.segments, movie => (existsSync(movie) ? statSync(movie).size : undefined))
+  if (segments.length === 0) fail(REFUSAL.noMovie(recording.movie))
   writeFileSync(recordingPath, JSON.stringify({...recording, segments, stoppedAt}))
   rmSync(stopRequestPath, {force: true})
   if (segments.length > 1) console.error(`macOS stopped the capture ${segments.length - 1} time(s); the recorder resumed each time`)
@@ -181,18 +194,14 @@ async function stop() {
 }
 
 async function mark(kind: string, key: string | undefined) {
-  if (!activeRecording()) fail('no recording is running, so the mark was not logged')
-  if (paused()) fail('the recording is paused, so the mark was not logged')
+  if (!activeRecording()) fail(REFUSAL.markNoRecording)
+  if (paused()) fail(REFUSAL.markWhilePaused)
   const at = now()
-  const span = {at, endAt: at + MARK_SECONDS}
-  const note = kind === 'note' ? (await Bun.stdin.text()).trim() : ''
-  if (textLength(note) > NOTE_MAX) fail(`the note is ${textLength(note)} characters, and the video chip shows at most ${NOTE_MAX}`)
-  const event: TimelineEvent =
-    kind === 'key' && key
-      ? {kind: 'key', label: 'Pressed', text: keyLabel(key), keys: keyParts(key), ...span}
-      : kind === 'note'
-        ? {kind: 'note', label: 'Action', text: note, ...span}
-        : fail('usage: mark key <key> | mark note (text on stdin)')
+  const note = kind === 'note' ? await Bun.stdin.text() : ''
+  const marked =
+    kind === 'key' ? markEvent({kind: 'key', key: key ?? ''}, at) : kind === 'note' ? markEvent({kind: 'note', text: note}, at) : fail(REFUSAL.markUsage)
+  if (!marked.ok) fail(marked.reason)
+  const event = marked.event
   appendFileSync(timelinePath, `${JSON.stringify(event)}\n`)
   console.log(`marked ${event.label}: ${event.text}`)
 }
@@ -201,9 +210,10 @@ async function mark(kind: string, key: string | undefined) {
 // The supervisor can be mid-restart when the pause lands, so the capture is checked again after its
 // quick-death wait. A capture that will not stop means the screen is still recorded.
 async function pause() {
-  const recording = activeRecording() ?? fail('no recording is running, so there is nothing to pause')
-  const reason = (await Bun.stdin.text()).trim() || 'human sign-in'
-  if (textLength(reason) > NOTE_MAX) fail(`the reason is ${textLength(reason)} characters, and the video chip shows at most ${NOTE_MAX}`)
+  const recording = activeRecording() ?? fail(REFUSAL.pauseNoRecording)
+  const checked = pauseReason(await Bun.stdin.text())
+  if (!checked.ok) fail(checked.reason)
+  const reason = checked.reason
   if (!paused()) writeFileSync(pausePath, JSON.stringify({at: now(), reason} satisfies Pause))
   for (let check = 0; check < 2; check++) {
     Bun.spawnSync(['/usr/bin/pkill', '-INT', '-x', 'screencapture'])
@@ -215,15 +225,14 @@ async function pause() {
 }
 
 async function resume() {
-  const recording = activeRecording() ?? fail('no recording is running, so there is nothing to resume')
-  if (!paused()) fail(`step ${recording.step} is not paused`)
+  const recording = activeRecording() ?? fail(REFUSAL.resumeNoRecording)
+  if (!paused()) fail(REFUSAL.notPaused(recording.step))
   const pending = JSON.parse(readFileSync(pausePath, 'utf8')) as Pause
   const segment = await startSegment(recording.step, recording.segments.length)
   if (!segment) fail('screencapture did not start, so the step stays paused')
   const current = readRecording()
   writeFileSync(recordingPath, JSON.stringify({...current, segments: [...current.segments, {...segment, resumed: true}]}))
-  const event: TimelineEvent = {kind: 'pause', label: 'Paused', text: pending.reason, at: pending.at, endAt: segment.startedAt}
-  appendFileSync(timelinePath, `${JSON.stringify(event)}\n`)
+  appendFileSync(timelinePath, `${JSON.stringify(pauseEvent(pending, segment.startedAt))}\n`)
   rmSync(pausePath, {force: true})
   console.log(`resumed step ${recording.step}`)
 }

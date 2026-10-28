@@ -81,13 +81,14 @@ describe('enabledPlatformsFor', () => {
     expect(enabledPlatformsFor(path)).toEqual({enabled: ['mac'], invalid: {path, reason: 'not JSON'}, warnings: []})
   })
 
-  test('a profile that enables only win and a build with only a mac factory refuse win commands through platformFor', () => {
+  test('a profile that enables only win on a host without Parallels refuses win commands with 69 and names Parallels', () => {
     const registry = buildRegistry(enabledPlatformsFor(file(JSON.stringify({version: 1, platforms: {win: {}}}))).enabled, {
       mac: () => {
         throw new Error('unused')
-      }
+      },
+      win: () => ({unavailable: 'Parallels Desktop Pro is not installed'})
     })
-    expect(platformFor(registry, 'win')).toEqual({refuse: 'the win platform is not available in this build', code: EXIT.unavailable})
+    expect(platformFor(registry, 'win')).toEqual({refuse: 'Parallels Desktop Pro is not installed', code: EXIT.unavailable})
   })
 
   test('keeps the parse reason of a profile that would have enabled win', () => {
@@ -96,14 +97,14 @@ describe('enabledPlatformsFor', () => {
     expect(enabled).toEqual(['mac'])
     expect(invalid?.path).toBe(path)
     expect(invalid?.reason).toContain('platforms.win.licenses')
-    const refusal = platformFor({enabled, platforms: {}}, 'win')
+    const refusal = platformFor({enabled, platforms: {}, unavailable: {}}, 'win')
     expect('refuse' in refusal ? explainRefusal(refusal, invalid) : undefined).toBe(`the vm profile ${path} is invalid: ${invalid?.reason}`)
   })
 
   test('keeps the refusal when the profile is valid or the refusal is not about enabling', () => {
     const refusal = {refuse: 'the profile does not enable win', code: EXIT.config}
     expect(explainRefusal(refusal, undefined)).toBe('the profile does not enable win')
-    expect(explainRefusal({refuse: 'the win platform is not available in this build', code: EXIT.unavailable}, {path: '/p', reason: 'x'})).toBe('the win platform is not available in this build')
+    expect(explainRefusal({refuse: 'Parallels Desktop Pro is not installed', code: EXIT.unavailable}, {path: '/p', reason: 'x'})).toBe('Parallels Desktop Pro is not installed')
   })
 })
 

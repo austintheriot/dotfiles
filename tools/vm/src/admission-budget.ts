@@ -1,5 +1,5 @@
 import {PLATFORM_NAMES} from './naming'
-import {LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from './platform/time-bounds'
+import {LAUNCH_POLL_MS, LAUNCH_TIMEOUT_MS, PRLCTL_TIMEOUT_MS, TART_CLONE_TIMEOUT_MS, TART_DELETE_TIMEOUT_MS, TART_LIST_TIMEOUT_MS, TART_STOP_TIMEOUT_MS} from './platform/time-bounds'
 
 // One vm up checks at most this many reclaim candidates under their locks, the macOS guest limit, so its time
 // under the admission lock has a bound. A candidate that the fresh read no longer finds counts too.
@@ -12,12 +12,14 @@ export const VM_LOCK_POLL_MS = 250
 const VM_LOCK_WAITS = 2
 
 // The tart list calls of one vm up under the admission lock, outside the reclaims, the deletes, and the launch.
-// Each enabled platform lists once for the reclaim scan and once for the disk check of the clone decision.
+// Each enabled platform lists once for the reclaim scan. The host guest census of the clone decision lists Tart once
+// and Parallels once, whether or not the win platform is enabled.
 const CLAIM_LISTS = 1
 const CLONE_DECISION_LISTS = 1
 const WIN_SLOT_RELEASE_LISTS = 1
-const LISTS_PER_ENABLED_PLATFORM = 2
-export const ADMISSION_LISTS = CLAIM_LISTS + CLONE_DECISION_LISTS + WIN_SLOT_RELEASE_LISTS + LISTS_PER_ENABLED_PLATFORM * PLATFORM_NAMES.length
+const SCAN_LISTS_PER_ENABLED_PLATFORM = 1
+const CENSUS_TART_LISTS = 1
+export const ADMISSION_LISTS = CLAIM_LISTS + CLONE_DECISION_LISTS + WIN_SLOT_RELEASE_LISTS + SCAN_LISTS_PER_ENABLED_PLATFORM * PLATFORM_NAMES.length + CENSUS_TART_LISTS
 
 // A delete that tart reports as failed lists once more to see whether the VM is gone.
 const deleteMs = TART_DELETE_TIMEOUT_MS + TART_LIST_TIMEOUT_MS
@@ -25,6 +27,7 @@ const deleteMs = TART_DELETE_TIMEOUT_MS + TART_LIST_TIMEOUT_MS
 export const HOLDER_BUDGET_MS = {
   vmLockWaits: VM_LOCK_WAITS * (VM_LOCK_TIMEOUT_MS + VM_LOCK_POLL_MS),
   lists: ADMISSION_LISTS * TART_LIST_TIMEOUT_MS,
+  censusParallelsList: PRLCTL_TIMEOUT_MS,
   reclaims: RECLAIM_LIMIT * (TART_LIST_TIMEOUT_MS + TART_STOP_TIMEOUT_MS + deleteMs),
   replaceOldClone: deleteMs,
   clone: TART_CLONE_TIMEOUT_MS,

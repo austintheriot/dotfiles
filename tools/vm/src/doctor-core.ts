@@ -1,11 +1,13 @@
-import {DISK} from './admission'
+import {DISK, type WinCapacity} from './admission'
 import {EXIT} from './config'
 import {isCurrentAge, markerAgeDays} from './image/plan'
 import {MAC_STEPS, type BaseImageState, type StepPolicy} from './image/steps'
-import {MAC_BASE, notEnabledReason, unavailableReason, type PlatformName} from './naming'
+import {MAC_BASE, notEnabledReason, type PlatformName} from './naming'
 import type {ProfileStatus} from './profile-core'
+import type {VmState} from './vm-types'
 
 export const MIN_BUN = '1.2.0'
+export const MIN_PARALLELS = '27.0.3'
 
 export type MacHostFacts = {
   arch: string
@@ -23,12 +25,44 @@ export type MacHostFacts = {
   sessionStored: boolean
 }
 
-export type PlatformFacts = {platform: 'mac'; facts: MacHostFacts} | {platform: 'win'; available: false}
+// Doctor queries only a running base. not-running and busy mean it did not query: the base was not running, or an image step
+// held the base lock. unknown means it queried a running base and got no answer.
+export type WinActivation = 'activated' | 'not-activated' | 'unknown' | 'busy' | 'not-running'
+
+// not-pinned means the build pins no loopback driver, so no base can hold one.
+export type WinBaseFacts = {
+  slot: number
+  exists: boolean
+  state: VmState
+  suspendedDays: number | undefined
+  activation: WinActivation
+  isolation: {ok: true} | {ok: false; enabled: string[]}
+  loopbackDriver: 'present' | 'missing' | 'not-pinned'
+}
+
+// Why vm cannot confirm the pf rules. no-root: this process cannot read pf. not-loaded: pf answered, and the rules are
+// not there or not current.
+
+// A source that failed to read carries its error, so one failed row names the cause and no row guesses a value.
+export type Readable<Value> = Value | {error: string}
+
+export type WinHostFacts = {
+  parallels: Readable<{version: string; edition: 'pro' | 'business' | 'standard' | 'missing'}>
+  bases: Readable<readonly WinBaseFacts[]>
+  capacity: WinCapacity
+  tools: Readable<{built: boolean; stale: boolean}>
+}
+
+const failedRead = <Value extends object | boolean>(value: Readable<Value>): value is {error: string} => typeof value === 'object' && 'error' in value
+
+export type PlatformFacts = {platform: 'mac'; facts: MacHostFacts} | {platform: 'win'; facts: WinHostFacts}
 
 export type DoctorFacts = {
   enabled: readonly PlatformName[]
   requested?: PlatformName
   perPlatform: Partial<Record<PlatformName, PlatformFacts>>
+  // Why this host cannot run an enabled platform, such as a missing hypervisor.
+  unavailable: Partial<Record<PlatformName, string>>
   profile: ProfileStatus
   disk: {freeBytes: number} | {error: string}
   legacy: {bareVms: readonly string[]; bareLeases: readonly string[]}
@@ -131,9 +165,69 @@ function macChecks(facts: MacHostFacts, now: Date): Check[] {
   ]
 }
 
-function platformChecks(name: PlatformName, facts: PlatformFacts | undefined, now: Date): Check[] {
+function parallelsChecks(parallels: Extract<WinHostFacts['parallels'], {version: string}>): Check[] {
+  const missing = parallels.edition === 'missing'
+  const upgrade = `upgrade to Parallels Desktop Pro or Business ${MIN_PARALLELS} or later (the Standard edition has no prlctl automation)`
+  return [
+    check('Parallels version', !missing && !bunTooOld(parallels.version, MIN_PARALLELS), missing ? 'Parallels Desktop not found' : `${parallels.version} (needs ${MIN_PARALLELS} or later)`, `upgrade Parallels Desktop to ${MIN_PARALLELS} or later`, EXIT.unavailable),
+    check('Parallels edition', parallels.edition === 'pro' || parallels.edition === 'business', missing ? 'Parallels Desktop not found' : parallels.edition, upgrade, EXIT.unavailable)
+  ]
+}
+
+const ACTIVATION_DETAIL: Record<WinActivation, string> = {
+  activated: 'activated',
+  'not-activated': 'not activated',
+  unknown: 'could not read the activation state',
+  busy: 'not checked: an image step holds the base',
+  'not-running': 'not checked: base not running'
+}
+
+function activationCheck(base: WinBaseFacts, capacity: WinCapacity): Check {
+  const name = `activation of win base ${base.slot}`
+  const detail = ACTIVATION_DETAIL[base.activation]
+  const fix = 'activate Windows in the base by hand, then run vm doctor again'
+  if (capacity.kind === 'unlicensed') return {name, ok: true, detail: `${detail} (the profile has no Windows licenses, so vm runs unlicensed)`, fix}
+  if (base.activation === 'busy') return {name, ok: true, detail, fix: 'run vm doctor again when the image step finishes'}
+  if (base.activation === 'not-running') return {name, ok: true, detail, fix: 'start the base, then run vm doctor again'}
+  return check(name, base.activation === 'activated', detail, fix, EXIT.noInput)
+}
+
+function loopbackCheck(base: WinBaseFacts): Check {
+  const name = `loopback driver in win base ${base.slot}`
+  const fix = 'vm image audio win'
+  if (base.loopbackDriver === 'not-pinned') return {name, ok: true, detail: 'no loopback driver is chosen yet, so --mic loopback has no device to use', fix}
+  return check(name, base.loopbackDriver === 'present', base.loopbackDriver === 'present' ? 'installed' : 'the audio step has not installed the driver', fix, EXIT.noInput)
+}
+
+function winBaseChecks(base: WinBaseFacts, capacity: WinCapacity): Check[] {
+  const name = `win base ${base.slot}`
+  if (!base.exists) return [check(name, false, 'not found', 'vm image build win', EXIT.noInput)]
+  const age = base.state === 'suspended' && base.suspendedDays !== undefined ? `, suspended ${base.suspendedDays} days` : ''
+  return [
+    {name, ok: true, detail: `${base.state}${age}`, fix: 'vm image build win'},
+    check(`isolation of ${name}`, base.isolation.ok, base.isolation.ok ? 'no host sharing is on' : `on: ${base.isolation.enabled.join(', ')}`, 'vm image build win', EXIT.config),
+    activationCheck(base, capacity),
+    loopbackCheck(base)
+  ]
+}
+
+const readError = (name: string, what: string, error: string): Check => check(name, false, `could not read ${what}: ${error}`, 'fix the error, then run vm doctor again', EXIT.unavailable)
+
+export function winChecks(facts: WinHostFacts): Check[] {
+  const {parallels, tools, bases} = facts
+  return [
+    ...(failedRead(parallels) ? [readError('Parallels', 'the Parallels version and edition', parallels.error)] : parallelsChecks(parallels)),
+    failedRead(tools)
+      ? readError('guest tools', 'the guest tools state', tools.error)
+      : check('guest tools', tools.built && !tools.stale, !tools.built ? 'not built' : tools.stale ? 'built from older sources' : 'built', 'vm image build win', EXIT.noInput),
+    ...(failedRead(bases) ? [readError('win bases', 'the list of VMs from prlctl', bases.error)] : bases.flatMap(base => winBaseChecks(base, facts.capacity)))
+  ]
+}
+
+function platformChecks(name: PlatformName, facts: PlatformFacts | undefined, unavailable: string | undefined, now: Date): Check[] {
   if (facts?.platform === 'mac') return macChecks(facts.facts, now)
-  return [check(name, false, unavailableReason(name), `use a vm build that includes ${name}`, EXIT.unavailable)]
+  if (facts?.platform === 'win') return winChecks(facts.facts)
+  return [check(name, false, unavailable ?? `vm built no ${name} platform`, 'install what the detail names, then run vm doctor again', EXIT.unavailable)]
 }
 
 function legacyChecks(legacy: DoctorFacts['legacy']): Check[] {
@@ -169,7 +263,7 @@ export function diagnose(facts: DoctorFacts, now: Date): Check[] {
   const checked = requested === undefined ? facts.enabled : [requested]
   return [
     profileCheck(facts.profile),
-    ...checked.flatMap(name => platformChecks(name, facts.perPlatform[name], now)),
+    ...checked.flatMap(name => platformChecks(name, facts.perPlatform[name], facts.unavailable[name], now)),
     diskCheck(facts.disk),
     snapshotCheck(facts.snapshots),
     ...legacyChecks(facts.legacy)

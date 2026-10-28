@@ -205,11 +205,11 @@ export const legacyLeasesToRelease = (id: VmId, leases: readonly StoredLease[], 
 
 export const withMic = (lease: Lease, mic: Audio['mic'] | undefined): Lease => (mic === undefined ? lease : {...lease, audio: {...lease.audio, mic}})
 
-// Restart keeps the audio the VM booted with, which only the v2 lease records.
-export function restartLease(id: VmId, leases: readonly StoredLease[], owner: Owner | undefined, fallback: LeaseRequest): Lease {
+// Restart keeps the audio the VM booted with, which only the v2 lease records. fallback runs only when no lease names the VM.
+export function restartLease(id: VmId, leases: readonly StoredLease[], owner: Owner | undefined, fallback: () => LeaseRequest): Lease {
   const known = leases.flatMap(stored => (stored.kind === 'known' && sameVmId(stored.id, id) ? [stored] : []))
   const chosen = known.find(stored => stored.file === leaseFile(id)) ?? known[0]
-  return withOwner(chosen === undefined ? fallback : chosen.lease, owner)
+  return withOwner(chosen === undefined ? fallback() : chosen.lease, owner)
 }
 
 type IdentifiedVm = {vm: HypervisorVm; id: VmId}

@@ -174,15 +174,31 @@ describe('parseArgs', () => {
     expect((await exit(['pull', '7', '/tmp/a', 'mac'])).code).toBe(64)
   })
 
-  test('pull keeps the VM path and refuses a file name that is unsafe on the host', async () => {
-    expect(await run(['pull', '7', 'mac', '/tmp/pr-review-qa/shot.png'])).toEqual({kind: 'pull', id: {pr: 7, platform: 'mac'}, path: '/tmp/pr-review-qa/shot.png'})
+  test('pull keeps the VM path, names the host file after its last segment, and refuses a file name that is unsafe on the host', async () => {
+    expect(await run(['pull', '7', 'mac', '/tmp/pr-review-qa/shot.png'])).toEqual({kind: 'pull', id: {pr: 7, platform: 'mac'}, path: '/tmp/pr-review-qa/shot.png', name: 'shot.png'})
     expect((await exit(['pull', '7', 'mac', '/tmp/.hidden'])).stderr).toContain("refusing file name '.hidden'")
+  })
+
+  test('pull on win splits the VM path on backslashes and slashes', async () => {
+    expect(await run(['pull', '7', 'win', 'C:\\Users\\qa\\shot.png'])).toEqual({kind: 'pull', id: {pr: 7, platform: 'win'}, path: 'C:\\Users\\qa\\shot.png', name: 'shot.png'})
+    expect(await run(['pull', '7', 'win', 'C:/Users/qa/shot.png'])).toMatchObject({name: 'shot.png'})
+    expect((await exit(['pull', '7', 'win', 'C:\\Users\\.hidden'])).stderr).toContain("refusing file name '.hidden'")
+  })
+
+  test('pull on mac keeps a backslash as part of the file name, so the name stays what the guest calls the file', async () => {
+    expect((await exit(['pull', '7', 'mac', '/tmp/a\\b.png'])).stderr).toContain("refusing file name 'a\\b.png'")
   })
 
   test('pull --to exits 64 and says where the file lands and that the caller copies it from there', async () => {
     const parsed = await exit(['pull', '7', 'mac', '/tmp/shot.png', '--to', 'qa/agents/run/unit'])
     expect(parsed.code).toBe(64)
     expect(parsed.stderr).toContain('vm pull has no --to. It writes the file to /Users/qa/Library/Caches/vm/drop/pr-qa-7-mac/shot.png. Copy it from there')
+  })
+
+  test('pull --to on win names the file after the last backslash segment', async () => {
+    const parsed = await exit(['pull', '7', 'win', 'C:\\Windows\\win.ini', '--to', 'qa'])
+    expect(parsed.code).toBe(64)
+    expect(parsed.stderr).toContain('It writes the file to /Users/qa/Library/Caches/vm/drop/pr-qa-7-win/win.ini.')
   })
 
   test('pull help does not offer --to', async () => {
@@ -267,6 +283,11 @@ describe('parseArgs', () => {
     expect(await run(['list', '--json'])).toEqual({kind: 'list', json: true})
     expect(await run(['doctor'])).toEqual({kind: 'doctor'})
     expect(await run(['doctor', 'win'])).toEqual({kind: 'doctor', platform: 'win'})
+  })
+
+  test('setup network takes no arguments', async () => {
+    expect(await run(['setup', 'network'])).toEqual({kind: 'setup-network'})
+    expect((await exit(['setup', 'network', 'win'])).code).toBe(64)
   })
 
   test('doctor refuses a platform that is neither mac nor win', async () => {

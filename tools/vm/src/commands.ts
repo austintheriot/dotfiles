@@ -2,8 +2,8 @@ import {existsSync, readdirSync} from 'node:fs'
 import {basename, join, resolve} from 'node:path'
 import type {Command} from './args'
 import {dropRootFor, EXIT, fontsDir, PULL_DIR, VIDEO_DIR} from './config'
-import {hardFloorDecision, parseCapacity, type WinCapacity} from './admission'
-import {baseName, LEGACY_BASE, legacyVmName, PLATFORM_NAMES, recordOutput, unavailableReason, vmName, type PlatformName, type StepName, type VmId} from './naming'
+import {hardFloorDecision, parseCapacity, slotCount, type WinCapacity} from './admission'
+import {baseName, LEGACY_BASE, legacyVmName, PLATFORM_NAMES, recordOutput, vmName, type PlatformName, type StepName, type VmId} from './naming'
 import {baseMigration} from './base-migration'
 import {planImageBuild} from './image/plan'
 import type {StepPolicy} from './image/steps'
@@ -21,19 +21,22 @@ import {
   holdingsOf,
   type Holdings,
   prepareLease,
-  processTable,
   type Ledger,
   type LeaseShell,
+  type ParallelsHost,
   type Placement,
   type UpRequest,
   type UpShell
 } from './leases'
-import type {Hypervisors, IHypervisor, ImageProfile, ImageRequest, IPlatform} from './platform/types'
+import {processTable} from './process-table'
+import {isWinPlatform, type ExecIo, type Hypervisors, type IHypervisor, type ImageProfile, type ImageRequest, type IPlatform, type IWinPlatform} from './platform/types'
+import type {ExecTarget} from './args'
 import {onTeardownSignal, type TeardownSignal} from './signals'
 import {FILE_SLOTS, type ISlotStore} from './slots'
+import type {Slot} from './admission'
 import {describeRelease, releaseSummary, teardownPlan, type Release} from './teardown'
 import {applyTeardown, releaseHeld, type TeardownFailure} from './teardown-shell'
-import {hypervisorOf} from './platform/registry'
+import {enabledHypervisors, hypervisorOf, type Registry} from './platform/registry'
 import {profileFor, type PlatformProfile, type Profile} from './profile-core'
 import {errorText, VmError} from './errors'
 import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn, type Runner} from './proc'
@@ -62,8 +65,14 @@ function installFonts(vm: string, worktree: string, fonts: PlatformProfile['font
   }
 }
 
-// A VM with no lease left behind no record of its audio, so restart gives it the vm up default.
-const macRequest = (pr: number): LeaseRequest => ({platform: 'mac', pr, audio: DEFAULT_AUDIO})
+// A VM with no lease left behind no record of its audio, so restart gives it the vm up default. A Windows VM also needs
+// its slot, which only the slot record still names.
+function restartFallback(id: VmId, vm: string, slots: readonly Slot[]): LeaseRequest {
+  if (id.platform === 'mac') return {platform: 'mac', pr: id.pr, audio: DEFAULT_AUDIO}
+  const slot = slots.find(record => record.vm === vm)?.slot
+  if (slot === undefined) throw new VmError(`${vm} has no lease and no Windows slot record, so vm cannot tell which base it came from. Run vm down ${id.pr} ${id.platform}, then vm up`, EXIT.noInput)
+  return {platform: 'win', pr: id.pr, slot, audio: DEFAULT_AUDIO}
+}
 
 const placementFor = (platform: IPlatform, winCapacity: WinCapacity): Placement => ({
   capacity: platform.capacity,
@@ -80,8 +89,17 @@ async function takeLease(vm: string, request: UpRequest, env: Env, hypervisors: 
   }
 }
 
-function requireMac(id: VmId, verb: string): void {
-  if (id.platform !== 'mac') throw new VmError(`vm ${verb} on ${id.platform} is not available in this build`, EXIT.unavailable)
+// main.ts picks the platform from the command, so a mismatch is a bug in vm, and it must never reach a VM of the other platform.
+function requireSamePlatform(platform: PlatformName, id: VmId, verb: string): void {
+  if (id.platform !== platform) throw new VmError(`vm ${verb} got a ${id.platform} VM with the ${platform} platform, which is a bug in vm`, EXIT.software)
+}
+
+function reportWinImage(platform: IWinPlatform, vm: string, slot: number): void {
+  const activated = platform.activation(vm)
+  if (activated === undefined) console.error('Windows activation is unknown')
+  else if (!activated) console.error('Windows is not activated')
+  const versions = platform.imageVersions(baseName('win', slot))
+  console.log(`image: ${versions ?? 'unknown: the base has no provision marker'}`)
 }
 
 export async function up(
@@ -95,7 +113,7 @@ export async function up(
   winCapacity: WinCapacity = {kind: 'unlicensed'},
   hypervisors: Hypervisors = hypervisorOf(platform)
 ): Promise<void> {
-  requireMac(id, 'up')
+  requireSamePlatform(platform.name, id, 'up')
   // The font copy opens its source after a chdir into the pinned fonts directory, so a relative path would resolve there.
   const worktree = resolve(worktreeArgument)
   const vm = vmName(id)
@@ -112,7 +130,7 @@ export async function up(
   })
   const {checkpoint} = shell.signals
   try {
-    await takeLease(vm, {platform: id.platform, pr: id.pr, audio: options.audio, window: options.window}, env, hypervisors, placementFor(platform, winCapacity), shell, ledger)
+    const taken = await takeLease(vm, {platform: id.platform, pr: id.pr, audio: options.audio, window: options.window}, env, hypervisors, placementFor(platform, winCapacity), shell, ledger)
     await checkpoint()
     const inbox = createInbox(vm, shell.pullDir)
     ledger.record(held => holdingInbox(held, inbox, join(shell.pullDir, vm)))
@@ -125,6 +143,7 @@ export async function up(
     await checkpoint()
     console.log(`${vm} up, worktree copied to ~/wt`)
     platform.guest.prepare(vm, guestSetup(profile, true, options.audio))
+    if (isWinPlatform(platform) && taken.kind === 'known' && taken.lease.platform === 'win') reportWinImage(platform, vm, taken.lease.slot)
     await checkpoint()
   } catch (error) {
     // A terminal Ctrl-C reaches the step's child too, so the step fails before the event loop delivers the signal.
@@ -145,7 +164,9 @@ function refuseOldBase(vms: readonly HypervisorVm[]): void {
     throw new VmError(`only the old base name ${LEGACY_BASE} exists. Run vm image build mac, or run this command, then retry:\n${migration.command}`, EXIT.noInput)
 }
 
+// A Windows base is per slot, and admission picks the slot later, so the Windows clone refuses a running base itself.
 function requireUsableBase(hypervisor: IHypervisor, platform: PlatformName): void {
+  if (platform === 'win') return
   const vms = hypervisor.listVms()
   refuseOldBase(vms)
   const base = baseName(platform)
@@ -176,7 +197,7 @@ function readOwnershipOrRefuse(vm: string, env: Env, hypervisor: IHypervisor, sh
 
 type RenewedLease = {owner: Owner | undefined; vm: string; audio: Audio; booted: Lease}
 
-function renewLease(id: VmId, mic: Audio['mic'] | undefined, env: Env, hypervisor: IHypervisor, shell: LeaseShell): RenewedLease {
+function renewLease(id: VmId, mic: Audio['mic'] | undefined, env: Env, hypervisor: IHypervisor, shell: LeaseShell & {slots: ISlotStore}): RenewedLease {
   const {vms, leases, caller} = readOwnershipOrRefuse(vmName(id), env, hypervisor, shell)
   const plan = planRestart(id, vms, leases, caller.table, caller.owner)
   if (plan.kind === 'missing') {
@@ -184,7 +205,7 @@ function renewLease(id: VmId, mic: Audio['mic'] | undefined, env: Env, hyperviso
     throw new VmError(`${plan.vm} does not exist; run vm up ${id.pr} ${id.platform} <worktree>${bare === undefined ? '' : `. ${bareVmHint(bare)}`}`, EXIT.noInput)
   }
   if (plan.kind === 'refused') throw new VmError(`refusing ${plan.vm}: ${plan.reason}`, EXIT.inUse)
-  const booted = restartLease(id, leases, caller.owner, macRequest(id.pr))
+  const booted = restartLease(id, leases, caller.owner, () => restartFallback(id, plan.vm, shell.slots.read()))
   const lease = withMic(booted, mic)
   shell.store.write(lease)
   return {owner: caller.owner, vm: plan.vm, audio: lease.audio, booted}
@@ -209,17 +230,18 @@ export async function restart(
   env: Env,
   profile: PlatformProfile,
   shell: UpShell,
+  winCapacity: WinCapacity = {kind: 'unlicensed'},
   hypervisors: Hypervisors = hypervisorOf(platform)
 ): Promise<void> {
-  requireMac(id, 'restart')
+  requireSamePlatform(platform.name, id, 'restart')
   const {hypervisor} = platform
   const renewed = shell.lock.hold(id, () => renewLease(id, options.mic, env, hypervisor, shell))
   const {owner, vm, audio} = renewed
-  platform.guest.sync(vm)
   try {
+    platform.guest.sync(vm)
     await shell.admission(async () => {
-      admitRelaunch(id, vm, owner, {capacity: platform.capacity}, hypervisors, shell)
-      relaunch(hypervisor, vm, options.window)
+      admitRelaunch(id, vm, owner, {capacity: platform.capacity, winCapacity}, hypervisors, shell)
+      relaunch(hypervisor, vm, {window: options.window, network: 'isolated', mic: audio.mic})
     })
   } catch (error) {
     restoreBootedAudio(id, renewed, shell)
@@ -230,11 +252,11 @@ export async function restart(
   platform.guest.prepare(vm, guestSetup(profile, false, audio))
 }
 
-function relaunch(hypervisor: IHypervisor, vm: string, window: boolean): void {
+function relaunch(hypervisor: IHypervisor, vm: string, launch: Parameters<IHypervisor['launch']>[1]): void {
   const stop = hypervisor.stop(vm)
   const stopped = confirmStopped(vm, hypervisor.listVms(), stop)
   if (!stopped.ok) throw new VmError(`could not restart ${vm}: ${stopped.reason}`, EXIT.unavailable)
-  hypervisor.launch(vm, {window, network: 'isolated'})
+  hypervisor.launch(vm, launch)
 }
 
 type DownShell = LeaseShell & {slots: ISlotStore; pullDir: string}
@@ -243,7 +265,6 @@ const DOWN_SHELL: DownShell = {...FILE_SHELL, slots: FILE_SLOTS, pullDir: PULL_D
 
 // The owner check and the release run under one lock, so no other command of this vm takes the lease between them.
 export function down(hypervisor: IHypervisor, id: VmId, env: Env, shell: DownShell = DOWN_SHELL): void {
-  requireMac(id, 'down')
   shell.lock.hold(id, () => {
     const {leases: checked, caller} = guardOwner(id, env, shell)
     const vms = hypervisor.listVms()
@@ -258,13 +279,13 @@ export function down(hypervisor: IHypervisor, id: VmId, env: Env, shell: DownShe
   })
 }
 
-type PullRequest = {path: string; home: string; now: Date}
+type PullRequest = {path: string; name: string; home: string; now: Date}
 
 const vmOf = (platform: IPlatform, id: VmId): string => (id.platform === 'mac' ? resolveVm(id, platform.hypervisor.listVms()) : vmName(id))
 
 function pull(platform: IPlatform, id: VmId, request: PullRequest): void {
   const {path, home, now} = request
-  const name = requireFileName(basename(path))
+  const name = requireFileName(request.name)
   const vm = vmOf(platform, id)
   const target = pullTarget({dropRoot: dropRootFor(home), vm, name})
   pruneDrop(home, now)
@@ -341,14 +362,14 @@ function recordStop(platform: IPlatform, id: VmId, vm: string, home: string): nu
 export type CollectedVms = {vms: HypervisorVm[]; allFailed: boolean}
 
 // A platform whose list fails is skipped, so one broken hypervisor does not hide the VMs of the others. An enabled platform
-// that this build has no hypervisor for counts as failed. When every enabled platform fails, the caller reports an error,
+// that this host cannot run counts as failed, with its reason. When every enabled platform fails, the caller reports an error,
 // because an empty list would read as "no VMs".
-export function collectVms(enabled: readonly PlatformName[], hypervisors: Hypervisors, warn: (message: string) => void): CollectedVms {
+export function collectVms(enabled: readonly PlatformName[], hypervisors: Hypervisors, unavailable: Partial<Record<PlatformName, string>>, warn: (message: string) => void): CollectedVms {
   let failed = 0
   const vms = PLATFORM_NAMES.filter(platform => enabled.includes(platform)).flatMap(platform => {
     const hypervisor = hypervisors[platform]
     try {
-      if (hypervisor === undefined) throw new VmError(unavailableReason(platform), EXIT.unavailable)
+      if (hypervisor === undefined) throw new VmError(unavailable[platform] ?? `vm built no ${platform} platform`, EXIT.unavailable)
       return hypervisor.listVms()
     } catch (error) {
       failed += 1
@@ -359,8 +380,8 @@ export function collectVms(enabled: readonly PlatformName[], hypervisors: Hyperv
   return {vms, allFailed: enabled.length > 0 && failed === enabled.length}
 }
 
-export function listVms(enabled: readonly PlatformName[], hypervisors: Hypervisors, json: boolean): void {
-  const {vms, allFailed} = collectVms(enabled, hypervisors, message => console.error(`WARNING: ${message}`))
+export function listVms(registry: Registry, json: boolean): void {
+  const {vms, allFailed} = collectVms(registry.enabled, enabledHypervisors(registry), registry.unavailable, message => console.error(`WARNING: ${message}`))
   if (allFailed) throw new VmError('vm list could not read the VM list of any platform', EXIT.unavailable)
   renderList(vms, FILE_LEASES.read(), FILE_SLOTS.read(), processTable(), json).forEach(line => console.log(line))
 }
@@ -375,8 +396,21 @@ async function exec(platform: IPlatform, id: VmId, commandLine: string): Promise
   return result.code
 }
 
-// doctor and list read every enabled platform, so they never run through one platform's commands.
-export type VmCommand = Exclude<Command, {kind: 'doctor'} | {kind: 'list'}>
+// A plain command line runs through the guest exec, as on mac. The admin token and an inbox script exist only on Windows.
+async function execOnWin(platform: IPlatform, id: VmId, commandLine: string, target: Extract<ExecTarget, {platform: 'win'}>, openExecIo: OpenExecIo): Promise<number> {
+  if (target.token === 'standard' && target.script === undefined) return exec(platform, id, commandLine)
+  if (!isWinPlatform(platform)) throw new VmError(`vm exec got a win VM with the ${platform.name} platform, which is a bug in vm`, EXIT.software)
+  const io = await openExecIo(hostStdinCarriesData())
+  try {
+    const body = target.script === undefined ? {kind: 'text' as const, text: commandLine} : {kind: 'script' as const, name: target.script}
+    return await platform.execWin(vmName(id), {body, token: target.token, stdin: io.stdin, stdout: io.stdout, stderr: io.stderr, signal: io.signal})
+  } finally {
+    io.close()
+  }
+}
+
+// doctor and list read every enabled platform, and setup-network changes only the host, so none of them runs through one platform's commands.
+export type VmCommand = Exclude<Command, {kind: 'doctor'} | {kind: 'list'} | {kind: 'setup-network'}>
 
 const imageProfile = (profile: PlatformProfile): ImageProfile => ({
   mediaOrigins: profile.chrome.mediaOrigins,
@@ -397,26 +431,33 @@ function renameOldBase(hypervisor: IHypervisor): void {
   console.log(`renamed ${migration.from} to ${migration.to}`)
 }
 
-async function imageBuild(platform: IPlatform, request: ImageRequest): Promise<void> {
-  renameOldBase(platform.hypervisor)
+// Each Windows license is one slot with its own base, so an image change reaches every slot a vm up can pick.
+const imageBases = (platform: PlatformName, winCapacity: WinCapacity): string[] =>
+  platform === 'mac' ? [baseName('mac')] : Array.from({length: slotCount(winCapacity)}, (_, index) => baseName('win', index + 1))
+
+async function imageBuild(platform: IPlatform, request: ImageRequest, winCapacity: WinCapacity): Promise<void> {
+  if (platform.name === 'mac') renameOldBase(platform.hypervisor)
   const {steps} = platform.image
-  await platform.image.session(baseName(platform.name), request, async session => {
-    const facts = session.facts()
-    const plan = planImageBuild(steps, facts.markers, facts.inputs, {checkout: facts.checkout, now: new Date()})
-    plan.skipped.forEach(skip => console.log(`skipping ${skip.step}: ${skip.reason}`))
-    for (const step of plan.run) {
-      console.log(`==> vm image ${step}`)
-      await session.run(step)
-    }
-  })
+  for (const base of imageBases(platform.name, winCapacity)) {
+    if (platform.name === 'win') console.log(`==> ${base}`)
+    await platform.image.session(base, request, async session => {
+      const facts = session.facts()
+      const plan = planImageBuild(steps, facts.markers, facts.inputs, {checkout: facts.checkout, now: new Date()})
+      plan.skipped.forEach(skip => console.log(`skipping ${skip.step}: ${skip.reason}`))
+      for (const step of plan.run) {
+        console.log(`==> vm image ${step}`)
+        await session.run(step)
+      }
+    })
+  }
 }
 
-async function imageStep(platform: IPlatform, step: string, request: ImageRequest): Promise<string> {
+async function imageStep(platform: IPlatform, step: string, request: ImageRequest, winCapacity: WinCapacity): Promise<string> {
   if (!platform.image.steps.some(policy => policy.step === step)) throw new VmError(`${platform.name} has no image step ${step}`, EXIT.usage)
-  refuseOldBase(platform.hypervisor.listVms())
-  const base = baseName(platform.name)
-  await platform.image.runStep(base, step, request)
-  return base
+  if (platform.name === 'mac') refuseOldBase(platform.hypervisor.listVms())
+  const bases = imageBases(platform.name, winCapacity)
+  for (const base of bases) await platform.image.runStep(base, step, request)
+  return bases.join(', ')
 }
 
 type ImageStepKind = Exclude<Extract<Command['kind'], `image-${string}`>, 'image-build'>
@@ -509,19 +550,38 @@ function requireHardFloor(freeBytes: () => number, command: string): void {
 }
 
 // Test seam. freeBytes and home have no default, so a test cannot reach the real statfs or write under the real home.
-export type ExecuteOptions = {freeBytes: () => number; home: string; now?: () => Date; guard?: (id: VmId) => void; hypervisors?: Hypervisors; pullDir?: string; upShell?: UpShell; runner?: Runner}
+export type OpenExecIo = (stdinPiped: boolean) => Promise<ExecIo>
+export type ExecuteOptions = {
+  freeBytes: () => number
+  home: string
+  parallels: ParallelsHost
+  now?: () => Date
+  guard?: (id: VmId) => void
+  hypervisors?: Hypervisors
+  pullDir?: string
+  upShell?: UpShell
+  runner?: Runner
+  openExecIo?: OpenExecIo
+}
+
+// Production passes the process stdio. A caller that gives none cannot run an admin or script exec.
+const noExecIo: OpenExecIo = async () => {
+  throw new VmError('vm exec on win needs the host stdio, and this caller gave none, which is a bug in vm', EXIT.software)
+}
+
+export const capacityOf = (profile: Profile): WinCapacity => parseCapacity(profile.platforms.win?.licenses ?? 0)
 
 // Only the commands that set up a VM or the image read the profile, so a bad profile never breaks exec or record.
 export async function execute(command: VmCommand, env: Env, loadProfile: () => Profile, platform: IPlatform, options: ExecuteOptions): Promise<number> {
-  const {guard = (id: VmId) => guardOwner(id, env), hypervisors = hypervisorOf(platform), pullDir = PULL_DIR, freeBytes, home, now = () => new Date(), runner = run} = options
-  const upShell = options.upShell ?? {...FILE_UP_SHELL, pullDir, freeBytes}
-  const readProfile = () => profileFor(loadProfile(), platform.name)
+  const {guard = (id: VmId) => guardOwner(id, env), hypervisors = hypervisorOf(platform), pullDir = PULL_DIR, freeBytes, home, now = () => new Date(), runner = run, openExecIo = noExecIo} = options
+  if (commandPlatform(command) !== platform.name) throw new VmError(`vm ${command.kind} names ${commandPlatform(command)} and got the ${platform.name} platform, which is a bug in vm`, EXIT.software)
+  const upShell = options.upShell ?? {...FILE_UP_SHELL, ...options.parallels, pullDir, freeBytes}
   const owned = ownedVm(command)
   if (owned !== undefined) guard(owned)
   switch (command.kind) {
     case 'up': {
       const profile = loadProfile()
-      await up(platform, command.id, command.worktree, {window: command.window, audio: command.audio}, env, profileFor(profile, platform.name), upShell, parseCapacity(profile.platforms.win?.licenses ?? 0), hypervisors)
+      await up(platform, command.id, command.worktree, {window: command.window, audio: command.audio}, env, profileFor(profile, platform.name), upShell, capacityOf(profile), hypervisors)
       return 0
     }
     case 'exec':
@@ -530,12 +590,12 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
         case 'mac':
           return exec(platform, command.id, command.commandLine)
         case 'win':
-          throw new VmError('vm exec on win is not available in this build', EXIT.unavailable)
+          return execOnWin(platform, command.id, command.commandLine, command.target, openExecIo)
         default:
           return command.target satisfies never
       }
     case 'pull':
-      pull(platform, command.id, {path: command.path, home, now: now()})
+      pull(platform, command.id, {path: command.path, name: command.name, home, now: now()})
       return 0
     case 'push':
       requireHardFloor(freeBytes, 'vm push')
@@ -556,19 +616,25 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       return platform.recorder.pause(vmOf(platform, command.id), command.reason)
     case 'record-resume':
       return platform.recorder.resume(vmOf(platform, command.id))
-    case 'restart':
-      await restart(platform, command.id, command.mic === undefined ? {window: command.window} : {window: command.window, mic: command.mic}, env, readProfile(), upShell, hypervisors)
+    case 'restart': {
+      const profile = loadProfile()
+      const options = command.mic === undefined ? {window: command.window} : {window: command.window, mic: command.mic}
+      await restart(platform, command.id, options, env, profileFor(profile, platform.name), upShell, capacityOf(profile), hypervisors)
       return 0
+    }
     case 'down':
       down(platform.hypervisor, command.id, env)
       return 0
     case 'browser':
       return platform.guest.browser(vmOf(platform, command.id))
-    case 'image-build':
-      await imageBuild(platform, {checkout: command.checkout, profile: imageProfile(readProfile())})
+    case 'image-build': {
+      const profile = loadProfile()
+      await imageBuild(platform, {checkout: command.checkout, profile: imageProfile(profileFor(profile, platform.name))}, capacityOf(profile))
       return 0
+    }
     case 'image-provision': {
-      const base = await imageStep(platform, imageStepName(command.kind), {checkout: undefined, profile: imageProfile(readProfile())})
+      const profile = loadProfile()
+      const base = await imageStep(platform, imageStepName(command.kind), {checkout: undefined, profile: imageProfile(profileFor(profile, platform.name))}, capacityOf(profile))
       const hint = nextStepHint(platform.image.steps, imageStepName(command.kind), platform.name)
       console.log(hint === undefined ? `provisioned ${base}` : `provisioned ${base}. Next: ${hint}`)
       return 0
@@ -576,13 +642,16 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
     case 'image-grant':
     case 'image-audio':
     case 'image-approve':
-    case 'image-signin':
-      await imageStep(platform, imageStepName(command.kind), {checkout: undefined, profile: imageProfile(readProfile())})
+    case 'image-signin': {
+      const profile = loadProfile()
+      await imageStep(platform, imageStepName(command.kind), {checkout: undefined, profile: imageProfile(profileFor(profile, platform.name))}, capacityOf(profile))
       return 0
+    }
     case 'image-warm': {
-      const profile = readProfile()
+      const raw = loadProfile()
+      const profile = profileFor(raw, platform.name)
       if (profile.warm === undefined) throw new VmError(`the vm profile defines no warm step for ${platform.name}, so there is nothing to warm`, EXIT.config)
-      const base = await imageStep(platform, imageStepName(command.kind), {checkout: command.checkout, profile: imageProfile(profile)})
+      const base = await imageStep(platform, imageStepName(command.kind), {checkout: command.checkout, profile: imageProfile(profile)}, capacityOf(raw))
       console.log(`warmed ${base}`)
       return 0
     }

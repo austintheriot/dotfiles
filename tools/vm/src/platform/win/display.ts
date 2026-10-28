@@ -12,8 +12,8 @@ export const DISPLAY_CHANGES: readonly PrlChange[] = [{kind: 'setting', setting:
 
 // Runs as the desktop user, because a display mode belongs to the interactive session. CDS_UPDATEREGISTRY keeps the mode
 // across a sign-in. The scale takes effect at the next sign-in, which the suspend and the next cold start give it.
-// Not measured: whether Parallels Tools resizes the guest back to the window size. config.pvs has a DynamicResolution
-// attribute, but no measurement ties it to that behavior, so Task 20 checks the size after a clone resumes.
+// Parallels Tools resizes a clone to its view within seconds, so a clone does not keep this mode: 20b measured 1274x1363,
+// 1720x1038 and 1720x1047 in headless clones, and a mode set inside the clone was resized back (2026-10-27).
 // The DEVMODE calls stay inside C#: Windows PowerShell 5.1 passing the struct as [ref] made EnumDisplaySettings fail in
 // the ARM64 base, and the same call inside C# read 2548x2094 (20b, 2026-10-27).
 export const DISPLAY_SCRIPT = `$ErrorActionPreference = 'Stop'

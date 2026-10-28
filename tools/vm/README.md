@@ -364,7 +364,8 @@ The sections below describe what `win` does today. `vm pull`, `vm record`, `vm b
 - `vm up win` reads the Windows license status of the clone. When Windows is not activated, it prints `Windows is not activated` to stderr. When it cannot read the status, it prints `Windows activation is unknown`. In both cases, `vm up` goes on.
 - Windows itself shows an "Activate Windows" watermark on an unactivated install. `vm` does not remove it.
 - `vm doctor win` shows an `activation of win base <slot>` row. With no licenses in the profile, the row always passes. With licenses, the row fails with exit 66 for a base that is not activated or whose state `vm` cannot read. The fix is to activate Windows in the base by hand.
-- Not measured yet: the activation check on an unactivated guest.
+- On an unactivated guest, `vm up win` prints `Windows is not activated` (measured 2026-10-27).
+- The guest screen size follows the Parallels view, not the `display` step. Headless clones measured 1274x1363 and 1720x1038, so recordings of two clones can have different sizes.
 
 ### Windows isolation and network
 

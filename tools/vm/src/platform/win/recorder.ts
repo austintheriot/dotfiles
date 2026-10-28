@@ -327,6 +327,13 @@ export function winRecorder(deps: WinRecorderDeps): IRecorder {
     pause: (vm, reason) => ownerCommand(vm, {command: 'pause', reason}),
     resume: vm => ownerCommand(vm, {command: 'resume'}),
     mark: (vm, kind, text) => ownerCommand(vm, {command: 'mark', mark: kind === 'key' ? {kind: 'key', key: text} : {kind: 'note', text}}),
+    markInput: (vm, event) => {
+      const body: RecorderRequest = {command: 'mark', mark: {kind: 'event', event}}
+      const reply = request(vm, body, bounds.host.owner)
+      if (reply.kind === 'done') return 'marked'
+      if (reply.kind === 'refused') return 'not-recording'
+      throw unexpected(vm, body, reply)
+    },
     segmentIndex
   }
 }

@@ -348,7 +348,7 @@ export function createLedger(): Ledger {
   }
 }
 
-export type UpRequest = {platform: PlatformName; pr: number; audio: Audio; window: boolean}
+export type UpRequest = {platform: PlatformName; pr: number; audio: Audio; window: boolean; run?: string | undefined}
 export type Placement = {capacity: Capacity; winCapacity?: WinCapacity; base: (slot: number | undefined) => string}
 // parallelsGuests lists every Parallels VM on the host, Windows or not, enabled or not, because the macOS guest limit and the disk are the host's.
 export type AdmissionShell = Pick<LeaseShell, 'store' | 'lock' | 'readTable'> & {
@@ -506,9 +506,9 @@ function refuseUnclaimed(id: VmId, vms: HypervisorVm[], leases: StoredLease[], c
 }
 
 function leaseRequestFor(request: UpRequest, slot: number | undefined): LeaseRequest {
-  if (request.platform === 'mac') return {platform: 'mac', pr: request.pr, audio: request.audio}
+  if (request.platform === 'mac') return {platform: 'mac', pr: request.pr, audio: request.audio, run: request.run}
   if (slot === undefined) throw new VmError(`admission gave pr-qa-${request.pr}-win no slot`, EXIT.unavailable)
-  return {platform: 'win', pr: request.pr, slot, audio: request.audio}
+  return {platform: 'win', pr: request.pr, slot, audio: request.audio, run: request.run}
 }
 
 // The slot and the lease exist before the clone, so a crash at any later step leaves a reservation that names its

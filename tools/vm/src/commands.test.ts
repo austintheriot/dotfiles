@@ -1,4 +1,5 @@
 import {describe, expect, spyOn, test} from 'bun:test'
+import {inputMark} from '../video/recording-state'
 import {chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync} from 'node:fs'
 import {spawn} from 'node:child_process'
 import {tmpdir} from 'node:os'
@@ -309,6 +310,14 @@ describe('down', () => {
         await up(quietPlatform(hypervisor), MAC_12, worktree, HEADLESS, {QA_VM_OWNER_PID: '200'}, MAC_DEFAULT, world.shell)
         expect([...vms]).toEqual([['pr-qa-12-mac', 'running']])
         expect(world.files.get('pr-qa-12-mac.json')).toEqual(stored(macLease(12, OTHER, NO_MIC)))
+      })
+    })
+
+    test('the lease records the run stamp of this vm up', async () => {
+      await withWorktree(async worktree => {
+        const world = upShell([])
+        await up(quietPlatform(fakeHypervisor(new Map())), MAC_12, worktree, {...HEADLESS, run: 'run-20261028-134100'}, AS_SELF, MAC_DEFAULT, world.shell)
+        expect(world.shell.store.read().map(entry => (entry.kind === 'known' ? entry.lease.run : undefined))).toEqual(['run-20261028-134100'])
       })
     })
 
@@ -1121,7 +1130,7 @@ const untouchedPlatform: IPlatform = {
     performOs: unused('performOs'),
     browser: unused('browser')
   },
-  recorder: {start: unused('start'), stop: unused('stop'), discard: unused('discard'), pause: unused('pause'), resume: unused('resume'), mark: unused('mark'), segmentIndex: unused('segmentIndex')},
+  recorder: {start: unused('start'), stop: unused('stop'), discard: unused('discard'), pause: unused('pause'), resume: unused('resume'), mark: unused('mark'), markInput: unused('markInput'), segmentIndex: unused('segmentIndex')},
   image: {steps: [], session: unused('session'), runStep: unused('runStep')},
   doctorFacts: unused('doctorFacts')
 }
@@ -1774,7 +1783,7 @@ describe('execute screenshot', () => {
       const commands: string[] = []
       const base = guestPulling('png bytes', pulled)
       const platform: IPlatform = {...base, guest: {...base.guest, exec: async (_vm, command) => (commands.push(command.commandLine), {code: 0, stdoutClosed: false})}}
-      const printed = await captured('log', () => execute({kind: 'screenshot', id: MAC_7, name: 'home'}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home}))
+      const printed = await captured('log', () => execute({kind: 'screenshot', id: MAC_7, name: 'home'}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, upShell: upShell([]).shell}))
       expect(commands).toEqual(["screencapture -x -t png '/tmp/vm-screenshot-home.png'"])
       expect(pulled).toEqual(['pr-qa-7-mac /tmp/vm-screenshot-home.png'])
       expect(printed).toEqual([join(world.drop, 'pr-qa-7-mac', 'home.png')])
@@ -1789,7 +1798,7 @@ describe('execute screenshot', () => {
       const pulled: string[] = []
       const base = guestPulling('png bytes', pulled)
       const platform: IPlatform = {...base, guest: {...base.guest, exec: async () => ({code: 1, stdoutClosed: false})}}
-      const error = await rejectionOf(() => execute({kind: 'screenshot', id: MAC_7, name: 'home'}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home}))
+      const error = await rejectionOf(() => execute({kind: 'screenshot', id: MAC_7, name: 'home'}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, upShell: upShell([]).shell}))
       expect(error.exitCode).toBe(EXIT.unavailable)
       expect(pulled).toEqual([])
     } finally {
@@ -1801,9 +1810,15 @@ describe('execute screenshot', () => {
 describe('execute input', () => {
   const drag = {kind: 'drag' as const, from: {x: 10, y: 20}, to: {x: 300, y: 20}, steps: 12}
 
+  const acting = (recorder: Partial<IPlatform['recorder']>, sent: string[] = []): IPlatform => ({
+    ...noVmsPlatform,
+    guest: {...noVmsPlatform.guest, performOs: async (vm, action) => (sent.push(`${vm} ${JSON.stringify(action)}`), 1_800_000_000.25)},
+    recorder: {...noVmsPlatform.recorder, ...recorder}
+  })
+
   test('sends the action to the guest and prints the time the guest acted', async () => {
     const sent: string[] = []
-    const platform: IPlatform = {...noVmsPlatform, guest: {...noVmsPlatform.guest, performOs: async (vm, action) => (sent.push(`${vm} ${JSON.stringify(action)}`), 1_800_000_000.25)}}
+    const platform = acting({markInput: () => 'not-recording'}, sent)
     const printed = await captured('log', () => execute({kind: 'input', id: MAC_7, action: drag}, {}, noProfile, platform, {...HOST, guard: () => {}}))
     expect(sent).toEqual([`pr-qa-7-mac ${JSON.stringify(drag)}`])
     expect(printed).toEqual(['acted at 2027-01-15T08:00:00.250Z'])
@@ -1815,14 +1830,58 @@ describe('execute input', () => {
     expect(error.exitCode).toBe(EXIT.unavailable)
     expect(error.message).toContain('Windows input has no key "Hyper"')
   })
+
+  test('during a recording, the action is logged as a timeline event at the time the guest acted', async () => {
+    const marked: string[] = []
+    const platform = acting({markInput: (vm, event) => (marked.push(`${vm} ${JSON.stringify(event)}`), 'marked')})
+    await execute({kind: 'input', id: MAC_7, action: drag}, {}, noProfile, platform, {...HOST, guard: () => {}})
+    expect(marked).toEqual([`pr-qa-7-mac ${JSON.stringify(inputMark(drag, 1_800_000_000.25))}`])
+  })
+
+  test('a move logs no timeline event', async () => {
+    const platform = acting({})
+    expect(await execute({kind: 'input', id: MAC_7, action: {kind: 'move', point: {x: 1, y: 2}}}, {}, noProfile, platform, {...HOST, guard: () => {}})).toBe(0)
+  })
+
+  test('a mark that fails warns and still exits 0, because the input already happened', async () => {
+    const platform = acting({markInput: () => { throw new Error('the recorder pipe is gone') }})
+    const warned = await captured('error', async () => expect(await execute({kind: 'input', id: MAC_7, action: drag}, {}, noProfile, platform, {...HOST, guard: () => {}})).toBe(0))
+    expect(warned).toEqual(['vm: the drag happened, but the video will not show it: the recorder pipe is gone'])
+  })
 })
 
 describe('execute pull', () => {
+  test('writes into the folder of the run that the lease names, so an earlier VM of the same name never mixes in', async () => {
+    const world = pullWorld()
+    try {
+      const leases = upShell([stored({...macLease(7, SELF, NO_MIC), run: 'run-20261028-134100'})])
+      const options = {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, upShell: leases.shell}
+      const printed = await captured('log', () => execute(pullCommand(), {}, noProfile, guestPulling('guest bytes'), options))
+      const path = join(world.drop, 'pr-qa-7-mac', 'run-20261028-134100', 'shot.png')
+      expect(printed).toEqual([path])
+      expect(readFileSync(path, 'utf8')).toBe('guest bytes')
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('a run stamp that is not one path component is refused before any write', async () => {
+    const world = pullWorld()
+    try {
+      const leases = upShell([stored({...macLease(7, SELF, NO_MIC), run: '../escape'})])
+      const options = {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, upShell: leases.shell}
+      const error = await rejectionOf(() => execute(pullCommand(), {}, noProfile, guestPulling('guest bytes'), options))
+      expect(error.exitCode).toBe(EXIT.usage)
+    } finally {
+      world.cleanup()
+    }
+  })
+
   test('writes the guest file to <drop root>/<vm>/<name> and prints that path as its one stdout line', async () => {
     const world = pullWorld()
     try {
       const pulled: string[] = []
-      const printed = await captured('log', () => execute(pullCommand(), {}, noProfile, guestPulling('guest bytes', pulled), {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home}))
+      const printed = await captured('log', () => execute(pullCommand(), {}, noProfile, guestPulling('guest bytes', pulled), {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, upShell: upShell([]).shell}))
       const target = join(world.drop, 'pr-qa-7-mac', 'shot.png')
       expect(pulled).toEqual(['pr-qa-7-mac /tmp/shot.png'])
       expect(printed).toEqual([target])
@@ -1837,7 +1896,7 @@ describe('execute pull', () => {
     const world = pullWorld()
     try {
       for (const path of ['/Users/admin/.zshrc', '/tmp/x/.zshenv', '/etc/hosts']) {
-        await captured('log', () => execute(pullCommand(path), {}, noProfile, guestPulling('guest bytes'), {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home}))
+        await captured('log', () => execute(pullCommand(path), {}, noProfile, guestPulling('guest bytes'), {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, upShell: upShell([]).shell}))
       }
       expect(readdirSync(join(world.drop, 'pr-qa-7-mac')).sort()).toEqual(['.zshenv', '.zshrc', 'hosts'])
       expect(readdirSync(world.home).sort()).toEqual(['Library'])
@@ -1853,7 +1912,7 @@ describe('execute pull', () => {
       mkdirSync(join(elsewhere, 'drop'), {recursive: true})
       symlinkSync(elsewhere, join(world.home, 'Library', 'Caches', 'vm'))
       const pulled: string[] = []
-      const error = await rejectionOf(() => execute(pullCommand(), {}, noProfile, guestPulling('guest bytes', pulled), {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home}))
+      const error = await rejectionOf(() => execute(pullCommand(), {}, noProfile, guestPulling('guest bytes', pulled), {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, upShell: upShell([]).shell}))
       expect(error.exitCode).toBe(EXIT.ioErr)
       expect(error.message).toContain(join(world.home, 'Library', 'Caches', 'vm'))
       expect(pulled).toEqual([])
@@ -1882,7 +1941,7 @@ describe('execute pull', () => {
   test('exits 64 and never reads the guest when the guest file is named .git', async () => {
     const world = pullWorld()
     try {
-      const error = await rejectionOf(() => execute(pullCommand('/tmp/x/.GIT'), {}, noProfile, noVmsPlatform, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home}))
+      const error = await rejectionOf(() => execute(pullCommand('/tmp/x/.GIT'), {}, noProfile, noVmsPlatform, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, upShell: upShell([]).shell}))
       expect(error.exitCode).toBe(EXIT.usage)
       expect(existsSync(world.drop)).toBe(false)
     } finally {
@@ -2092,7 +2151,7 @@ describe('execute on a VM that the installed vm started under the bare name', ()
         writeSync(hostFd, 'bytes')
         return COPY_COMPLETE
       }
-      const printed = await captured('log', () => execute(pullCommand(), {}, noProfile, platformSeeing(BARE_ONLY, {pull}), {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home}))
+      const printed = await captured('log', () => execute(pullCommand(), {}, noProfile, platformSeeing(BARE_ONLY, {pull}), {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, upShell: upShell([]).shell}))
       expect(log.names).toEqual(['pr-qa-7'])
       expect(printed).toEqual([join(world.drop, 'pr-qa-7', 'shot.png')])
     } finally {
@@ -2127,7 +2186,7 @@ describe('execute on a VM that the installed vm started under the bare name', ()
     const guest = {browser: async (vm: string) => (log.push(vm), 0)}
     const platform = platformSeeing(BARE_ONLY, guest, recorder)
     try {
-      await execute({kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'c'}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home})
+      await execute({kind: 'record-start', id: MAC_7, step: STEP_1, caption: 'c'}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, upShell: upShell([]).shell})
       await execute({kind: 'record-mark', id: MAC_7, mark: 'note', text: 't'}, {}, noProfile, platform, {...HOST, guard: () => {}})
       await execute({kind: 'browser', id: MAC_7}, {}, noProfile, platform, {...HOST, guard: () => {}})
       expect(log.names).toEqual(['pr-qa-7', 'pr-qa-7', 'pr-qa-7'])
@@ -2150,7 +2209,7 @@ describe('commands that name a VM check usage before they list VMs', () => {
   test('pull of a file named .git exits 64, not 69', async () => {
     const world = pullWorld()
     try {
-      const error = await rejectionOf(() => execute(pullCommand('/tmp/.git'), {}, noProfile, failingList, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home}))
+      const error = await rejectionOf(() => execute(pullCommand('/tmp/.git'), {}, noProfile, failingList, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home, upShell: upShell([]).shell}))
       expect(error.exitCode).toBe(EXIT.usage)
     } finally {
       world.cleanup()

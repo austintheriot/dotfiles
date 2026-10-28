@@ -12,7 +12,7 @@ import {baseMigration} from './base-migration'
 import {planImageBuild} from './image/plan'
 import type {StepPolicy} from './image/steps'
 import {loadSession} from './image/session-store'
-import {DEFAULT_AUDIO, bareVmHint, bareVmLeftBehind, baseState, confirmStopped, legacyLeasesToRelease, renderList, planRestart, resolveVm, restartLease, withMic, type Audio, type Lease, type LeaseRequest, type Owner, type StoredLease} from './lease'
+import {DEFAULT_AUDIO, bareVmHint, bareVmLeftBehind, baseState, confirmStopped, legacyLeasesToRelease, renderList, planRestart, resolveVm, restartLease, runStamp, sameVmId, withMic, type Audio, type Lease, type LeaseRequest, type Owner, type StoredLease} from './lease'
 import {
   admitRelaunch,
   createLedger,
@@ -29,6 +29,7 @@ import {
   type LeaseShell,
   type ParallelsHost,
   type Placement,
+  type ILeaseStore,
   type UpRequest,
   type UpShell
 } from './leases'
@@ -47,13 +48,14 @@ import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn, type Runner, typ
 import {keptStepDecision} from './recording-core'
 import type {GuestSetup, HypervisorVm, OsAction} from './vm-types'
 import {screenshotPlan} from './screenshot-core'
-import {inboxDir, pullTarget, type CanonicalDir} from './host-paths'
+import {inboxDir, pullTarget, type CanonicalDir, type FileName} from './host-paths'
 import {fontCopies} from './fonts'
 import {createFontsDir, createInbox, createRenderDir, dropDir, existingVideoDir, installFontFiles, keptStepDir, pinnedPullRoot, placeRenderedOutput, pruneDrop, removeRenderDir, freshSourcesDir, keepSources, readSource, requireFileName, videoDirName, withInboxFile, writeNoFollow} from './host-files'
+import {inputMark} from '../video/recording-state'
 
 type Env = Record<string, string | undefined>
 
-export type UpOptions = {window: boolean; audio: Audio}
+export type UpOptions = {window: boolean; audio: Audio; run?: string}
 // Without mic, restart keeps the device the lease records.
 export type RestartOptions = {window: boolean; mic?: Audio['mic']}
 
@@ -135,7 +137,7 @@ export async function up(
   })
   const {checkpoint} = shell.signals
   try {
-    const taken = await takeLease(vm, {platform: id.platform, pr: id.pr, audio: options.audio, window: options.window}, env, hypervisors, placementFor(platform, winCapacity), shell, ledger)
+    const taken = await takeLease(vm, {platform: id.platform, pr: id.pr, audio: options.audio, window: options.window, run: options.run}, env, hypervisors, placementFor(platform, winCapacity), shell, ledger)
     await checkpoint()
     const inbox = createInbox(vm, shell.pullDir)
     ledger.record(held => holdingInbox(held, inbox, join(shell.pullDir, vm)))
@@ -285,26 +287,34 @@ export function down(hypervisor: IHypervisor, id: VmId, env: Env, shell: DownShe
   })
 }
 
-type PullRequest = {path: string; name: string; home: string; now: Date}
+type PullRequest = {path: string; name: string; home: string; now: Date; leases: ILeaseStore}
 
 const vmOf = (platform: IPlatform, id: VmId): string => (id.platform === 'mac' ? resolveVm(id, platform.hypervisor.listVms()) : vmName(id))
 
+// A run stamp comes from a lease file on disk, so it passes the same one-component name rule as a pulled file.
+function runOf(leases: ILeaseStore, id: VmId): FileName | undefined {
+  const found = leases.read().find(entry => entry.kind === 'known' && sameVmId(entry.id, id))
+  const run = found?.kind === 'known' ? found.lease.run : undefined
+  return run === undefined ? undefined : requireFileName(run)
+}
+
 function pull(platform: IPlatform, id: VmId, request: PullRequest): void {
-  const {path, home, now} = request
+  const {path, home, now, leases} = request
   const name = requireFileName(request.name)
   const vm = vmOf(platform, id)
-  const target = pullTarget({dropRoot: dropRootFor(home), vm, name})
+  const run = runOf(leases, id)
+  const target = pullTarget({dropRoot: dropRootFor(home), vm, run, name})
   pruneDrop(home, now)
-  writeNoFollow(dropDir(home, vm), target.name, hostFd => platform.guest.pull(vm, path, hostFd))
+  writeNoFollow(dropDir(home, vm, run), target.name, hostFd => platform.guest.pull(vm, path, hostFd))
   console.log(target.path)
 }
 
-async function screenshot(platform: IPlatform, id: VmId, name: string, home: string, now: Date): Promise<void> {
+async function screenshot(platform: IPlatform, id: VmId, name: string, home: string, now: Date, leases: ILeaseStore): Promise<void> {
   const plan = screenshotPlan(id.platform, name)
   const vm = vmOf(platform, id)
   const captured = await platform.guest.exec(vm, {commandLine: plan.commandLine, cwd: 'home', stdinPiped: false})
   if (captured.code !== 0) throw new VmError(`vm screenshot: the capture in ${vm} exited ${captured.code}`, EXIT.unavailable)
-  pull(platform, id, {path: plan.guestPath, name: plan.fileName, home, now})
+  pull(platform, id, {path: plan.guestPath, name: plan.fileName, home, now, leases})
 }
 
 function push(platform: IPlatform, id: VmId, name: string, to: string | undefined, pullDir: string): void {
@@ -553,6 +563,16 @@ export function commandPlatform(command: VmCommand): PlatformName {
   }
 }
 
+function markInVideo(platform: IPlatform, id: VmId, action: OsAction, actedAt: number): void {
+  const event = inputMark(action, actedAt)
+  if (event === undefined) return
+  try {
+    platform.recorder.markInput(vmOf(platform, id), event)
+  } catch (error) {
+    console.error(`vm: the ${action.kind} happened, but the video will not show it: ${errorText(error)}`)
+  }
+}
+
 async function performInput(platform: IPlatform, id: VmId, action: OsAction): Promise<number> {
   try {
     return await platform.guest.performOs(vmOf(platform, id), action)
@@ -632,7 +652,7 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
   switch (command.kind) {
     case 'up': {
       const profile = loadProfile()
-      await up(platform, command.id, command.worktree, {window: command.window, audio: command.audio}, env, profileFor(profile, platform.name), upShell, capacityOf(profile), hypervisors)
+      await up(platform, command.id, command.worktree, {window: command.window, audio: command.audio, run: runStamp(now())}, env, profileFor(profile, platform.name), upShell, capacityOf(profile), hypervisors)
       return 0
     }
     case 'exec':
@@ -646,15 +666,16 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
           return command.target satisfies never
       }
     case 'pull':
-      pull(platform, command.id, {path: command.path, name: command.name, home, now: now()})
+      pull(platform, command.id, {path: command.path, name: command.name, home, now: now(), leases: upShell.store})
       return 0
     case 'screenshot':
       requireHardFloor(freeBytes, 'vm screenshot')
-      await screenshot(platform, command.id, command.name, home, now())
+      await screenshot(platform, command.id, command.name, home, now(), upShell.store)
       return 0
     case 'input': {
       const actedAt = await performInput(platform, command.id, command.action)
       console.log(`acted at ${new Date(actedAt * 1000).toISOString()}`)
+      markInVideo(platform, command.id, command.action, actedAt)
       return 0
     }
     case 'push':

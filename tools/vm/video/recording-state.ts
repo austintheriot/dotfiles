@@ -1,6 +1,7 @@
 import {existsSync, readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {keyLabel, keyParts, NOTE_MAX, textLength, type TimelineEvent} from './core'
+import type {OsAction} from '../src/vm-types'
 
 export const PAUSE_FILE = 'paused'
 
@@ -44,7 +45,7 @@ export const REFUSAL = {
   noMovie: (movie: string) => `no movie at ${movie}`,
   markNoRecording: 'no recording is running, so the mark was not logged',
   markWhilePaused: 'the recording is paused, so the mark was not logged',
-  markUsage: 'usage: mark key <key> | mark note (text on stdin)',
+  markUsage: 'usage: mark key <key> | mark note (text on stdin) | mark event (JSON on stdin)',
   pauseNoRecording: 'no recording is running, so there is nothing to pause',
   resumeNoRecording: 'no recording is running, so there is nothing to resume',
   notPaused: (step: string) => `step ${step} is not paused`,
@@ -63,6 +64,60 @@ export function markEvent(input: MarkInput, at: number): Checked<{event: Timelin
   const note = input.text.trim()
   if (textLength(note) > NOTE_MAX) return {ok: false, reason: REFUSAL.tooLong('note', textLength(note))}
   return {ok: true, event: {kind: 'note', label: 'Action', text: note, ...span}}
+}
+
+// The timeline event for one vm input action, so the video shows OS input the way it shows a browser tool call.
+// Typed text stays out of the timeline: vm input type can carry a password.
+export function inputMark(action: OsAction, at: number): TimelineEvent | undefined {
+  const span = {at, endAt: at + MARK_SECONDS}
+  switch (action.kind) {
+    case 'click': {
+      const label = action.double ? 'Double-click' : action.button === 'right' ? 'Right-click' : 'Click'
+      return {kind: 'click', label, point: action.point, ...span}
+    }
+    case 'drag':
+      return {kind: 'click', label: 'Drag', text: `from ${Math.round(action.from.x)}, ${Math.round(action.from.y)}`, point: action.to, ...span}
+    case 'key': {
+      const marked = markEvent({kind: 'key', key: action.key}, at)
+      return marked.ok ? marked.event : undefined
+    }
+    case 'type': {
+      const typed = `${textLength(action.text)} characters${action.submit ? ', then Enter' : ''}`
+      return {kind: 'type', label: 'Typed', text: typed, ...(action.field === undefined ? {} : {point: action.field}), ...span}
+    }
+    case 'move':
+      return undefined
+  }
+}
+
+type MarkedKind = 'click' | 'type' | 'key' | 'note'
+const MARKED_KINDS: readonly string[] = ['click', 'type', 'key', 'note'] satisfies MarkedKind[]
+const isMarkedKind = (value: unknown): value is MarkedKind => typeof value === 'string' && MARKED_KINDS.includes(value)
+const isFinite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
+const isPoint = (value: unknown): value is {x: number; y: number} =>
+  typeof value === 'object' && value !== null && 'x' in value && 'y' in value && isFinite(value.x) && isFinite(value.y)
+const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === 'string')
+
+function parsedJson(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
+// The mac guest has no zod, so this checks by hand the shape inputMark builds. The host sends it to vm-recorder mark event.
+export function parseMarkedEvent(text: string): Checked<{event: TimelineEvent}> {
+  const refused = {ok: false, reason: `not a timeline event: ${text.slice(0, 200)}`} as const
+  const value = parsedJson(text)
+  if (typeof value !== 'object' || value === null || !('kind' in value) || !('at' in value) || !('endAt' in value) || !('label' in value)) return refused
+  const {kind, at, endAt, label} = value
+  if (!isMarkedKind(kind) || !isFinite(at) || !isFinite(endAt) || endAt < at || typeof label !== 'string') return refused
+  const typed = 'text' in value ? value.text : undefined
+  const point = 'point' in value ? value.point : undefined
+  const keys = 'keys' in value ? value.keys : undefined
+  if ((typed !== undefined && typeof typed !== 'string') || (point !== undefined && !isPoint(point)) || (keys !== undefined && !isStrings(keys))) return refused
+  return {ok: true, event: {kind, at, endAt, label, ...(typed === undefined ? {} : {text: typed}), ...(point === undefined ? {} : {point: {x: point.x, y: point.y}}), ...(keys === undefined ? {} : {keys})}}
 }
 
 export function pauseReason(text: string): Checked<{reason: string}> {

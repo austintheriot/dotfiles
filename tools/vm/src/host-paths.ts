@@ -33,8 +33,8 @@ export const isInside = (path: string, root: string): boolean => path === root |
 export type PullTarget = {dir: string; name: FileName; path: string}
 
 // vm pull runs outside the agent sandbox, so the guest path chooses only the name. The directory is always <drop root>/<vm>.
-export function pullTarget(input: {dropRoot: string; vm: string; name: FileName}): PullTarget {
-  const dir = join(input.dropRoot, input.vm)
+export function pullTarget(input: {dropRoot: string; vm: string; run?: FileName | undefined; name: FileName}): PullTarget {
+  const dir = input.run === undefined ? join(input.dropRoot, input.vm) : join(input.dropRoot, input.vm, input.run)
   return {dir, name: input.name, path: join(dir, input.name)}
 }
 

@@ -481,9 +481,10 @@ const pinnedIn = (root: string, path: string): CanonicalDir => {
   return decision.dir
 }
 
-export function dropDir(home: string, name: string, inspect: (path: string) => DirectoryFacts = inspectDirectory): CanonicalDir {
+// run is the folder of one vm up inside the VM's folder, when the lease names one.
+export function dropDir(home: string, name: string, run?: FileName, inspect: (path: string) => DirectoryFacts = inspectDirectory): CanonicalDir {
   const root = dropRootFor(home)
-  const dir = join(root, requireFileName(name))
+  const dir = run === undefined ? join(root, requireFileName(name)) : join(root, requireFileName(name), run)
   dropDirectory(home, dir, inspect)
   return pinnedIn(root, dir)
 }

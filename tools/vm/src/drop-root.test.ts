@@ -69,7 +69,7 @@ describe('dropDir', () => {
     try {
       for (const path of dropChain(tree.home, join(tree.drop, VM))) {
         const foreign = (checked: string) => (checked === path ? {...inspectDirectory(checked), uid: 0} : inspectDirectory(checked))
-        const error = vmErrorFrom(() => dropDir(tree.home, VM, foreign))
+        const error = vmErrorFrom(() => dropDir(tree.home, VM, undefined, foreign))
         expect({path, code: error.exitCode}).toEqual({path, code: EXIT.ioErr})
         expect(error.message).toContain(`refusing ${path}: another user owns it`)
       }

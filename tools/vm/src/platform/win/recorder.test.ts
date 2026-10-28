@@ -468,3 +468,15 @@ test('start, stop, and discard run the real guest recorder through vm-launcher a
   world.clean()
   rmSync(stateDir, {recursive: true, force: true})
 }, 60_000)
+
+test('an input mark sends the timeline event, and a refusal means no recording, printed nowhere', () => {
+  const event = {kind: 'click' as const, label: 'Drag', point: {x: 300, y: 20}, at: 1761200000, endAt: 1761200000.3}
+  const marking = modelWorld(() => ({kind: 'done', message: 'marked Drag'}))
+  const refusing = modelWorld(() => ({kind: 'refused', message: 'no recording is running, so the mark was not logged'}))
+
+  expect([marking.recorder.markInput(VM, event), refusing.recorder.markInput(VM, event)]).toEqual(['marked', 'not-recording'])
+  expect(marking.seen).toEqual([{command: 'mark', mark: {kind: 'event', event}}])
+  expect(refusing.err).toEqual([])
+  marking.clean()
+  refusing.clean()
+})

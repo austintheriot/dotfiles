@@ -23,10 +23,13 @@ import {
   planRestart,
   resolveVm,
   restartLease,
+  runStamp,
+  withOwner,
   shouldRelease,
   shouldReleaseLegacy,
   staleLeases,
   staleNotices,
+  DEFAULT_AUDIO,
   type Audio,
   type Lease,
   type ListRow,
@@ -81,6 +84,16 @@ describe('parseLease', () => {
 
   test('rejects a v1 lease for a win VM, because it has no slot', () => {
     expect(parseLease(`{"vm":"pr-qa-7-win","owner":{"pid":100,"started":"${STARTED}"}}`)).toBeUndefined()
+  })
+
+  test('a v2 lease keeps the run stamp vm up wrote, so pull can find the folder of that run', () => {
+    const lease = withOwner({platform: 'win', pr: 12, slot: 1, audio: DEFAULT_AUDIO, run: 'run-20261028-134100'}, {pid: 100, started: STARTED})
+    expect(parseLease(JSON.stringify(lease))).toStrictEqual(lease)
+    expect(lease).toEqual(expect.objectContaining({run: 'run-20261028-134100'}))
+  })
+
+  test('runStamp names a run by its UTC start, to the second', () => {
+    expect(runStamp(new Date('2026-10-28T13:41:00.900Z'))).toBe('run-20261028-134100')
   })
 
   test('reads a v2 mac lease', () => {

@@ -11,10 +11,16 @@ export type Owner = {pid: number; started: string}
 export type Audio = {mic: 'none' | 'loopback' | 'host'; access: 'prompt' | 'granted'}
 // The admitter is the vm up process that wrote the lease. vm up removes it once the VM runs, so a lease
 // that still names an admitter is a reservation: its VM was never handed to the owner.
+// run names the vm up that booted the VM, so files from an earlier VM of the same name stay in their own drop folder.
+// A lease that vm up wrote before runs existed has none.
 export type Lease =
-  | {version: 2; platform: 'mac'; pr: number; owner?: Owner; admitter?: Owner; audio: Audio}
-  | {version: 2; platform: 'win'; pr: number; owner?: Owner; admitter?: Owner; slot: number; audio: Audio}
-export type LeaseRequest = {platform: 'mac'; pr: number; audio: Audio} | {platform: 'win'; pr: number; slot: number; audio: Audio}
+  | {version: 2; platform: 'mac'; pr: number; owner?: Owner; admitter?: Owner; audio: Audio; run?: string}
+  | {version: 2; platform: 'win'; pr: number; owner?: Owner; admitter?: Owner; slot: number; audio: Audio; run?: string}
+export type LeaseRequest = {platform: 'mac'; pr: number; audio: Audio; run?: string | undefined} | {platform: 'win'; pr: number; slot: number; audio: Audio; run?: string | undefined}
+
+const pad = (value: number): string => String(value).padStart(2, '0')
+export const runStamp = (date: Date): string =>
+  `run-${date.getUTCFullYear()}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}-${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}`
 export type Reclaim = {vm: string; id: VmId; reason: string}
 export type Claim = {ok: true} | {ok: false; reason: string}
 
@@ -46,8 +52,8 @@ const Count = z.number().int().positive().safe()
 const OwnerFields = z.object({pid: Count, started: z.string()})
 const AudioFields = z.object({mic: z.enum(['none', 'loopback', 'host']), access: z.enum(['prompt', 'granted'])})
 const LeaseV2 = z.discriminatedUnion('platform', [
-  z.object({version: z.literal(2), platform: z.literal('mac'), pr: Count, owner: OwnerFields.optional(), admitter: OwnerFields.optional(), audio: AudioFields}),
-  z.object({version: z.literal(2), platform: z.literal('win'), pr: Count, slot: Count, owner: OwnerFields.optional(), admitter: OwnerFields.optional(), audio: AudioFields})
+  z.object({version: z.literal(2), platform: z.literal('mac'), pr: Count, owner: OwnerFields.optional(), admitter: OwnerFields.optional(), audio: AudioFields, run: z.string().optional()}),
+  z.object({version: z.literal(2), platform: z.literal('win'), pr: Count, slot: Count, owner: OwnerFields.optional(), admitter: OwnerFields.optional(), audio: AudioFields, run: z.string().optional()})
 ])
 const LeaseV1 = z.object({version: z.undefined(), vm: z.string(), owner: OwnerFields})
 
@@ -60,7 +66,7 @@ const parseJson = (text: string): unknown => {
 }
 
 export function withOwner(request: LeaseRequest, owner: Owner | undefined): Lease {
-  const held = owner === undefined ? {} : {owner}
+  const held = {...(owner === undefined ? {} : {owner}), ...(request.run === undefined ? {} : {run: request.run})}
   if (request.platform === 'mac') return {version: 2, platform: 'mac', pr: request.pr, audio: request.audio, ...held}
   return {version: 2, platform: 'win', pr: request.pr, slot: request.slot, audio: request.audio, ...held}
 }
@@ -110,6 +116,7 @@ const sameContent = (left: Lease, right: Lease) =>
   slotOf(left) === slotOf(right) &&
   left.audio.mic === right.audio.mic &&
   left.audio.access === right.audio.access &&
+  left.run === right.run &&
   sameAdmitter(left, right)
 
 // Two ownerless leases have no owner to compare, so only identical content counts as the same lease.

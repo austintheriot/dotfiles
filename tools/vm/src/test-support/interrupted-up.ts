@@ -77,7 +77,7 @@ const platform: IPlatform = {
     performOs: unused('performOs'),
     browser: unused('browser')
   },
-  recorder: {start: unused('start'), stop: unused('stop'), discard: unused('discard'), pause: unused('pause'), resume: unused('resume'), mark: unused('mark'), segmentIndex: unused('segmentIndex')},
+  recorder: {start: unused('start'), stop: unused('stop'), discard: unused('discard'), pause: unused('pause'), resume: unused('resume'), mark: unused('mark'), markInput: unused('markInput'), segmentIndex: unused('segmentIndex')},
   image: {steps: [], session: unused('session'), runStep: unused('runStep')},
   doctorFacts: unused('doctorFacts')
 }

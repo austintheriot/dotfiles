@@ -1,4 +1,5 @@
 import type {MarkKind} from '../args'
+import type {TimelineEvent} from '../../video/core'
 import type {Audio} from '../lease'
 import type {CdpCookie} from '../image/session'
 import type {Markers, StepInputs, StepPolicy} from '../image/steps'
@@ -68,6 +69,8 @@ export interface IRecorder {
   pause(vm: string, reason: string): number
   resume(vm: string): number
   mark(vm: string, kind: MarkKind, text: string): number
+  // Logs a vm input action in the running recording. Throws when the recorder cannot be reached.
+  markInput(vm: string, event: TimelineEvent): 'marked' | 'not-recording'
   // The segment number orders playback. Undefined means the file is not a kept segment.
   // Throws a VmError with exit 74 (EXIT.ioErr) for a name that looks like a segment but has no number.
   segmentIndex(file: string): number | undefined

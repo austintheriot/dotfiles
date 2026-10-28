@@ -7,6 +7,7 @@
 //   bun cli.ts resume               starts a new segment and logs the pause for the editor
 //   bun cli.ts mark key <key>       logs a desktop key press, for example Meta+n
 //   bun cli.ts mark note            logs a desktop action, text on stdin
+//   bun cli.ts mark event           logs one vm input action, a timeline event as JSON on stdin
 import {appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
@@ -21,6 +22,7 @@ import {
   pauseEvent,
   pauseReason,
   QUICK_DEATH_SECONDS,
+  parseMarkedEvent,
   RECORDER_REFUSED_EXIT,
   REFUSAL,
   STEP_PATTERN,
@@ -197,13 +199,19 @@ async function mark(kind: string, key: string | undefined) {
   if (!activeRecording()) fail(REFUSAL.markNoRecording)
   if (paused()) fail(REFUSAL.markWhilePaused)
   const at = now()
-  const note = kind === 'note' ? await Bun.stdin.text() : ''
+  const stdin = kind === 'note' || kind === 'event' ? await Bun.stdin.text() : ''
   const marked =
-    kind === 'key' ? markEvent({kind: 'key', key: key ?? ''}, at) : kind === 'note' ? markEvent({kind: 'note', text: note}, at) : fail(REFUSAL.markUsage)
+    kind === 'key'
+      ? markEvent({kind: 'key', key: key ?? ''}, at)
+      : kind === 'note'
+        ? markEvent({kind: 'note', text: stdin}, at)
+        : kind === 'event'
+          ? parseMarkedEvent(stdin)
+          : fail(REFUSAL.markUsage)
   if (!marked.ok) fail(marked.reason)
   const event = marked.event
   appendFileSync(timelinePath, `${JSON.stringify(event)}\n`)
-  console.log(`marked ${event.label}: ${event.text}`)
+  console.log(event.text === undefined ? `marked ${event.label}` : `marked ${event.label}: ${event.text}`)
 }
 
 // A retried pause skips the write but still stops the capture, because a failed pause leaves the file behind.
@@ -258,5 +266,5 @@ switch (command) {
     await mark(first ?? '', second)
     break
   default:
-    fail('usage: start <step> | stop | supervise | pause | resume | mark key <key> | mark note')
+    fail('usage: start <step> | stop | supervise | pause | resume | mark key <key> | mark note | mark event')
 }

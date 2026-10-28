@@ -69,6 +69,12 @@ export function createMacRecorder(): IRecorder {
       kind === 'key'
         ? tartRun(['tart', 'exec', vm, ...CLI, 'mark', 'key', text], inherit).code
         : tartRun(['tart', 'exec', '-i', vm, ...CLI, 'mark', 'note'], {stdin: text, ...inherit}).code,
+    markInput: (vm, event) => {
+      const result = tartRun(['tart', 'exec', '-i', vm, ...CLI, 'mark', 'event'], {stdin: JSON.stringify(event)})
+      if (result.code === 0) return 'marked'
+      if (result.code === RECORDER_REFUSED_EXIT) return 'not-recording'
+      throw new Error(`vm-recorder mark event exited ${result.code}: ${result.stderr.trim()}`)
+    },
     segmentIndex
   }
 }

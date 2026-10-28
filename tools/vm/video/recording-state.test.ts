@@ -5,6 +5,8 @@ import {join} from 'node:path'
 import {
   FIRST_FRAME_BYTES,
   firstFrameWritten,
+  inputMark,
+  parseMarkedEvent,
   keptSegments,
   markEvent,
   MARK_SECONDS,
@@ -85,7 +87,7 @@ describe('markEvent', () => {
   })
 
   test('an empty key mark refuses with the mac usage text', () => {
-    expect(markEvent({kind: 'key', key: ''}, 10)).toEqual({ok: false, reason: 'usage: mark key <key> | mark note (text on stdin)'})
+    expect(markEvent({kind: 'key', key: ''}, 10)).toEqual({ok: false, reason: 'usage: mark key <key> | mark note (text on stdin) | mark event (JSON on stdin)'})
   })
 })
 
@@ -122,5 +124,57 @@ describe('refusal texts', () => {
     expect(REFUSAL.notPaused('save-note')).toBe('step save-note is not paused')
     expect(STEP_PATTERN.test('save-note-2')).toBe(true)
     expect([MAX_SEGMENTS, QUICK_DEATH_SECONDS]).toEqual([50, 2])
+  })
+})
+
+describe('inputMark', () => {
+  const at = 1761200000
+
+  test('a click marks a ring at its point, named as the browser tools name it', () => {
+    const click = {kind: 'click', point: {x: 40, y: 50}, button: 'left', double: false, modifiers: []} as const
+    expect(inputMark({...click, modifiers: []}, at)).toEqual({kind: 'click', label: 'Click', point: {x: 40, y: 50}, at, endAt: at + MARK_SECONDS})
+    expect(inputMark({...click, modifiers: [], double: true}, at)?.label).toBe('Double-click')
+    expect(inputMark({...click, modifiers: [], button: 'right'}, at)?.label).toBe('Right-click')
+  })
+
+  test('a drag marks a ring where it ends, and names where it started', () => {
+    expect(inputMark({kind: 'drag', from: {x: 10, y: 20}, to: {x: 300.4, y: 20}, steps: 12}, at)).toEqual({
+      kind: 'click',
+      label: 'Drag',
+      text: 'from 10, 20',
+      point: {x: 300.4, y: 20},
+      at,
+      endAt: at + MARK_SECONDS
+    })
+  })
+
+  test('a key marks the key as vm record mark key does', () => {
+    const marked = markEvent({kind: 'key', key: 'ControlOrMeta+a'}, at)
+    expect(marked.ok).toBe(true)
+    expect(inputMark({kind: 'key', key: 'ControlOrMeta+a'}, at)).toEqual(marked.ok ? marked.event : undefined)
+  })
+
+  test('typed text never reaches the timeline, because vm input type can carry a password', () => {
+    const event = inputMark({kind: 'type', text: 'hunter2', submit: true, field: {x: 5, y: 6}}, at)
+    expect(event).toEqual({kind: 'type', label: 'Typed', text: '7 characters, then Enter', point: {x: 5, y: 6}, at, endAt: at + MARK_SECONDS})
+    expect(JSON.stringify(event)).not.toContain('hunter2')
+  })
+
+  test('a move marks nothing, as a hover does not', () => {
+    expect(inputMark({kind: 'move', point: {x: 1, y: 2}}, at)).toBeUndefined()
+  })
+})
+
+describe('parseMarkedEvent', () => {
+  test('an event inputMark built round-trips through its JSON', () => {
+    const event = inputMark({kind: 'drag', from: {x: 1, y: 2}, to: {x: 3, y: 4}, steps: 12}, 1761200000)
+    if (event === undefined) throw new Error('a drag has a timeline event')
+    expect(parseMarkedEvent(JSON.stringify(event))).toEqual({ok: true, event})
+  })
+
+  test('anything else is refused, so a bad line never reaches the timeline', () => {
+    for (const text of ['garbage', '{}', '{"kind":"drag","at":1,"endAt":2,"label":"x"}', '{"kind":"click","at":2,"endAt":1,"label":"x"}', '{"kind":"click","at":1,"endAt":2,"label":"x","point":{"x":"1","y":2}}']) {
+      expect(parseMarkedEvent(text).ok).toBe(false)
+    }
   })
 })

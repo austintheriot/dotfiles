@@ -351,7 +351,7 @@ test('a mark with an empty key refuses with the mac usage text and logs nothing'
   const marked = await world.request({command: 'mark', mark: {kind: 'key', key: ''}})
   const {out} = await world.collect()
 
-  expect(marked).toEqual({kind: 'refused', message: 'usage: mark key <key> | mark note (text on stdin)'})
+  expect(marked).toEqual({kind: 'refused', message: 'usage: mark key <key> | mark note (text on stdin) | mark event (JSON on stdin)'})
   expect(out('timeline.jsonl')).toBe('')
   world.clean()
 })

@@ -8,7 +8,7 @@ import type {WarmConfig} from '../../profile-core'
 import type {IGuest} from '../types'
 import type {IPrlctl} from './prlctl'
 import {WORKTREE_SCRIPT} from './provision'
-import {psLiteral} from './exec-core'
+import {psLiteral, pwshCommandArgv} from './exec-core'
 import {runChecked, type IStepGuest} from './step-guest'
 
 type Install = WarmConfig['installs'][number]
@@ -16,7 +16,6 @@ type Install = WarmConfig['installs'][number]
 export type WarmPlan = {checkout: string; installs: Install[]; inputs: StepInputs; secretNames: readonly string[]; secrets: readonly string[]}
 export type WarmDeps = {prlctl: IPrlctl; checkout: Pick<IGuest, 'copyCheckout'>; readSecrets: (names: readonly string[]) => string[]}
 
-const GUEST_PWSH = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
 // SYSTEM owns the folder, and the file grants read to the signed-in desktop user only, who runs the installs.
 const SECRETS_PATH = 'C:\\ProgramData\\vm\\warm-secrets.json'
 const INSTALL_TIMEOUT_MS = 30 * 60_000
@@ -41,16 +40,14 @@ export function planWarm(checkout: string, warm: WarmConfig, readSecrets: WarmDe
 const WRITE_SECRETS = [
   `$vmPath = ${psLiteral(SECRETS_PATH)}`,
   '$vmUser = (Get-CimInstance Win32_ComputerSystem).UserName',
-  `if (-not $vmUser) { [Console]::Error.WriteLine("vm: no desktop user is signed in"); exit ${EXIT.unavailable} }`,
+  `if (-not $vmUser) { [Console]::Error.WriteLine('vm: no desktop user is signed in'); exit ${EXIT.unavailable} }`,
   'New-Item -ItemType File -Force -Path $vmPath | Out-Null',
-  'icacls $vmPath /inheritance:r /grant:r "SYSTEM:F" "${vmUser}:R" | Out-Null',
+  "icacls $vmPath /inheritance:r /grant:r 'SYSTEM:F' ($vmUser + ':R') | Out-Null",
   `if ($LASTEXITCODE -ne 0) { exit ${EXIT.unavailable} }`,
   '[System.IO.File]::WriteAllText($vmPath, [Console]::In.ReadToEnd())'
 ].join('; ')
 
 const REMOVE_SECRETS = `Remove-Item -LiteralPath ${psLiteral(SECRETS_PATH)} -Force -ErrorAction SilentlyContinue; if (Test-Path -LiteralPath ${psLiteral(SECRETS_PATH)}) { exit ${EXIT.unavailable} }`
-
-const pwshArgv = (command: string): string[] => [GUEST_PWSH, '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command]
 
 // The message quotes the profile command as a single-quoted literal: a $env:NAME in it must not expand to a secret.
 export const installsScript = (installs: readonly Install[], secretNames: readonly string[]): string =>
@@ -72,12 +69,12 @@ export const installsScript = (installs: readonly Install[], secretNames: readon
 
 function writeSecrets(prlctl: IPrlctl, uuid: string, plan: WarmPlan): void {
   const values = Object.fromEntries(plan.secretNames.map((name, index) => [name, plan.secrets[index] ?? '']))
-  const result = prlctl.execSync(uuid, 'system', pwshArgv(WRITE_SECRETS), new TextEncoder().encode(JSON.stringify(values)))
+  const result = prlctl.execSync(uuid, 'system', pwshCommandArgv(WRITE_SECRETS), new TextEncoder().encode(JSON.stringify(values)))
   if (result.hostCode !== 0) throw new VmError(`writing the warm secrets file in the base failed (exit ${result.hostCode}): ${result.stderr.trim() || 'no error text'}`, EXIT.unavailable)
 }
 
 function removeSecrets(prlctl: IPrlctl, uuid: string): void {
-  const result = prlctl.execSync(uuid, 'system', pwshArgv(REMOVE_SECRETS))
+  const result = prlctl.execSync(uuid, 'system', pwshCommandArgv(REMOVE_SECRETS))
   if (result.hostCode !== 0) throw new VmError(`vm could not delete ${SECRETS_PATH} in the base (exit ${result.hostCode}), so the base keeps the warm secrets`, EXIT.unavailable)
 }
 

@@ -15,6 +15,7 @@ import {
   VISIBILITY_DELAY_MS,
   commandScript,
   psLiteral,
+  pwshCommandArgv,
   scriptPrelude,
   confirmedStaleRuns,
   elevatedMayRegister,
@@ -76,6 +77,24 @@ const slotOf = (script: Uint8Array, prelude: Uint8Array = CHECKOUT_PRELUDE): Uin
 }
 
 const runIdFor = (seed: number): RunId => newRunId(seededBytes(seed))
+
+describe('pwshCommandArgv', () => {
+  test('runs the script with pwsh 7 and no profile', () => {
+    expect(pwshCommandArgv("Write-Output 'a'")).toEqual(['C:\\Program Files\\PowerShell\\7\\pwsh.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', "Write-Output 'a'"])
+  })
+
+  test('refuses a script with a double quote, which the guest command line drops', () => {
+    let caught: unknown
+    try {
+      pwshCommandArgv('Write-Output "a"')
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(VmError)
+    expect((caught as VmError).exitCode).toBe(EXIT.software)
+    expect((caught as VmError).message).toContain('double quote')
+  })
+})
 
 describe('run ids', () => {
   test('newRunId gives vm- plus 32 lowercase hex characters from the byte source', () => {

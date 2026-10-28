@@ -9,6 +9,15 @@ const PS_SINGLE_QUOTES = /['\u2018\u2019\u201A\u201B]/g
 // The one way vm puts host text into PowerShell code: a single-quoted literal, in which nothing expands.
 export const psLiteral = (text: string): string => `'${text.replace(PS_SINGLE_QUOTES, quote => quote + quote)}'`
 
+const GUEST_PWSH = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
+
+// prlctl exec joins the argv into one Windows command line, and the guest parse drops every double quote inside it
+// (measured 2026-10-27), so a -Command script uses single-quoted literals only.
+export function pwshCommandArgv(script: string): string[] {
+  if (script.includes('"')) throw new VmError('a pwsh -Command script for prlctl exec holds a double quote, which the guest command line drops', EXIT.software)
+  return [GUEST_PWSH, '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script]
+}
+
 export type RunId = string & {readonly __runId: unique symbol}
 
 const RUN_ID_BYTES = 16

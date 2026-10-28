@@ -484,6 +484,7 @@ describe('winImage', () => {
     expect(execs.some(exec => exec.stdin.includes('NPM_TOKEN-value'))).toBe(true)
     expect(world.scriptsRun().some(body => body.includes('NPM_TOKEN-value'))).toBe(false)
     expect(execs.every(exec => !exec.argv.join(' ').includes('NPM_TOKEN-value'))).toBe(true)
+    expect(execs.every(exec => !exec.argv.join(' ').includes('"'))).toBe(true)
   })
 
   test('display and prompts record a hash of their scripts and settings, so an edit runs them again', async () => {
@@ -520,12 +521,64 @@ describe('winImage', () => {
     expect(world.scriptsRun()).toEqual([])
   })
 
-  test('provision refuses a profile with provision files for win, before it touches the base', async () => {
+  test('provision copies each provision file into the desktop user home over exec stdin, never through the share', async () => {
+    const hostDir = mkdtempSync(join(tmpdir(), 'vm-win-provision-files-'))
+    writeFileSync(join(hostDir, 'login.json'), '{"tier":"secret-value"}')
+    const writes: {user: string; argv: string; stdin: string}[] = []
+    const sharedBytes: string[] = []
+    const world = setup({
+      programs: {
+        'powershell.exe': () => {
+          writeFileSync(join(world.share.hostDir, 'provision', PWSH_EXIT_FILE), '0')
+          return {code: 0}
+        },
+        'C:\\Program Files\\PowerShell\\7\\pwsh.exe': ({user, argv, stdin, share}) => {
+          writes.push({user, argv: argv.join(' '), stdin: new TextDecoder().decode(stdin ?? new Uint8Array())})
+          sharedBytes.push(...[...share.values()].map(bytes => new TextDecoder().decode(bytes)))
+          return {code: 0}
+        }
+      }
+    })
+    const files = [{host: join(hostDir, 'login.json'), guest: '.config/example/login.json'}]
+    await world.runStep('provision', {checkout: undefined, profile: {...PROFILE, provisionFiles: files}})
+    expect(writes).toHaveLength(1)
+    expect(writes[0]?.user).toBe('desktop')
+    expect(writes[0]?.stdin).toBe('{"tier":"secret-value"}')
+    expect(writes[0]?.argv).toContain("'.config\\example\\login.json'")
+    expect(writes[0]?.argv).not.toContain('secret-value')
+    expect(writes[0]?.argv).not.toContain('"')
+    expect(world.scriptsRun().some(body => body.includes('secret-value'))).toBe(false)
+    expect(sharedBytes.some(text => text.includes('secret-value'))).toBe(false)
+    expect(world.markers().provision).toBeDefined()
+  })
+
+  test('provision refuses a provision file that is missing on the host, before it touches the base', async () => {
     const world = setup()
-    const error = await failure(() => world.runStep('provision', {checkout: undefined, profile: {...PROFILE, provisionFiles: [{host: '/tmp/a', guest: 'C:\\a'}]}}))
-    expect(error.exitCode).toBe(EXIT.config)
+    const error = await failure(() => world.runStep('provision', {checkout: undefined, profile: {...PROFILE, provisionFiles: [{host: '/nonexistent/vm-test/login.json', guest: 'login.json'}]}}))
+    expect(error.exitCode).toBe(EXIT.noInput)
+    expect(error.message).toContain('/nonexistent/vm-test/login.json')
     expect(world.scriptsRun()).toEqual([])
     expect(world.backups()).toEqual([])
+  })
+
+  test('provision fails the step and names the guest path when the copy into the base fails', async () => {
+    const hostDir = mkdtempSync(join(tmpdir(), 'vm-win-provision-files-'))
+    writeFileSync(join(hostDir, 'login.json'), '{}')
+    const world = setup({
+      programs: {
+        'powershell.exe': () => {
+          writeFileSync(join(world.share.hostDir, 'provision', PWSH_EXIT_FILE), '0')
+          return {code: 0}
+        },
+        'C:\\Program Files\\PowerShell\\7\\pwsh.exe': () => ({code: 1, stderr: 'icacls failed'})
+      }
+    })
+    const files = [{host: join(hostDir, 'login.json'), guest: '.config/example/login.json'}]
+    const error = await failure(() => world.runStep('provision', {checkout: undefined, profile: {...PROFILE, provisionFiles: files}}))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toContain('.config/example/login.json')
+    expect(error.message).toContain('icacls failed')
+    expect(world.markers().provision).toBeUndefined()
   })
 
   test('signin turns the shared clipboard on while the person signs in, and off before the base suspends', async () => {

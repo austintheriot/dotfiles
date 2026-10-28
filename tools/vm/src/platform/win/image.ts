@@ -6,6 +6,7 @@ import {readBaseImageState, recordMarker} from '../../image/host-state'
 import type {StepInputs} from '../../image/steps'
 import type {Owner} from '../../lease'
 import {onTeardownSignal, type ISignalHost} from '../../signals'
+import {readProvisionFiles} from '../../provision-files'
 import type {ISlotStore} from '../../slots'
 import type {IGuest, IImageBuilder, IImageSession, ImageRequest} from '../types'
 import {audioStep} from './audio-step'
@@ -18,6 +19,7 @@ import {logonStep} from './logon'
 import {vmNamed, type IPrlctl, type PrlChange, type PrlSharing, type PrlVm} from './prlctl'
 import {PROMPTS_CHANGES, PROMPTS_INPUTS, promptsStep} from './prompts'
 import {provisionChanges, provisionInputs, provisionStep, type ProvisionHost} from './provision'
+import {copyProvisionFiles} from './provision-files'
 import {parseGuestSnapshot, quiescent} from './quiescence'
 import {XFER_SHARE_NAME, type Share} from './share'
 import {signinGuide, signinStep} from './signin'
@@ -103,13 +105,18 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
   const definitionFor = (step: WinStep, request: ImageRequest, warm: WarmPlan | undefined): StepDefinition => {
     const plain = (run: StepDefinition['run'], changes: StepDefinition['changes'] = NO_CHANGES): StepDefinition => ({person: false, window: false, clipboard: false, changes, run})
     switch (step) {
-      case 'provision':
-        if (request.profile.provisionFiles.length > 0)
-          throw new VmError('vm does not copy provision files into a win base yet; remove the provision files that apply to win from the vm profile', EXIT.config)
+      case 'provision': {
+        // Read before the base boots, so a missing host file fails before any change.
+        const files = readProvisionFiles(request.profile.provisionFiles)
         return plain(
-          async ({uuid, share, guest}) => done(await provisionStep({prlctl: deps.prlctl, host: deps.provisionHost, clock: deps.clock, sleep: deps.sleep, log: deps.log, pins: deps.pins}, uuid, share, guest)),
+          async ({uuid, share, guest}) => {
+            const inputs = await provisionStep({prlctl: deps.prlctl, host: deps.provisionHost, clock: deps.clock, sleep: deps.sleep, log: deps.log, pins: deps.pins}, uuid, share, guest)
+            copyProvisionFiles(deps.prlctl, uuid, files)
+            return done(inputs)
+          },
           sharing => provisionChanges(sharing, deps.xferRoot)
         )
+      }
       case 'isolate':
         return plain(async ({uuid}) => done(isolateStep(deps.prlctl, uuid)))
       case 'display':

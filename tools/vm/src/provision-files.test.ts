@@ -2,9 +2,9 @@ import {afterEach, describe, expect, test} from 'bun:test'
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {EXIT} from '../../config'
-import {VmError} from '../../errors'
-import {readProvisionFiles} from './provision'
+import {EXIT} from './config'
+import {VmError} from './errors'
+import {readProvisionFiles} from './provision-files'
 
 const dirs: string[] = []
 afterEach(() => dirs.splice(0).forEach(dir => rmSync(dir, {recursive: true, force: true})))

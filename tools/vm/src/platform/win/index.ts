@@ -3,8 +3,8 @@ import {mkdirSync} from 'node:fs'
 import {join} from 'node:path'
 import {slotCount, type WinCapacity} from '../../admission'
 import {flockOn, tryFlockOn, type AdmissionLock} from '../../admission-lock'
-import {EXIT} from '../../config'
-import {VmError} from '../../errors'
+import {EXIT, runLogRootFor} from '../../config'
+import {errorText, VmError} from '../../errors'
 import {HOME, IMAGE_STATE_FILE, LEASE_DIR} from '../../host-home'
 import {waitForEnter} from '../../host-prompt'
 import {readSecrets} from '../../host-secrets'
@@ -22,8 +22,10 @@ import {fileBundleStore, WIN_CLONE_DIR, type IBundleStore} from './bundles'
 import {spawnCdpForwardSync, type ForwardOutcome} from './cdp-forward'
 import {PROCESS_STDIO, type HostStdio} from './chrome'
 import {LOOPBACK_DRIVER, PROVISION_PINS, type Pin, type ProvisionPins} from './constants'
+import {keepDetachedLogs} from './detached-logs'
 import {winDoctorFacts} from './doctor'
 import {runToExit, winExec, type RunDeps} from './exec'
+import {SHARE_DETACHED_DIR} from './exec-core'
 import {PROCESS_EXEC_IO} from './exec-io'
 import {createWinGuest} from './guest'
 import {compileWinTool, guestToolSourceKey, WIN_TOOL_NAMES} from './guest-tools'
@@ -46,6 +48,8 @@ export type WinPlatformDeps = {
   cloneDir: string
   files: IShareFiles
   shareFor: (vm: string) => Share
+  // Where vm down keeps the logs of vm exec --detach, beside the run log.
+  detachedLogDir: (vm: string) => string
   xferRoot: string
   makeFolder: (path: string) => void
   capacity: () => WinCapacity
@@ -177,6 +181,7 @@ export function createWinPlatform(deps: WinPlatformDeps): IWinPlatform {
       bundles: deps.bundles,
       cloneDir: deps.cloneDir,
       shareDir: vm => deps.shareFor(vm).hostDir,
+      keepLogs: vm => keepLogsOf(deps, vm),
       probe: uuid => guestProbe(prlctl, deps.clock, uuid),
       clock: deps.clock,
       sleep: deps.sleep
@@ -214,6 +219,17 @@ function currentProcessOwner(): Owner {
 
 const parallelsFacts = () => ({version: parseParallelsVersion(output(['prlctl', '--version'])), edition: parseParallelsEdition(output(['prlsrvctl', 'info', '--license', '--json']))})
 
+function keepLogsOf(deps: WinPlatformDeps, vm: string) {
+  const keepDir = deps.detachedLogDir(vm)
+  try {
+    const {kept, skipped} = keepDetachedLogs(join(deps.shareFor(vm).hostDir, SHARE_DETACHED_DIR), keepDir)
+    if (kept.length > 0) deps.err(`kept ${kept.length} detached log${kept.length === 1 ? '' : 's'} in ${keepDir}`)
+    if (skipped.length > 0) deps.err(`vm did not keep these files from the share, and vm down deletes them: ${skipped.join(', ')}`)
+  } catch (error) {
+    deps.err(`vm could not keep the detached logs of ${vm} in ${keepDir}: ${errorText(error)}`)
+  }
+}
+
 const baseLockPath = (base: string) => join(LEASE_DIR, `image-${base}.lock`)
 
 export const productionWinDeps = (capacity: () => WinCapacity): WinPlatformDeps => ({
@@ -222,6 +238,7 @@ export const productionWinDeps = (capacity: () => WinCapacity): WinPlatformDeps 
   cloneDir: WIN_CLONE_DIR,
   files: fileShareFiles(XFER_ROOT),
   shareFor,
+  detachedLogDir: vm => join(runLogRootFor(HOME), `${vm}-detached`),
   xferRoot: XFER_ROOT,
   makeFolder: path => void mkdirSync(path, {recursive: true}),
   capacity,

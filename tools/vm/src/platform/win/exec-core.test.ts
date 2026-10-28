@@ -594,10 +594,17 @@ describe('detachedCommandText', () => {
     expect(text).toContain("'r1.log'")
   })
 
+  test('the task writes its output into the share, so the log lives on the host and outlives the VM', () => {
+    const text = detachedCommandText({kind: 'text', text: 'Start-Process notepad'}, 'r1')
+    expect(text).toContain("Join-Path $PSScriptRoot '..\\..\\detached'")
+    expect(text).toContain('-VmLog')
+    expect(text).toContain('Out-File -LiteralPath $VmLog')
+  })
+
   test('the command line reaches the task file as one PowerShell literal, never as code in the outer script', () => {
     const text = detachedCommandText({kind: 'text', text: "Write-Output 'hi'; $env:X"}, 'r2')
     const value = text.split(' -Value ')[1] ?? ''
-    expect(value.startsWith("'& { try { Write-Output ''hi''; $env:X }")).toBe(true)
+    expect(value.startsWith("'param($VmLog) & { try { Write-Output ''hi''; $env:X }")).toBe(true)
   })
 
   test('the task unregisters itself when its command ends, even after a failure', () => {

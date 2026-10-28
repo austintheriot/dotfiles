@@ -88,11 +88,13 @@ function setup(options: WorldOptions = {}) {
     stepClock: () => void (guestClock.offsetMs = script.offsetAfterStepMs)
   }
   const bundles = options.wrapStore?.(store, {resumeBase: () => prlctl.resume(base.uuid, false)}) ?? store
+  const keptWithShare: string[] = []
   const hypervisor = winHypervisor({
     prlctl,
     bundles,
     cloneDir: CLONE_DIR,
     shareDir,
+    keepLogs: vm => void keptWithShare.push(`${vm} share=${store.directories().includes(shareDir(vm))}`),
     probe: () => probe,
     clock: () => time.nowMs,
     sleep: async ms => void (time.nowMs += ms)
@@ -100,7 +102,7 @@ function setup(options: WorldOptions = {}) {
   const clones = () => prlctl.vms().filter(vm => vm.name === CLONE)
   const cloneState = () => hypervisor.listVms().find(vm => vm.name === CLONE)?.state
   const foreignState = () => prlctl.vms().find(vm => vm.name === FOREIGN)?.state
-  return {store, prlctl, hypervisor, guestClock, clones, cloneState, foreignState, time}
+  return {store, prlctl, hypervisor, guestClock, clones, cloneState, foreignState, time, keptWithShare}
 }
 
 describe('clone', () => {
@@ -372,6 +374,14 @@ describe('destroy', () => {
     world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})
     world.hypervisor.destroy(CLONE)
     expect(world.clones()).toEqual([])
+    expect(world.store.directories()).toEqual([BASE_HOME])
+  })
+
+  test('destroy keeps the logs while the share folder still exists, then removes the folder', () => {
+    const world = setup()
+    world.hypervisor.clone(BASE, CLONE)
+    world.hypervisor.destroy(CLONE)
+    expect(world.keptWithShare).toEqual([`${CLONE} share=true`])
     expect(world.store.directories()).toEqual([BASE_HOME])
   })
 

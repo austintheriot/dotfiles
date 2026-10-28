@@ -68,6 +68,7 @@ export function fakeWinDeps(options: FakeWinOptions) {
     cloneDir: join(options.root, 'Parallels'),
     files: fileShareFiles(xferRoot),
     shareFor,
+    detachedLogDir: vm => join(options.root, 'logs', `${vm}-detached`),
     xferRoot,
     makeFolder: (path: string) => void mkdirSync(path, {recursive: true}),
     capacity: () => options.capacity ?? {kind: 'unlicensed'},

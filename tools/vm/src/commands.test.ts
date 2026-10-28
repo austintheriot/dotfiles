@@ -1426,8 +1426,9 @@ describe('the win platform in the VM commands', () => {
     const platform = quietWinPlatform(fakeHypervisor(new Map([['pr-qa-7-win', 'running']])), {
       guest: {...untouchedPlatform.guest, exec: async (_vm, command) => (commands.push(command.commandLine), {code: 0, stdoutClosed: false}), explainExecFailure: () => undefined}
     })
-    const code = await execute({kind: 'exec', id: WIN_7, commandLine: 'Start-Process notepad', target: {platform: 'win', token: 'standard', detach: true}}, {}, noProfile, platform, {...HOST, guard: () => {}})
-    expect(code).toBe(0)
+    const notes = await captured('error', async () => expect(await execute({kind: 'exec', id: WIN_7, commandLine: 'Start-Process notepad', target: {platform: 'win', token: 'standard', detach: true}}, {}, noProfile, platform, {...HOST, guard: () => {}})).toBe(0))
+    expect(notes).toHaveLength(1)
+    expect(notes[0]).toMatch(/^detached log on this Mac: .*\/pr-qa-7-win\/detached\/[0-9a-f]{8}\.log\. vm down keeps it in .*\/Library\/Logs\/vm\/pr-qa-7-win-detached\/$/)
     expect(commands).toHaveLength(1)
     expect(commands[0]).toContain('Register-ScheduledTask')
     expect(commands[0]).toContain('Start-Process notepad')

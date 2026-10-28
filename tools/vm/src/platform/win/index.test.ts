@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {mkdtempSync, rmSync} from 'node:fs'
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT} from '../../config'
@@ -127,6 +127,18 @@ describe('createWinPlatform', () => {
       world.platform.hypervisor.destroy('pr-qa-7-win')
       expect(world.prlctl.vms().map(vm => vm.name)).toEqual([])
     })
+  })
+})
+
+test('vm down keeps the detached logs from the share beside the run log, and says where', async () => {
+  await withWorld({vms: [fakeVm({name: 'pr-qa-7-win', state: 'stopped'})]}, world => {
+    const shared = join(world.shareFor('pr-qa-7-win').hostDir, 'detached')
+    mkdirSync(shared, {recursive: true})
+    writeFileSync(join(shared, 'ab12cd34.log'), 'app started\n')
+    world.platform.hypervisor.destroy('pr-qa-7-win')
+    const keepDir = world.deps.detachedLogDir('pr-qa-7-win')
+    expect(readFileSync(join(keepDir, 'ab12cd34.log'), 'utf8')).toBe('app started\n')
+    expect(world.lines.err).toContain(`kept 1 detached log in ${keepDir}`)
   })
 })
 

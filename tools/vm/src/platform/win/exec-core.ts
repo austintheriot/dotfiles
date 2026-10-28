@@ -54,6 +54,7 @@ export const runFiles = (shareRoot: string, runId: RunId): RunFiles => {
 }
 
 export const SHARE_INBOX_DIR = 'inbox'
+export const SHARE_DETACHED_DIR = 'detached'
 
 // Provision copies every guest tool here, and every host call names a tool through guestToolPath, so the two cannot drift.
 export const GUEST_TOOLS_DIR = 'C:\\ProgramData\\vm'
@@ -344,19 +345,20 @@ export function detachedCommandText(body: CommandBody, runId: string): string {
   const inGuestDir = (file: string) => `(Join-Path $env:LOCALAPPDATA ${psLiteral(`vm\\detached\\${file}`)})`
   const scriptCopy = body.kind === 'script' ? `${runId}-${body.name}` : undefined
   const command = body.kind === 'text' ? body.text : [`& ${inGuestDir(`${runId}-${body.name}`)}`, ...body.args.map(scriptArgument)].join(' ')
-  const taskFile = [
-    `& { try { ${command} } finally { Unregister-ScheduledTask -TaskName ${psLiteral(task)} -Confirm:$false -ErrorAction SilentlyContinue } } *>&1`,
-    `Out-File -LiteralPath ${inGuestDir(`${runId}.log`)} -Encoding utf8`
-  ].join(' | ')
+  // The log goes to the share, a host folder, so the host can read it while the app runs and vm down can keep it.
+  const taskFile = `param($VmLog) & { try { ${command} } finally { Unregister-ScheduledTask -TaskName ${psLiteral(task)} -Confirm:$false -ErrorAction SilentlyContinue } } *>&1 | Out-File -LiteralPath $VmLog -Encoding utf8`
   return [
     `$vmDir = Join-Path $env:LOCALAPPDATA 'vm\\detached'`,
     'New-Item -ItemType Directory -Force -Path $vmDir | Out-Null',
+    `$vmLogDir = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\\..\\${SHARE_DETACHED_DIR}'))`,
+    'New-Item -ItemType Directory -Force -Path $vmLogDir | Out-Null',
+    `$vmLog = Join-Path $vmLogDir ${psLiteral(`${runId}.log`)}`,
     ...(scriptCopy === undefined ? [] : [`Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\\..\\${SHARE_INBOX_DIR}\\${body.kind === 'script' ? body.name : ''}') -Destination (Join-Path $vmDir ${psLiteral(scriptCopy)})`]),
     `Set-Content -LiteralPath (Join-Path $vmDir ${psLiteral(`${runId}.ps1`)}) -Encoding utf8 -Value ${psLiteral(taskFile)}`,
-    `$vmAction = New-ScheduledTaskAction -Execute ${psLiteral(GUEST_PWSH_PATH)} -Argument ('-NoLogo -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + (Join-Path $vmDir ${psLiteral(`${runId}.ps1`)}) + '"') -WorkingDirectory (Get-Location).Path`,
+    `$vmAction = New-ScheduledTaskAction -Execute ${psLiteral(GUEST_PWSH_PATH)} -Argument ('-NoLogo -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + (Join-Path $vmDir ${psLiteral(`${runId}.ps1`)}) + '" -VmLog "' + $vmLog + '"') -WorkingDirectory (Get-Location).Path`,
     '$vmPrincipal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited',
     `Register-ScheduledTask -TaskName ${psLiteral(task)} -Action $vmAction -Principal $vmPrincipal -Force | Out-Null`,
     `Start-ScheduledTask -TaskName ${psLiteral(task)}`,
-    `Write-Output ('detached: ' + (Join-Path $vmDir ${psLiteral(`${runId}.log`)}))`
+    `Write-Output ('detached: ' + $vmLog)`
   ].join('; ')
 }

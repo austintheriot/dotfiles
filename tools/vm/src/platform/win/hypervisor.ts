@@ -24,6 +24,8 @@ export type WinHypervisorDeps = {
   bundles: IBundleStore
   cloneDir: string
   shareDir: (vm: string) => string
+  // Runs before the share folder goes, so a log the guest wrote there outlives the VM.
+  keepLogs: (vm: string) => void
   probe: (uuid: string) => IGuestProbe
   clock: () => number
   sleep: (ms: number) => Promise<void>
@@ -307,6 +309,7 @@ export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
       const target = findVm(vm)
       if (target !== undefined) stopAndDelete(target)
       bundles.remove(bundlePath(vm))
+      deps.keepLogs(vm)
       bundles.remove(deps.shareDir(vm))
     },
 

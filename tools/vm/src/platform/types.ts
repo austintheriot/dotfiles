@@ -42,6 +42,9 @@ export interface IGuest {
   push(vm: string, file: InboxFile, guestDir: string | undefined): string
   // Synchronous. hostFd is open for writing with O_APPEND and owned by the caller: never close or seek it.
   // Returns COPY_COMPLETE after the last byte is written. Throws on a partial copy. To retry, truncate hostFd to 0 first.
+  // Synchronous, with the same fd rules as push. The bytes go to the guest on exec stdin only, into ~/xfer/<name>, in a file
+  // only the desktop user can read. Never through the share. Returns the guest path.
+  pushSecret(vm: string, file: InboxFile): string
   pull(vm: string, guestPath: string, hostFd: number): CopyComplete
   copyCheckout(vm: string, checkout: string, paths: readonly string[]): void
   prepare(vm: string, setup: GuestSetup): void

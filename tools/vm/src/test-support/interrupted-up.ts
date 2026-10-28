@@ -61,6 +61,7 @@ const platform: IPlatform = {
   guest: {
     exec: unused('exec'),
     push: unused('push'),
+    pushSecret: unused('pushSecret'),
     pull: unused('pull'),
     copyCheckout: () => {
       if (mode === 'copy-child') {

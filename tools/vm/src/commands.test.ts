@@ -1111,6 +1111,7 @@ const untouchedPlatform: IPlatform = {
   guest: {
     exec: unused('exec'),
     push: unused('push'),
+    pushSecret: unused('pushSecret'),
     pull: unused('pull'),
     copyCheckout: unused('copyCheckout'),
     prepare: unused('prepare'),
@@ -1859,6 +1860,39 @@ describe('execute push', () => {
       expect(pushed).toEqual(['pr-qa-7-mac shot.png inbox bytes undefined'])
       expect(printed).toEqual(['/Users/admin/xfer/shot.png'])
     } finally {
+      world.cleanup()
+    }
+  })
+
+  test('push --secret sends the bytes through pushSecret and deletes the inbox copy', async () => {
+    const world = pullWorld()
+    try {
+      const inboxed = join(inboxIn(world), 'token.txt')
+      writeFileSync(inboxed, 'tok-123')
+      const sent: string[] = []
+      const pushSecret: IPlatform['guest']['pushSecret'] = (vm, file) => (sent.push(`${vm} ${file.name} ${readFileSync(file.fd, 'utf8')}`), '/Users/admin/xfer/token.txt')
+      const platform: IPlatform = {...noVmsPlatform, guest: {...noVmsPlatform.guest, pushSecret}}
+      const printed = await captured('log', () => execute({kind: 'push', id: MAC_7, name: 'token.txt', secret: true}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir}))
+      expect(sent).toEqual(['pr-qa-7-mac token.txt tok-123'])
+      expect(printed).toEqual(['/Users/admin/xfer/token.txt'])
+      expect(existsSync(inboxed)).toBe(false)
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('push --secret warns with the path when the inbox copy cannot be deleted, and still prints the guest path', async () => {
+    const world = pullWorld()
+    const inbox = inboxIn(world)
+    try {
+      writeFileSync(join(inbox, 'token.txt'), 'tok-123')
+      const platform: IPlatform = {...noVmsPlatform, guest: {...noVmsPlatform.guest, pushSecret: () => (chmodSync(inbox, 0o500), '/Users/admin/xfer/token.txt')}}
+      const errors = await captured('error', () =>
+        captured('log', () => execute({kind: 'push', id: MAC_7, name: 'token.txt', secret: true}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir}))
+      )
+      expect(errors.join('\n')).toContain(join(inbox, 'token.txt'))
+    } finally {
+      chmodSync(inbox, 0o700)
       world.cleanup()
     }
   })

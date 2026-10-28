@@ -37,6 +37,7 @@ function fakeMac(listVms: () => HypervisorVm[]): IPlatform {
     guest: {
       exec: unused('exec'),
       push: unused('push'),
+      pushSecret: unused('pushSecret'),
       pull: unused('pull'),
       copyCheckout: unused('copyCheckout'),
       prepare: unused('prepare'),

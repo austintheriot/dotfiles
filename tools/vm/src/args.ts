@@ -17,7 +17,7 @@ export type Command =
   | {kind: 'up'; id: VmId; worktree: string; window: boolean; audio: Audio}
   | {kind: 'exec'; id: VmId; commandLine: string; target: ExecTarget; stdin?: 'read'}
   | {kind: 'pull'; id: VmId; path: string; name: string}
-  | {kind: 'push'; id: VmId; name: string; to?: string}
+  | {kind: 'push'; id: VmId; name: string; to?: string; secret?: true}
   | {kind: 'record-start'; id: VmId; step: StepName; caption: string}
   | {kind: 'record-stop'; id: VmId}
   | {kind: 'render'; id: VmId; step: StepName}
@@ -212,7 +212,11 @@ function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, o
     .addArgument(platformArgument())
     .argument('<name>', 'a file name in the inbox, with no directory', parseFileName)
     .option('--to <vm-dir>', 'the directory in the VM; the transfer directory by default')
-    .action((pr, platform, name, options) => emit({kind: 'push', id: vmId(pr, platform), name, ...(options.to === undefined ? {} : {to: options.to})}))
+    .option('--secret', 'send the file over exec stdin into the transfer directory, readable by the desktop user only, then delete the inbox copy')
+    .action((pr, platform, name, options) => {
+      if (options.secret && options.to !== undefined) refuse('--secret always writes to the transfer directory, so it cannot take --to')
+      emit({kind: 'push', id: vmId(pr, platform), name, ...(options.to === undefined ? {} : {to: options.to}), ...(options.secret ? {secret: true as const} : {})})
+    })
 
   const record = program.command('record').description('record Dev QA steps as edited MP4 videos')
   record

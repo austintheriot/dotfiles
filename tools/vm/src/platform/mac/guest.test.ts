@@ -1,10 +1,10 @@
 import {describe, expect, test} from 'bun:test'
-import {mkdirSync, mkdtempSync, rmSync} from 'node:fs'
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EXIT} from '../../config'
 import {run} from '../../proc'
-import {macExecScript} from './guest'
+import {macExecScript, PUSH_SECRET_SCRIPT} from './guest'
 
 describe('macExecScript', () => {
   test('puts the command line verbatim after a cd that exits when it fails', () => {
@@ -33,6 +33,23 @@ describe('macExecScript', () => {
       mkdirSync(join(home, 'wt'))
       const result = run(['/bin/zsh', '-f', '-c', macExecScript('print -r -- $PWD:t')], {env: {HOME: home}})
       expect({code: result.code, stdout: result.stdout, stderr: result.stderr}).toEqual({code: 0, stdout: 'wt\n', stderr: ''})
+    } finally {
+      rmSync(home, {recursive: true, force: true})
+    }
+  })
+})
+
+describe('PUSH_SECRET_SCRIPT', () => {
+  test('writes stdin to ~/xfer/<name> readable by the owner only, and prints the path', () => {
+    const home = mkdtempSync(join(tmpdir(), 'vm-secret-'))
+    try {
+      mkdirSync(join(home, 'xfer'))
+      writeFileSync(join(home, 'xfer', 'token.txt'), 'stale', {mode: 0o644})
+      const result = Bun.spawnSync(['zsh', '-f', '-c', PUSH_SECRET_SCRIPT, 'zsh', 'token.txt'], {env: {HOME: home, PATH: '/usr/bin:/bin'}, stdin: new TextEncoder().encode('tok-123')})
+      expect(result.exitCode).toBe(0)
+      expect(result.stdout.toString().trim()).toBe(join(home, 'xfer', 'token.txt'))
+      expect(readFileSync(join(home, 'xfer', 'token.txt'), 'utf8')).toBe('tok-123')
+      expect(statSync(join(home, 'xfer', 'token.txt')).mode & 0o777).toBe(0o600)
     } finally {
       rmSync(home, {recursive: true, force: true})
     }

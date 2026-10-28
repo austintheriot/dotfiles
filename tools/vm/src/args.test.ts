@@ -228,6 +228,8 @@ describe('parseArgs', () => {
   test('push takes a plain file name from the inbox, and --to names a guest directory', async () => {
     expect(await run(['push', '7', 'mac', 'shot.png'])).toEqual({kind: 'push', id: {pr: 7, platform: 'mac'}, name: 'shot.png'})
     expect(await run(['push', '7', 'mac', 'shot.png', '--to', '/tmp'])).toEqual({kind: 'push', id: {pr: 7, platform: 'mac'}, name: 'shot.png', to: '/tmp'})
+    expect(await run(['push', '--secret', '7', 'win', 'token.txt'])).toEqual({kind: 'push', id: {pr: 7, platform: 'win'}, name: 'token.txt', secret: true})
+    expect((await exit(['push', '--secret', '7', 'win', 'token.txt', '--to', 'C:\\x'])).code).toBe(64)
   })
 
   test('push refuses a name that is a path', async () => {

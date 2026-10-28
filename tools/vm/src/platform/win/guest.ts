@@ -1,4 +1,6 @@
+import {readFileSync} from 'node:fs'
 import {join} from 'node:path'
+import {writeUserOnlyFile} from './provision-files'
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
 import {toCookieParam} from '../../image/session'
@@ -159,6 +161,11 @@ export function createWinGuest(deps: WinGuestDeps): IGuest {
       const pushed = runScript(vm, share, PUSH_SCRIPT, {source, dir: target.path, relative: target.relative, name, size: copied.bytes}, TRANSFER_TIMEOUT_MS)
       if (pushed.code !== 0) throw new VmError(`vm: could not copy ${name} into ${vm}: ${guestText(pushed.stderr)}`, EXIT.unavailable)
       return guestText(pushed.stdout)
+    },
+    pushSecret(vm, file) {
+      const name = requireGuestName(file.name)
+      const stdout = writeUserOnlyFile(deps.prlctl, deps.uuidOf(vm), `${TRANSFER_DIR}/${name}`, new Uint8Array(readFileSync(file.fd)))
+      return guestText(stdout)
     },
     pull(vm, guestPath, hostFd) {
       const source = located(requireGuestPath(guestPath))

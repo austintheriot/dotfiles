@@ -21,6 +21,8 @@ export const macExecScript = (commandLine: string): string =>
 
 const execScript = (command: GuestCommand) => (command.cwd === 'checkout' ? macExecScript(command.commandLine) : command.commandLine)
 
+// rm first, because cat > keeps the mode of a file that already exists.
+export const PUSH_SECRET_SCRIPT = 'umask 077; dir=$HOME/xfer; mkdir -p -- "$dir" && rm -f -- "$dir/$1" && cat > "$dir/$1" && print -r -- "$dir/$1"'
 const PUSH_SCRIPT = 'dir=${1/#\\~/$HOME}; mkdir -p -- "$dir" && cat > "$dir/$2" && print -r -- "$dir/$2"'
 
 const PERFORM_OS_SCRIPT = `const {performOs} = await import('${VM_VIDEO_TOOLS}/os-shell.ts')
@@ -54,6 +56,11 @@ export function createMacGuest(): IGuest {
     },
     push(vm, file, guestDir) {
       const pushed = tartRun(['tart', 'exec', '-i', vm, 'zsh', '-c', PUSH_SCRIPT, 'zsh', guestDir ?? TRANSFER_DIR, file.name], {stdin: {fd: file.fd}})
+      if (pushed.code !== 0) throw new VmError(`could not copy ${file.name} into ${vm}: ${pushed.stderr.trim()}`, EXIT.unavailable)
+      return pushed.stdout.trim()
+    },
+    pushSecret(vm, file) {
+      const pushed = tartRun(['tart', 'exec', '-i', vm, 'zsh', '-c', PUSH_SECRET_SCRIPT, 'zsh', file.name], {stdin: {fd: file.fd}})
       if (pushed.code !== 0) throw new VmError(`could not copy ${file.name} into ${vm}: ${pushed.stderr.trim()}`, EXIT.unavailable)
       return pushed.stdout.trim()
     },

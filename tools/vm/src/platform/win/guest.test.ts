@@ -7,6 +7,7 @@ import {EXIT} from '../../config'
 import {createInbox, withInboxFile} from '../../host-files'
 import {vmErrorFrom} from '../../test-support/vm-error'
 import {LAUNCHER_PATH} from './exec'
+import {GUEST_PWSH_PATH} from './exec-core'
 import {FAKE_EFFECTS_FILE, fakePrlctl, fakeTime, fakeVm, launcherModel, memoryGuest, type FakeCommand, type FakeCommandCall, type FakeShare, type GuestProgram, type GuestServer} from './fake-prlctl'
 import {CHECKOUT_SCRIPT, PROBE_SCRIPT, PULL_SCRIPT, PUSH_SCRIPT, SYNC_SCRIPT, createWinGuest, type WinGuestDeps} from './guest'
 import {ReaderClosedError} from './exec'
@@ -197,6 +198,26 @@ describe('push', () => {
 
     expect(printed).toBe(`${GUEST_PROFILE}\\xfer\\notes.txt`)
     expect(readFileSync(join(world.profile, 'xfer', 'notes.txt'), 'utf8')).toBe('hello from the host\n')
+  })
+
+  test('pushSecret sends the bytes on stdin to a user-only file, never through the share or argv', () => {
+    const calls: {user: string; argv: readonly string[]; stdin: string}[] = []
+    const pwsh = (call: {user: string; argv: readonly string[]; stdin: Uint8Array | undefined}) => {
+      calls.push({user: call.user, argv: call.argv, stdin: new TextDecoder().decode(call.stdin)})
+      return {code: 0, stdout: new TextEncoder().encode(`${GUEST_PROFILE}\\xfer\\token.txt\r\n`)}
+    }
+    const world = makeWorld({}, {programs: {[GUEST_PWSH_PATH]: pwsh}})
+    world.inboxFile('token.txt', 'tok-123')
+
+    const printed = withInboxFile(VM, 'token.txt', world.pullRoot, file => world.guest.pushSecret(VM, file))
+
+    expect(printed).toBe(`${GUEST_PROFILE}\\xfer\\token.txt`)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.user).toBe('system')
+    expect(calls[0]?.stdin).toBe('tok-123')
+    expect(calls[0]?.argv.join(' ')).not.toContain('tok-123')
+    expect(calls[0]?.argv.join(' ')).toContain('icacls')
+    expect(world.shareEntries()).toEqual([])
   })
 
   test('push into a named guest folder keeps the inbox copy in the share for --script', () => {

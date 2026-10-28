@@ -28,14 +28,14 @@ export const writeProvisionFileScript = (guest: string): string =>
 
 const MAX_FLAKE_TRIES = 3
 
-// Writing the same bytes again is harmless, so the copy is asked again after the exec flake.
-function copyOne(prlctl: Pick<IPrlctl, 'execSync'>, uuid: string, file: ProvisionFile, tries: number): void {
-  const result = prlctl.execSync(uuid, 'system', pwshCommandArgv(writeProvisionFileScript(file.guest)), new TextEncoder().encode(file.content))
-  if (result.hostCode === 0) return
-  if (EXEC_FLAKE.test(result.stderr) && tries + 1 < MAX_FLAKE_TRIES) return copyOne(prlctl, uuid, file, tries + 1)
-  throw new VmError(`copying ${file.guest} into the base failed (exit ${result.hostCode}): ${result.stderr.trim() || 'no error text'}`, EXIT.unavailable)
+// Writing the same bytes again is harmless, so the copy is asked again after the exec flake. Returns the guest's stdout.
+export function writeUserOnlyFile(prlctl: Pick<IPrlctl, 'execSync'>, uuid: string, guest: string, bytes: Uint8Array, tries = 0): Uint8Array {
+  const result = prlctl.execSync(uuid, 'system', pwshCommandArgv(`${writeProvisionFileScript(guest)}; Write-Output $vmPath`), bytes)
+  if (result.hostCode === 0) return result.stdout
+  if (EXEC_FLAKE.test(result.stderr) && tries + 1 < MAX_FLAKE_TRIES) return writeUserOnlyFile(prlctl, uuid, guest, bytes, tries + 1)
+  throw new VmError(`writing ${guest} in the guest failed (exit ${result.hostCode}): ${result.stderr.trim() || 'no error text'}`, EXIT.unavailable)
 }
 
 export function copyProvisionFiles(prlctl: Pick<IPrlctl, 'execSync'>, uuid: string, files: readonly ProvisionFile[]): void {
-  files.forEach(file => copyOne(prlctl, uuid, file, 0))
+  files.forEach(file => writeUserOnlyFile(prlctl, uuid, file.guest, new TextEncoder().encode(file.content)))
 }

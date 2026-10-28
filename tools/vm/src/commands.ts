@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto'
 import {detachedCommandText, type CommandBody} from './platform/win/exec-core'
-import {existsSync, readdirSync} from 'node:fs'
+import {existsSync, readdirSync, unlinkSync} from 'node:fs'
 import {basename, join, resolve} from 'node:path'
 import type {Command} from './args'
 import {dropRootFor, EXIT, fontsDir, PULL_DIR, VIDEO_DIR} from './config'
@@ -44,7 +44,7 @@ import {errorText, VmError} from './errors'
 import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn, type Runner, type StdinRequest} from './proc'
 import {keptStepDecision} from './recording-core'
 import type {GuestSetup, HypervisorVm} from './vm-types'
-import {pullTarget, type CanonicalDir} from './host-paths'
+import {inboxDir, pullTarget, type CanonicalDir} from './host-paths'
 import {fontCopies} from './fonts'
 import {createFontsDir, createInbox, createRenderDir, dropDir, existingVideoDir, installFontFiles, keptStepDir, pinnedPullRoot, placeRenderedOutput, pruneDrop, removeRenderDir, freshSourcesDir, keepSources, readSource, requireFileName, videoDirName, withInboxFile, writeNoFollow} from './host-files'
 
@@ -300,6 +300,19 @@ function push(platform: IPlatform, id: VmId, name: string, to: string | undefine
   requireFileName(name)
   const vm = vmOf(platform, id)
   console.log(withInboxFile(vm, name, pullDir, file => platform.guest.push(vm, file, to)))
+}
+
+// The secret never goes through the share, and the inbox copy is deleted, so the only copy left is the guest's user-only file.
+function pushSecret(platform: IPlatform, id: VmId, name: string, pullDir: string): void {
+  requireFileName(name)
+  const vm = vmOf(platform, id)
+  console.log(withInboxFile(vm, name, pullDir, file => platform.guest.pushSecret(vm, file)))
+  const inboxed = join(inboxDir(vm, pullDir), name)
+  try {
+    unlinkSync(inboxed)
+  } catch (error) {
+    warn(`vm push --secret could not delete the inbox copy ${inboxed}: ${errorText(error)}. Delete it by hand`)
+  }
 }
 
 export function orderedSegments(files: readonly string[], segmentIndex: IPlatform['recorder']['segmentIndex']): string[] {
@@ -606,7 +619,8 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       return 0
     case 'push':
       requireHardFloor(freeBytes, 'vm push')
-      push(platform, command.id, command.name, command.to, pullDir)
+      if (command.secret === true) pushSecret(platform, command.id, command.name, pullDir)
+      else push(platform, command.id, command.name, command.to, pullDir)
       return 0
     case 'record-start':
       requireHardFloor(freeBytes, 'vm record start')

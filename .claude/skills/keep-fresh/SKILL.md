@@ -1,0 +1,169 @@
+---
+name: keep-fresh
+description: Keep a finished pull request mergeable and green while it waits for review. Arms a session heartbeat that checks the branch every hour for merge conflicts with its base. On a conflict, it merges the latest base and resolves the conflicts. Also merges the latest base every morning at 5am, even with no conflicts. After each merge it pushes and runs /monitor-ci until CI passes. It retries a flaky failure with a fresh merge of the base, or with the CI retry command as a last resort. Project specifics load from an optional machine-local file. Triggers -- "keep this fresh", "keep the PR up to date", "babysit this branch", "keep merging staging", "/keep-fresh".
+argument-hint: "[<PR number | PR URL>] | --stop [<PR>] | --tick <conflicts|daily> <PR> <worktree path>"
+---
+
+# Keep Fresh
+
+Keep one pull request (PR) up to date with its base branch until it merges. Run this skill after the work on a PR is done. Two session cron jobs do the work:
+
+| Job | Default schedule | What it does |
+|---|---|---|
+| Conflict check | hourly, `23 * * * *` | Fetch the base. When a merge of the base into the branch conflicts, merge it now and resolve the conflicts. |
+| Daily merge | 5am local, `57 4 * * *` | Merge the latest base, conflicts or not. |
+
+After each merge that changes the branch, push and run `/monitor-ci` until CI passes.
+
+## Step 0: Load the optional project file
+
+Read `~/.claude/local/keep-fresh.md` when it exists. Use the section whose `Repo` matches `gh repo view --json nameWithOwner`. A missing file or a missing section is not an error. The defaults below apply.
+
+A section can set:
+
+- **Base branch**: overrides the PR's `baseRefName`.
+- **Remote**: default `origin`.
+- **Schedules**: cron expressions for the two jobs.
+- **Conflict rules**: files to regenerate instead of hand-merging (lockfiles, codegen output), and the command that regenerates each.
+- **Verify commands**: what to run after a conflict resolution, before the merge commit.
+- **Push rules**: extra limits on push. Force-push is forbidden here whether or not the file says so.
+- **Retry notes**: project facts about flaky jobs and preview builds.
+
+`/monitor-ci` loads its own CI config. Do not copy CI facts into the keep-fresh file.
+
+## Modes
+
+- **Start** (`/keep-fresh [PR]`): Step 1, then one tick of type `conflicts` at once, then Step 2.
+- **Tick** (`/keep-fresh --tick <conflicts|daily> <PR> <worktree>`): the cron jobs send this prompt. Run Step 3.
+- **Stop** (`/keep-fresh --stop [PR]`): run `CronList`, delete each job whose prompt names this PR with `CronDelete`, and report the IDs you deleted.
+
+## Step 1: Resolve the PR
+
+```bash
+gh pr view <PR> --json number,url,state,headRefName,baseRefName,isDraft
+```
+
+With no argument, use the PR for the current branch. When no PR exists, stop and say so.
+
+Record the absolute path of the worktree (`git rev-parse --show-toplevel`). Every tick runs in that path, because a cron prompt fires in whatever directory the session is in at that time.
+
+## Step 2: Arm the heartbeat
+
+Load `CronCreate`, `CronList`, and `CronDelete` with `ToolSearch` when they are deferred. Run `CronList` first. When jobs for this PR already exist, do not add a second set. Report the existing job IDs.
+
+Otherwise create two recurring jobs:
+
+```
+CronCreate(cron: "23 * * * *", prompt: "/keep-fresh --tick conflicts <PR> <worktree>")
+CronCreate(cron: "57 4 * * *", prompt: "/keep-fresh --tick daily <PR> <worktree>")
+```
+
+Use the project file's schedules when it sets them. Report both job IDs and the next run times that the tool returns.
+
+Tell the user three limits in the start report:
+
+- The jobs live in this session only. When the session ends, the jobs end. Run `/keep-fresh` again in a new session.
+- Recurring jobs expire after 7 days. Run `/keep-fresh` again to renew them.
+- A job fires only while the session is idle. A long turn delays the tick.
+
+## Step 3: Tick
+
+Run every command in the recorded worktree. Do the checks in order. When a check says to skip, print one status line and end the tick. A skipped tick sends no notification unless the check says so.
+
+### 3a: Preconditions
+
+1. **PR state.** `gh pr view <PR> --json state,baseRefName`. When the state is `MERGED` or `CLOSED`, delete this PR's jobs (as in Stop mode), report, and end. When the base changed (a parent PR of a stack merged and the PR was retargeted), use the new base from now on.
+2. **Worktree.** The path must exist and `git branch --show-current` must equal the PR's head branch. When either fails, skip and notify `attention` once: the user moved or switched the worktree.
+3. **No operation in progress.** When `git rev-parse -q --verify MERGE_HEAD` succeeds, or a rebase or cherry-pick is in progress, skip. Someone else is in the middle of an operation.
+4. **Clean tree.** `git status --porcelain --untracked-files=no` must print nothing. When the user has uncommitted changes, skip. Never stash, reset, or commit the user's changes.
+5. **Sync with the remote branch.** `git fetch <remote> <head> <base>`. When the remote head is ahead of `HEAD`, run `git merge --ff-only <remote>/<head>`. When the two diverged, skip and notify `attention`. Do not resolve a divergence by force.
+
+### 3b: Decide
+
+```bash
+git merge-tree --write-tree --quiet HEAD <remote>/<base>
+```
+
+Exit 0 means a clean merge. Exit 1 means conflicts. Any other exit is an error: report it and skip.
+
+| Tick | `<remote>/<base>` already in `HEAD` | Clean | Conflicts |
+|---|---|---|---|
+| `conflicts` | skip | skip | merge (3c) |
+| `daily` | skip | merge (3c) | merge (3c) |
+
+Check "already in `HEAD`" with `git merge-base --is-ancestor <remote>/<base> HEAD`.
+
+### 3c: Merge
+
+Merge the base into the branch. Never rebase the branch, because a rebase needs a force-push.
+
+```bash
+git merge --no-edit <remote>/<base>
+```
+
+For each conflicted file:
+
+1. Read both sides and the history behind each side (`git log --oneline <merge-base>..<remote>/<base> -- <file>`, and the same for `HEAD`). Find what each side meant to do.
+2. Keep both intents. Do not take one side wholesale unless the other side's change is already present or is obsolete. State which case it is.
+3. For a file the project file lists as generated, take the base version, run its regenerate command, and stage the result.
+4. A resolution can need a product or design decision that the code does not answer. In that case, run `git merge --abort` and delete this PR's jobs. Then notify `attention` with the file and the two intents. A guessed resolution in a merge commit is hard for a reviewer to find.
+
+After all conflicts are resolved, run the project file's verify commands. Without a project file, run the checks the repository documents for the areas the conflicted files touch (type-check, lint, the tests next to the changed code). When a check fails because of the resolution, fix the resolution. When you cannot get the checks to pass in two attempts, abort the merge and hand back as in step 4.
+
+Commit the merge with the repository's commit conventions and this session's attribution lines. Name the conflicted files and how each was resolved in the commit body. A clean merge keeps git's default message.
+
+### 3d: Push
+
+```bash
+git push <remote> <head>
+```
+
+Never pass `--force`, `--force-with-lease`, or `--no-verify`. When the push is rejected because the remote moved, go back to 3a step 5 once. When it is rejected a second time, skip and notify `attention`. When a pre-push hook fails, treat the failure as a verify failure (3c).
+
+### 3e: Watch CI
+
+Invoke `/monitor-ci <PR>` with the Skill tool. A keep-fresh run is standing authorization for the actions below. Do not ask before each one.
+
+| `/monitor-ci` result | Action |
+|---|---|
+| Green, or green except a manual gate | Report. Never approve a gate. |
+| Infrastructure failure or flake | Retry (Step 4). |
+| Real failure that the same job did not have on the pre-merge head | The merge caused it. Fix it in a new commit, run the verify commands, push, and watch again. Two fix attempts at most, then hand back. |
+| Real failure that the pre-merge head also had | Not caused by the merge. Report it and hand back. Do not fix it. |
+
+To tell whether the merge caused a failure, compare the job with the same job on the last pipeline for the pre-merge commit. When no such pipeline exists, say so and treat the failure as caused by the merge.
+
+A tick that pushes while a watch is still running starts a new pipeline. Stop the old watch and watch the new head.
+
+## Step 4: Retry a flaky failure
+
+Prefer a fresh merge to a plain rerun. A new base commit can carry the fix for the flake, and the new pipeline tests the code that will actually merge.
+
+1. `git fetch <remote> <base>`. When `<remote>/<base>` has commits that `HEAD` does not have, run 3c and 3d, then 3e.
+2. Otherwise, run the retry command from the `/monitor-ci` config for the failed workflow, then resume the watch.
+
+Retry one failure at most three times in total. When the same job fails the same way three times, stop and hand back: a failure that repeats is a signal, not noise.
+
+## Step 5: Report
+
+At the end of each tick that did something, print:
+
+- PR URL, the tick type, and the merged base commit (short SHA).
+- The conflicted files and how each was resolved, or "clean merge".
+- CI outcome, retries used, and any manual gate by name.
+- The next run time of each job.
+
+Send one notification at the end of a tick that merged or handed back, when `thumper` is installed. Use `attention` when the user must act and `info` otherwise:
+
+```bash
+thumper send --kind info --body "PR 123: merged base, CI green"
+```
+
+A non-zero exit, including 127, is not an error. Ignore it. A tick that skipped sends nothing, except where 3a says to notify.
+
+## Important
+
+- **Project specifics live in `~/.claude/local/keep-fresh.md`, never in this file.** CI specifics live in the `/monitor-ci` config.
+- **Merge, never rebase. Never force-push.** The PR's review threads and the reviewers' local copies depend on history that does not change.
+- **Never touch the user's uncommitted work.** A dirty tree skips the tick.
+- **Hand back instead of guessing.** Four cases go to the user: a conflict that needs a decision, a verify failure after two attempts, a third same flake, and a failure the merge did not cause. When the next tick will fail the same way, delete the jobs at the hand-off.

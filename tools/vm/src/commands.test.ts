@@ -1797,6 +1797,25 @@ describe('execute screenshot', () => {
   })
 })
 
+describe('execute input', () => {
+  const drag = {kind: 'drag' as const, from: {x: 10, y: 20}, to: {x: 300, y: 20}, steps: 12}
+
+  test('sends the action to the guest and prints the time the guest acted', async () => {
+    const sent: string[] = []
+    const platform: IPlatform = {...noVmsPlatform, guest: {...noVmsPlatform.guest, performOs: async (vm, action) => (sent.push(`${vm} ${JSON.stringify(action)}`), 1_800_000_000.25)}}
+    const printed = await captured('log', () => execute({kind: 'input', id: MAC_7, action: drag}, {}, noProfile, platform, {...HOST, guard: () => {}}))
+    expect(sent).toEqual([`pr-qa-7-mac ${JSON.stringify(drag)}`])
+    expect(printed).toEqual(['acted at 2027-01-15T08:00:00.250Z'])
+  })
+
+  test('an action the guest cannot perform exits 69 with the guest reason', async () => {
+    const platform: IPlatform = {...noVmsPlatform, guest: {...noVmsPlatform.guest, performOs: async () => { throw new Error('Windows input has no key "Hyper"') }}}
+    const error = await rejectionOf(() => execute({kind: 'input', id: MAC_7, action: {kind: 'key', key: 'Hyper'}}, {}, noProfile, platform, {...HOST, guard: () => {}}))
+    expect(error.exitCode).toBe(EXIT.unavailable)
+    expect(error.message).toContain('Windows input has no key "Hyper"')
+  })
+})
+
 describe('execute pull', () => {
   test('writes the guest file to <drop root>/<vm>/<name> and prints that path as its one stdout line', async () => {
     const world = pullWorld()

@@ -1,5 +1,11 @@
 export type Point = {x: number; y: number}
 
+// The points after the start, one per step, ending at to. A window drag needs moves between press and release, not one jump.
+export function dragPath(from: Point, to: Point, steps: number): Point[] {
+  const count = Math.max(1, Math.floor(steps))
+  return Array.from({length: count}, (_, index) => ({x: from.x + ((to.x - from.x) * (index + 1)) / count, y: from.y + ((to.y - from.y) * (index + 1)) / count}))
+}
+
 export type TimelineEvent = {
   kind: 'click' | 'type' | 'key' | 'navigate' | 'note' | 'pause'
   at: number

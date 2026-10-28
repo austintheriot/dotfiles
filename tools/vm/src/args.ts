@@ -5,7 +5,8 @@ import {ELECTRON_PORT} from './config'
 import {MAC_STEPS, stepNames} from './image/steps'
 import type {Audio} from './lease'
 import {isPlatformName, PLATFORM_NAMES, stepNameDecision, vmName, type PlatformName, type StepName, type VmId} from './naming'
-import {NOTE_MAX, textLength} from '../video/core'
+import {NOTE_MAX, textLength, type Point} from '../video/core'
+import type {OsAction} from './vm-types'
 
 export const VERSION = manifest.version
 
@@ -29,6 +30,7 @@ export type Command =
   | {kind: 'browser'; id: VmId}
   | {kind: 'log'; id: VmId}
   | {kind: 'screenshot'; id: VmId; name: string}
+  | {kind: 'input'; id: VmId; action: OsAction}
   | {kind: 'list'; json: boolean}
   | {kind: 'image-build'; platform: PlatformName; checkout: string | undefined}
   | {kind: 'image-provision'; platform: PlatformName}
@@ -49,7 +51,7 @@ const MIC_DEVICES = ['none', 'loopback', 'host'] as const
 const MIC_ACCESS = ['prompt', 'granted'] as const
 const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const PR_FIRST_VERBS = ['up', 'exec', 'pull', 'push', 'render', 'restart', 'down', 'browser', 'log', 'screenshot']
-const PR_SECOND_VERBS = ['record', 'session']
+const PR_SECOND_VERBS = ['record', 'session', 'input']
 
 const requestsHostMic = (command: Command): boolean => (command.kind === 'up' ? command.audio.mic === 'host' : command.kind === 'restart' && command.mic === 'host')
 
@@ -99,6 +101,19 @@ function parseFileName(value: string): string {
 const GUEST_SEPARATORS: Readonly<Record<PlatformName, RegExp>> = {mac: /\//, win: /[\\/]/}
 
 const lastGuestSegment = (platform: PlatformName, path: string): string => path.split(GUEST_SEPARATORS[platform]).at(-1) ?? ''
+
+function parseCoordinate(value: string): number {
+  const coordinate = Number(value)
+  if (value.trim() === '' || !Number.isFinite(coordinate) || coordinate < 0) throw new InvalidArgumentError(`a coordinate must be a screen pixel of 0 or more, got '${value}'`)
+  return coordinate
+}
+
+function parseSteps(value: string): number {
+  if (!/^\d+$/.test(value) || Number(value) < 1) throw new InvalidArgumentError(`--steps must be a whole number of 1 or more, got '${value}'`)
+  return Number(value)
+}
+
+const DEFAULT_DRAG_STEPS = 12
 
 export function parseMarkText(value: string): string {
   const length = textLength(value)
@@ -374,6 +389,35 @@ function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, o
     .addArgument(platformArgument())
     .argument('<name>', 'letters, digits, _ and -, with no extension')
     .action((pr, platform, name) => emit({kind: 'screenshot', id: vmId(pr, platform), name}))
+
+  const input = program.command('input').description('send real OS input to the VM screen; coordinates are guest screen pixels')
+  const inputCommand = (name: string, description: string) => input.command(name).description(description).addArgument(prArgument()).addArgument(platformArgument())
+  const point = (x: number, y: number): Point => ({x, y})
+  const emitInput = (pr: number, platform: PlatformName, action: OsAction) => emit({kind: 'input', id: vmId(pr, platform), action})
+  inputCommand('click', 'click at one point')
+    .argument('<x>', 'screen x', parseCoordinate)
+    .argument('<y>', 'screen y', parseCoordinate)
+    .option('--right', 'use the right button')
+    .option('--double', 'double-click')
+    .action((pr, platform, x, y, options) => emitInput(pr, platform, {kind: 'click', point: point(x, y), button: options.right ? 'right' : 'left', double: options.double === true, modifiers: []}))
+  inputCommand('move', 'move the pointer to one point')
+    .argument('<x>', 'screen x', parseCoordinate)
+    .argument('<y>', 'screen y', parseCoordinate)
+    .action((pr, platform, x, y) => emitInput(pr, platform, {kind: 'move', point: point(x, y)}))
+  inputCommand('drag', 'press the left button at one point, move to a second point, and release')
+    .argument('<x1>', 'start x', parseCoordinate)
+    .argument('<y1>', 'start y', parseCoordinate)
+    .argument('<x2>', 'end x', parseCoordinate)
+    .argument('<y2>', 'end y', parseCoordinate)
+    .option('--steps <count>', `the pointer moves between the points (default ${DEFAULT_DRAG_STEPS})`, parseSteps)
+    .action((pr, platform, x1, y1, x2, y2, options) => emitInput(pr, platform, {kind: 'drag', from: point(x1, y1), to: point(x2, y2), steps: options.steps ?? DEFAULT_DRAG_STEPS}))
+  inputCommand('key', 'press one key or chord, for example Enter or Control+a')
+    .argument('<key>', 'the key')
+    .action((pr, platform, key) => emitInput(pr, platform, {kind: 'key', key}))
+  inputCommand('type', 'type text into the focused field')
+    .argument('<text>', 'the text')
+    .option('--submit', 'press Enter after the text')
+    .action((pr, platform, text, options) => emitInput(pr, platform, {kind: 'type', text, submit: options.submit === true}))
 
   program
     .command('log')

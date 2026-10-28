@@ -303,6 +303,22 @@ describe('parseArgs', () => {
     expect(await run(['browser', '7', 'win'])).toEqual({kind: 'browser', id: WIN_7})
     expect(await run(['log', '7', 'win'])).toEqual({kind: 'log', id: WIN_7})
     expect(await run(['screenshot', '7', 'win', 'step-6'])).toEqual({kind: 'screenshot', id: WIN_7, name: 'step-6'})
+  })
+
+  test('input sends one real OS action, with screen pixel coordinates', async () => {
+    expect(await run(['input', 'click', '7', 'win', '100', '200.5'])).toEqual({kind: 'input', id: WIN_7, action: {kind: 'click', point: {x: 100, y: 200.5}, button: 'left', double: false, modifiers: []}})
+    expect(await run(['input', 'click', '--right', '--double', '7', 'win', '1', '2'])).toMatchObject({action: {button: 'right', double: true}})
+    expect(await run(['input', 'move', '7', 'mac', '5', '6'])).toEqual({kind: 'input', id: MAC_7, action: {kind: 'move', point: {x: 5, y: 6}}})
+    expect(await run(['input', 'drag', '7', 'win', '10', '20', '300', '20'])).toEqual({kind: 'input', id: WIN_7, action: {kind: 'drag', from: {x: 10, y: 20}, to: {x: 300, y: 20}, steps: 12}})
+    expect(await run(['input', 'drag', '--steps', '3', '7', 'win', '1', '1', '2', '2'])).toMatchObject({action: {steps: 3}})
+    expect(await run(['input', 'key', '7', 'win', 'Control+a'])).toEqual({kind: 'input', id: WIN_7, action: {kind: 'key', key: 'Control+a'}})
+    expect(await run(['input', 'type', '--submit', '7', 'win', 'hello'])).toEqual({kind: 'input', id: WIN_7, action: {kind: 'type', text: 'hello', submit: true}})
+  })
+
+  test('input refuses a coordinate that is not a number and a step count below 1', async () => {
+    expect((await exit(['input', 'click', '7', 'win', 'left', '2'])).code).toBe(64)
+    expect((await exit(['input', 'click', '7', 'win', '-1', '2'])).code).toBe(64)
+    expect((await exit(['input', 'drag', '--steps', '0', '7', 'win', '1', '1', '2', '2'])).code).toBe(64)
     expect(await run(['list'])).toEqual({kind: 'list', json: false})
     expect(await run(['ls'])).toEqual({kind: 'list', json: false})
     expect(await run(['list', '--json'])).toEqual({kind: 'list', json: true})

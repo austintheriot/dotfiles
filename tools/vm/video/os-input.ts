@@ -1,4 +1,4 @@
-import type {Point} from './core'
+import {dragPath, type Point} from './core'
 import type {OsAction} from '../src/vm-types'
 
 // cliclick easing factor, not a duration: 40 moves 1300 points in about 0.6 s in the QA VM.
@@ -121,6 +121,11 @@ export function cliclickPlan(action: OsAction): CliclickPlan | undefined {
       const command = action.button === 'right' ? 'rc' : action.double ? 'dc' : 'c'
       const click = held(action.modifiers, [`${command}:${at(action.point)}`])
       return click && {glide: glideTo(action.point), act: click}
+    }
+    case 'drag': {
+      const path = dragPath(action.from, action.to, action.steps)
+      const end = path.at(-1) ?? action.to
+      return {glide: glideTo(action.from), act: [`dd:${at(action.from)}`, ...path.map(point => `dm:${at(point)}`), `du:${at(end)}`]}
     }
     case 'key': {
       const keys = cliclickKey(action.key)

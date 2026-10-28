@@ -85,6 +85,12 @@ describe('cliclickPlan', () => {
   })
 })
 
+describe('cliclickPlan for a drag', () => {
+  test('glides to the start, then presses, moves in even steps, and releases at the end', () => {
+    expect(cliclickPlan({kind: 'drag', from: {x: 10, y: 20}, to: {x: 30, y: 60}, steps: 2})).toEqual({glide: ['-e', expect.any(String), 'm:10,20'], act: ['dd:10,20', 'dm:20,40', 'dm:30,60', 'du:30,60']})
+  })
+})
+
 describe('systemEventsKeystroke', () => {
   test('sends a modifier plus punctuation chord as a System Events keystroke', () => {
     expect(systemEventsKeystroke('Meta+-')).toEqual({character: '-', keyCode: 27, modifiers: ['command']})

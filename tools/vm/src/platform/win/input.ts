@@ -53,6 +53,7 @@ function unsendable(action: OsAction): string {
       if (hasUntypeableControl(action.text)) return 'the text has an ASCII control character other than a newline, such as a tab or a carriage return, which mac also refuses'
       return 'the point is not a finite number'
     case 'move':
+    case 'drag':
       return 'the point is not a finite number'
   }
 }

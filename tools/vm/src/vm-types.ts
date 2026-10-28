@@ -16,6 +16,7 @@ export type OsAction =
   | {kind: 'move'; point: Point}
   | {kind: 'key'; key: string}
   | {kind: 'type'; text: string; submit: boolean; field?: Point}
+  | {kind: 'drag'; from: Point; to: Point; steps: number}
 export type InboxFile = {fd: number; name: InboxName}
 // A copy returns this value only after its last byte is written, so an async copy, which returns a Promise, fails tsc.
 export type CopyComplete = {readonly copied: true}

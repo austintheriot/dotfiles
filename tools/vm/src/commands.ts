@@ -43,7 +43,7 @@ import {profileFor, type PlatformProfile, type Profile} from './profile-core'
 import {errorText, VmError} from './errors'
 import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn, type Runner, type StdinRequest} from './proc'
 import {keptStepDecision} from './recording-core'
-import type {GuestSetup, HypervisorVm} from './vm-types'
+import type {GuestSetup, HypervisorVm, OsAction} from './vm-types'
 import {screenshotPlan} from './screenshot-core'
 import {inboxDir, pullTarget, type CanonicalDir} from './host-paths'
 import {fontCopies} from './fonts'
@@ -518,6 +518,7 @@ export function commandPlatform(command: VmCommand): PlatformName {
     case 'pull':
     case 'push':
     case 'screenshot':
+    case 'input':
     case 'record-start':
     case 'record-stop':
     case 'render':
@@ -542,12 +543,21 @@ export function commandPlatform(command: VmCommand): PlatformName {
   }
 }
 
+async function performInput(platform: IPlatform, id: VmId, action: OsAction): Promise<number> {
+  try {
+    return await platform.guest.performOs(vmOf(platform, id), action)
+  } catch (error) {
+    throw new VmError(`vm: the guest did not perform the ${action.kind}: ${errorText(error)}`, EXIT.unavailable)
+  }
+}
+
 export function ownedVm(command: VmCommand): VmId | undefined {
   switch (command.kind) {
     case 'exec':
     case 'pull':
     case 'push':
     case 'screenshot':
+    case 'input':
     case 'record-start':
     case 'record-stop':
     case 'record-mark':
@@ -632,6 +642,11 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       requireHardFloor(freeBytes, 'vm screenshot')
       await screenshot(platform, command.id, command.name, home, now())
       return 0
+    case 'input': {
+      const actedAt = await performInput(platform, command.id, command.action)
+      console.log(`acted at ${new Date(actedAt * 1000).toISOString()}`)
+      return 0
+    }
     case 'push':
       requireHardFloor(freeBytes, 'vm push')
       if (command.secret === true) pushSecret(platform, command.id, command.name, pullDir)

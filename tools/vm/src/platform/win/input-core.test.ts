@@ -90,6 +90,17 @@ describe('sendInputEvents for the pointer', () => {
   })
 })
 
+describe('sendInputEvents for a drag', () => {
+  test('a drag presses at the start, moves in even steps, and releases at the end', () => {
+    const drag: OsAction = {kind: 'drag', from: {x: 0, y: 0}, to: {x: 1919, y: 1079}, steps: 2}
+    expect(sendInputEvents(drag, SCREEN)).toEqual([moveTo(0, 0), button(0, 0, 'left-down'), moveTo(32767, 32767), moveTo(65535, 65535), button(65535, 65535, 'left-up')])
+  })
+
+  test('a drag to a point that is not a finite number sends nothing', () => {
+    expect(sendInputEvents({kind: 'drag', from: CENTER, to: {x: Number.NaN, y: 1}, steps: 4}, SCREEN)).toBeUndefined()
+  })
+})
+
 describe('sendInputEvents for keys', () => {
   test('maps the mac key names to Windows virtual keys', () => {
     expect(sendInputEvents({kind: 'key', key: 'Enter'}, SCREEN)).toEqual(keyPress(VK.enter))

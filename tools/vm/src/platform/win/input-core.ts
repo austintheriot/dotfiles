@@ -1,5 +1,6 @@
 import {z} from 'zod'
 import type {OsAction} from '../../vm-types'
+import {dragPath} from '../../../video/core'
 
 type Point = Extract<OsAction, {kind: 'move'}>['point']
 
@@ -144,6 +145,15 @@ function selectAllAt(field: Point, screen: Screen): SendInputEvent[] | undefined
   return click && [...click, ...holding([VK_CONTROL], press(VK_A))]
 }
 
+function dragEvents(from: Point, to: Point, steps: number, screen: Screen): SendInputEvent[] | undefined {
+  const start = absolutePoint(from, screen)
+  const points = dragPath(from, to, steps).map(point => absolutePoint(point, screen))
+  const end = points.at(-1)
+  if (start === undefined || end === undefined || points.includes(undefined)) return undefined
+  const moves = points.flatMap((point): SendInputEvent[] => (point === undefined ? [] : [{kind: 'mouse', ...point, flags: ['move', 'absolute']}]))
+  return [{kind: 'mouse', ...start, flags: ['move', 'absolute']}, {kind: 'mouse', ...start, flags: ['left-down', 'absolute']}, ...moves, {kind: 'mouse', ...end, flags: ['left-up', 'absolute']}]
+}
+
 // Returns undefined for an action the guest cannot send, as mac cliclickPlan does, so the caller reports it before any input.
 export function sendInputEvents(action: OsAction, screen: Screen): SendInputEvent[] | undefined {
   switch (action.kind) {
@@ -160,6 +170,8 @@ export function sendInputEvents(action: OsAction, screen: Screen): SendInputEven
     }
     case 'key':
       return keyEvents(action.key)
+    case 'drag':
+      return dragEvents(action.from, action.to, action.steps, screen)
     case 'type': {
       if (hasUntypeableControl(action.text)) return undefined
       const selectField = action.field === undefined ? [] : selectAllAt(action.field, screen)

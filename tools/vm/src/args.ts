@@ -72,7 +72,7 @@ function preChangeForm(argv: readonly string[]): {prIndex: number; hint: string}
 }
 
 function parsePr(value: string): Pr {
-  if (!/^\d+$/.test(value)) throw new InvalidArgumentError(`PR number must be digits, got '${value}'`)
+  if (!/^\d+$/.test(value)) throw new InvalidArgumentError(`PR number must be digits, got '${value}'. The VM name that vm list prints, such as pr-qa-7-mac, can replace <pr> <platform>`)
   return Number(value)
 }
 
@@ -121,24 +121,11 @@ export function parseMarkText(value: string): string {
   return value
 }
 
-const prArgument = () => new Argument('<pr>', 'pull request number; the VM is pr-qa-<pr>-<platform>').argParser(parsePr)
+const prArgument = () => new Argument('<pr>', 'pull request number; the VM is pr-qa-<pr>-<platform>, and that name can replace <pr> <platform>').argParser(parsePr)
 const platformArgument = () => new Argument('<platform>', `the guest OS: ${PLATFORM_NAMES.join(' or ')}`).argParser(parsePlatform)
 const micOption = () => new Option('--mic <device>', 'the microphone device the VM connects (host needs a terminal on stdin)').choices(MIC_DEVICES)
 const micAccessOption = () => new Option('--mic-access <access>', 'the OS microphone permission').choices(MIC_ACCESS)
 const vmId = (pr: number, platform: PlatformName): VmId => ({pr, platform})
-
-// vm down takes <pr> <platform>, or one VM name as vm list prints it, so a listed VM can be deleted by its label.
-function downTarget(target: string, platform: string | undefined, refuse: (message: string) => never): VmId {
-  const named = parseVmName(target)
-  if (named?.kind === 'current') {
-    if (platform !== undefined) refuse(`${target} already names the platform, so give no platform after it. Run: vm down ${target}`)
-    return named.id
-  }
-  if (named?.kind === 'legacy') refuse(`${target} is a VM from before platforms were named. Run: vm down ${named.id.pr} mac`)
-  if (!/^\d+$/.test(target)) refuse(`PR number must be digits, got '${target}'. A VM name that vm list prints, such as pr-qa-7-mac, also works`)
-  if (platform === undefined) refuse(`give the platform after the PR number. Run: vm down ${target} ${PLATFORM_NAMES.join(' or ')}`)
-  return vmId(parsePr(target), parsePlatform(platform))
-}
 
 type Output = {writeOut: (text: string) => void; writeErr: (text: string) => void}
 
@@ -384,11 +371,9 @@ function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, o
     .command('down')
     .description('stop and delete the VM')
     .option('--force', 'delete it even when another running session owns it, and name that owner')
-    .argument('<pr|vm>', 'pull request number, or the VM name that vm list prints (pr-qa-<pr>-<platform>)')
-    .argument('[platform]', `the guest OS: ${PLATFORM_NAMES.join(' or ')}; leave it out after a VM name`)
-    .action((target: string, platform: string | undefined, options: {force?: boolean}) =>
-      emit({kind: 'down', id: downTarget(target, platform, refuse), force: options.force === true})
-    )
+    .addArgument(prArgument())
+    .addArgument(platformArgument())
+    .action((pr, platform, options: {force?: boolean}) => emit({kind: 'down', id: vmId(pr, platform), force: options.force === true}))
 
   program
     .command('browser')
@@ -464,24 +449,71 @@ function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, o
   return program
 }
 
+// The part of a commander command that the VM-name rewrite reads.
+type CommanderCommand = {name(): string; readonly commands: readonly CommanderCommand[]; readonly options: readonly {long?: string | undefined; short?: string | undefined; required: boolean; optional: boolean}[]}
+
+// The commander command a PR verb's words resolve to, and where its positional words start.
+function prCommand(program: CommanderCommand, argv: readonly string[]): {command: CommanderCommand; from: number} | undefined {
+  const verb = argv[0] ?? ''
+  const top = program.commands.find(command => command.name() === verb)
+  if (top === undefined) return undefined
+  if (PR_FIRST_VERBS.includes(verb)) return {command: top, from: 1}
+  if (!PR_SECOND_VERBS.includes(verb)) return undefined
+  const sub = top.commands.find(command => command.name() === argv[1])
+  return sub === undefined ? undefined : {command: sub, from: 2}
+}
+
+// Skips the options before the first positional word, and the value of each option that takes one.
+function firstPositional(command: CommanderCommand, argv: readonly string[], index: number): number | undefined {
+  const word = argv[index]
+  if (word === undefined) return undefined
+  if (word === '--') return index + 1
+  if (!word.startsWith('-')) return index
+  const flag = word.split('=')[0]
+  const option = command.options.find(candidate => candidate.long === flag || candidate.short === flag)
+  if (option === undefined) return undefined
+  const takesValue = (option.required || option.optional) && !word.includes('=')
+  return firstPositional(command, argv, index + (takesValue ? 2 : 1))
+}
+
+type Normalized = {ok: true; argv: string[]} | {ok: false; message: string}
+
+// vm list prints pr-qa-<pr>-<platform>, so every PR verb takes that one word in place of <pr> <platform>.
+function withVmNames(program: CommanderCommand, argv: readonly string[]): Normalized {
+  const found = prCommand(program, argv)
+  const index = found && firstPositional(found.command, argv, found.from)
+  const word = index === undefined ? undefined : argv[index]
+  const named = word === undefined ? undefined : parseVmName(word)
+  if (index === undefined || word === undefined || named === undefined) return {ok: true, argv: [...argv]}
+  const before = argv.slice(0, index)
+  const after = argv.slice(index + 1)
+  const suggest = (pr: number, platform: string) => ['vm', ...before, String(pr), platform, ...after].map(shellQuote).join(' ')
+  if (named.kind === 'legacy') return {ok: false, message: `${word} is a VM from before platforms were named. Run: ${suggest(named.id.pr, 'mac')}`}
+  if (isPlatformName(after[0] ?? '')) return {ok: false, message: `${word} already names the platform, so give no platform after it. Run: ${['vm', ...before, word, ...after.slice(1)].map(shellQuote).join(' ')}`}
+  return {ok: true, argv: [...before, String(named.id.pr), named.id.platform, ...after]}
+}
+
 export async function parseArgs(argv: string[], env: Record<string, string | undefined>, host: ArgsHost): Promise<Parsed> {
   let stdout = ''
   let stderr = ''
   let command: Command | undefined
   const output = {writeOut: (text: string) => void (stdout += text), writeErr: (text: string) => void (stderr += text)}
   const program = buildProgram(env, host, output, parsed => (command = parsed))
-  const oldForm = preChangeForm(argv)
-  if (oldForm !== undefined && argv.some(word => word === '--help' || word === '-h')) return parseArgs([...argv.slice(0, oldForm.prIndex), '--help'], env, host)
+  const normalized = withVmNames(program, argv)
+  if (!normalized.ok) return {kind: 'exit', code: EX_USAGE, stdout, stderr: `error: ${normalized.message}\n`}
+  const words = normalized.argv
+  const oldForm = preChangeForm(words)
+  if (oldForm !== undefined && words.some(word => word === '--help' || word === '-h')) return parseArgs([...words.slice(0, oldForm.prIndex), '--help'], env, host)
   if (oldForm !== undefined) {
     const message = `every VM command now names the platform (${PLATFORM_NAMES.join(' or ')}) after the PR number. Run: ${oldForm.hint}\n`
     return {kind: 'exit', code: EX_USAGE, stdout, stderr: `error: ${message}`}
   }
   try {
-    if (argv.length === 0) {
+    if (words.length === 0) {
       program.outputHelp()
       return {kind: 'exit', code: 0, stdout, stderr}
     }
-    await program.parseAsync(argv, {from: 'user'})
+    await program.parseAsync(words, {from: 'user'})
   } catch (error) {
     if (!(error instanceof CommanderError)) throw error
     const informational = ['commander.helpDisplayed', 'commander.version', 'commander.help'].includes(error.code)

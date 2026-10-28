@@ -318,6 +318,30 @@ describe('parseArgs', () => {
     expect((await exit(['down', 'pr-qa-7-mac', 'win'])).stderr).toContain('pr-qa-7-mac already names the platform')
   })
 
+  test('every PR command takes the VM name that vm list prints in place of <pr> <platform>', async () => {
+    expect(await run(['exec', 'pr-qa-7-win', 'ls'])).toEqual(await run(['exec', '7', 'win', 'ls']))
+    expect(await run(['screenshot', 'pr-qa-7-win', 'step-6'])).toEqual({kind: 'screenshot', id: WIN_7, name: 'step-6'})
+    expect(await run(['record', 'mark', 'pr-qa-7-mac', 'note', 'Saved'])).toEqual(await run(['record', 'mark', '7', 'mac', 'note', 'Saved']))
+    expect(await run(['input', 'click', 'pr-qa-7-win', '100', '200'])).toEqual(await run(['input', 'click', '7', 'win', '100', '200']))
+  })
+
+  test('options before the VM name, and their values, are skipped to find it', async () => {
+    expect(await run(['exec', '--elevated', 'pr-qa-7-win', 'ls'])).toMatchObject({id: WIN_7, target: {token: 'elevated'}})
+    expect(await run(['input', 'drag', '--steps', '3', 'pr-qa-7-win', '1', '2', '3', '4'])).toMatchObject({id: WIN_7, action: {kind: 'drag', steps: 3}})
+    expect(await run(['input', 'drag', '--steps=3', 'pr-qa-7-win', '1', '2', '3', '4'])).toMatchObject({id: WIN_7, action: {kind: 'drag', steps: 3}})
+  })
+
+  test('a VM name later in the line is left as it is', async () => {
+    expect(await run(['exec', '7', 'mac', 'echo', 'pr-qa-1-win'])).toMatchObject({id: MAC_7, commandLine: 'echo pr-qa-1-win'})
+  })
+
+  test('a VM name with a platform after it, or a legacy name, is refused with the command to run', async () => {
+    const doubled = await exit(['exec', 'pr-qa-7-mac', 'mac', 'ls'])
+    expect([doubled.code, doubled.stderr]).toEqual([64, expect.stringContaining('pr-qa-7-mac already names the platform')])
+    const legacy = await exit(['screenshot', 'pr-qa-7', 'home'])
+    expect([legacy.code, legacy.stderr]).toEqual([64, expect.stringContaining('vm screenshot 7 mac')])
+  })
+
   test('input sends one real OS action, with screen pixel coordinates', async () => {
     expect(await run(['input', 'click', '7', 'win', '100', '200.5'])).toEqual({kind: 'input', id: WIN_7, action: {kind: 'click', point: {x: 100, y: 200.5}, button: 'left', double: false, modifiers: []}})
     expect(await run(['input', 'click', '--right', '--double', '7', 'win', '1', '2'])).toMatchObject({action: {button: 'right', double: true}})

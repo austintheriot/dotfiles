@@ -1,6 +1,6 @@
 ---
 name: dev-qa
-description: Use when asked to dev QA, smoke test, or verify a pull request on its deployed build (a per-commit preview URL, a review environment, or a staging deploy). The check runs the pull request's Test Steps in the test environments the project file names. It drafts the result as a pending review on the pull request. Also runs under an orchestrator that merges its contribution with other work. Not for QA of an undeployed local branch. The repository's own local QA skills cover that.
+description: Use when asked to dev QA, smoke test, or verify a pull request on a build of its head (a per-commit preview URL, a review environment, a staging deploy, a CI installer, or a local build when the project file allows one). The check runs the pull request's Test Steps in the test environments the project file names. It drafts the result as a pending review on the pull request. Also runs under an orchestrator that merges its contribution with other work. Not for QA of a local branch with no pull request. The repository's own local QA skills cover that.
 argument-hint: "[<PR number | PR URL>] [--contribution <path>] [--verify <findings.json>] [--no-confirm]"
 ---
 
@@ -94,7 +94,7 @@ Resolve the pull request, its head commit, and its base, per the posture file. I
 
 ### 2. Target proof
 
-Before you test, prove the deployed build carries this pull request's code. Find the deployed URL and the deployed commit the way the project file says. Never build a URL by hand when the project file says to read it.
+Before you test, prove the build under test carries this pull request's code. The project file names the builds you can use. For a local build, the proof is that the checkout is at the head commit. For a deployed build, find the deployed URL and the deployed commit the way the project file says. Never build a URL by hand when the project file says to read it.
 
 Fetch the pull request head and the deployed commit first. When the deployed commit is behind the head, diff the two over the pull request's files:
 

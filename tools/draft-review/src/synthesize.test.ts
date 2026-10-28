@@ -69,9 +69,9 @@ describe('synthesize', () => {
   test('a reproduced review finding keeps its comment, gains the evidence, and gets one Dev QA pointer line', () => {
     const verdict: VerifyVerdict = {id: 'R1', result: 'reproduced', evidence: ['/tmp/qa/r1.mp4'], note: 'Signed out after one hour.'}
     const payload = payloadOf([review(), devQa({platform: 'macOS'}), verify([verdict], {platform: 'macOS'})])
-    expect(payload.comments[0]?.body).toBe(attributed('The token expires before the refresh.\n\nReproduced on the deployed build (macOS).\n\n/tmp/qa/r1.mp4'))
-    expect(payload.body.endsWith('Reproduced on the deployed build (macOS): Stale token. See the inline comment on `src/a.ts` line 42.')).toBe(true)
-    expect(payload.body.match(/Reproduced on the deployed build/g)?.length).toBe(1)
+    expect(payload.comments[0]?.body).toBe(attributed('The token expires before the refresh.\n\nReproduced in Dev QA (macOS).\n\n/tmp/qa/r1.mp4'))
+    expect(payload.body.endsWith('Reproduced in Dev QA (macOS): Stale token. See the inline comment on `src/a.ts` line 42.')).toBe(true)
+    expect(payload.body.match(/Reproduced in Dev QA/g)?.length).toBe(1)
     expect(payload.uploads).toEqual(['/tmp/qa/blank.png', '/tmp/qa/r1.mp4'])
   })
 
@@ -79,21 +79,21 @@ describe('synthesize', () => {
     const mac: VerifyVerdict = {id: 'R1', result: 'reproduced', evidence: ['/tmp/qa/mac.mp4'], note: 'Signed out.'}
     const win: VerifyVerdict = {id: 'R1', result: 'reproduced', evidence: ['/tmp/qa/win.mp4'], note: 'Signed out.'}
     const payload = payloadOf([review(), verify([win], {platform: 'Windows'}), verify([mac], {platform: 'macOS'})])
-    expect(payload.comments[0]?.body).toBe(attributed('The token expires before the refresh.\n\nReproduced on the deployed build (Windows, macOS).\n\n/tmp/qa/win.mp4\n\n/tmp/qa/mac.mp4'))
+    expect(payload.comments[0]?.body).toBe(attributed('The token expires before the refresh.\n\nReproduced in Dev QA (Windows, macOS).\n\n/tmp/qa/win.mp4\n\n/tmp/qa/mac.mp4'))
   })
 
   test('a review finding reproduced on one platform and not on another counts as reproduced', () => {
     const mac: VerifyVerdict = {id: 'R1', result: 'reproduced', evidence: ['/tmp/qa/mac.mp4'], note: 'Signed out.'}
     const win: VerifyVerdict = {id: 'R1', result: 'not-reproduced', evidence: ['/tmp/qa/win.png'], note: 'Still signed in after one hour.'}
     const payload = payloadOf([review(), verify([mac], {platform: 'macOS'}), verify([win], {platform: 'Windows'})])
-    expect(payload.comments[0]?.body).toContain('Reproduced on the deployed build (macOS).')
+    expect(payload.comments[0]?.body).toContain('Reproduced in Dev QA (macOS).')
     expect(payload.handback).toEqual(['R1 not-reproduced (Windows): Still signed in after one hour.'])
   })
 
   test('a reproduced review finding with no comment carries its evidence in the pointer', () => {
     const verdict: VerifyVerdict = {id: 'R1', result: 'reproduced', evidence: ['/tmp/qa/r1.mp4'], note: 'Signed out.'}
     const payload = payloadOf([review({comments: []}), verify([verdict])])
-    expect(payload.body.endsWith('Reproduced on the deployed build: Stale token.\n\n/tmp/qa/r1.mp4')).toBe(true)
+    expect(payload.body.endsWith('Reproduced in Dev QA: Stale token.\n\n/tmp/qa/r1.mp4')).toBe(true)
     expect(payload.uploads).toEqual(['/tmp/qa/r1.mp4'])
   })
 
@@ -138,7 +138,7 @@ describe('synthesize', () => {
         path: 'src/a.ts',
         line: 42,
         side: 'RIGHT',
-        body: attributed('The token expires before the refresh.\n\nSeen on the deployed build (macOS): Blank page.\n\n/tmp/qa/blank.png'),
+        body: attributed('The token expires before the refresh.\n\nSeen in Dev QA (macOS): Blank page.\n\n/tmp/qa/blank.png'),
         source: 'code-review'
       }
     ])
@@ -198,7 +198,7 @@ describe('synthesize', () => {
     const verdict: VerifyVerdict = {id: 'R1', result: 'reproduced', evidence: ['/tmp/qa/r1.mp4'], note: 'Signed out.'}
     const payload = payloadOf([review(), devQa({platform: 'macOS'}), windowsDevQa(), verify([verdict], {platform: 'Windows'})])
     expect(payload.body).toBe(
-      `${ZONES}\n\n${ATTRIBUTION}\n\nThe refresh path has one defect.\n\n### macOS\n\nStep 2 shows a blank page.\n\n/tmp/qa/blank.png\n\n### Windows\n\nBlank on Windows.\n\n/tmp/qa/win.png\n\nReproduced on the deployed build (Windows): Stale token. See the inline comment on \`src/a.ts\` line 42.`
+      `${ZONES}\n\n${ATTRIBUTION}\n\nThe refresh path has one defect.\n\n### macOS\n\nStep 2 shows a blank page.\n\n/tmp/qa/blank.png\n\n### Windows\n\nBlank on Windows.\n\n/tmp/qa/win.png\n\nReproduced in Dev QA (Windows): Stale token. See the inline comment on \`src/a.ts\` line 42.`
     )
   })
 
@@ -206,7 +206,7 @@ describe('synthesize', () => {
     const verdict: VerifyVerdict = {id: 'R1', result: 'reproduced', evidence: ['/tmp/qa/r1.mp4'], note: 'Signed out.'}
     const payload = payloadOf([review(), devQa({platform: 'macOS'}), windowsDevQa(), verify([verdict], {platform: 'Linux'})])
     expect(payload.body).toBe(
-      `${ZONES}\n\n${ATTRIBUTION}\n\nThe refresh path has one defect.\n\nReproduced on the deployed build (Linux): Stale token. See the inline comment on \`src/a.ts\` line 42.\n\n### macOS\n\nStep 2 shows a blank page.\n\n/tmp/qa/blank.png\n\n### Windows\n\nBlank on Windows.\n\n/tmp/qa/win.png`
+      `${ZONES}\n\n${ATTRIBUTION}\n\nThe refresh path has one defect.\n\nReproduced in Dev QA (Linux): Stale token. See the inline comment on \`src/a.ts\` line 42.\n\n### macOS\n\nStep 2 shows a blank page.\n\n/tmp/qa/blank.png\n\n### Windows\n\nBlank on Windows.\n\n/tmp/qa/win.png`
     )
   })
 

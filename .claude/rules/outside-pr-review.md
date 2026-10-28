@@ -205,7 +205,7 @@ The orchestrator applies round-two verdicts to round-one findings with this tabl
 
 | Round one | Round two | Result |
 |---|---|---|
-| Review finding | `reproduced` | Keep the comment. Add "Reproduced on the deployed build (<platforms>)" with the evidence. The Dev QA section gets one pointer line. |
+| Review finding | `reproduced` | Keep the comment. Add "Reproduced in Dev QA (<platforms>)" with the evidence. The Dev QA section gets one pointer line. |
 | Review finding | `not-reproduced` or `not-reachable` | Keep the comment unchanged. Hand-back only. |
 | Dev QA finding | `root-cause` | New inline comment at the trace anchor. The Dev QA line points to it. |
 | Dev QA finding | `root-cause` with `duplicateOf` | No new comment. The review comment gets the Dev QA evidence line. |

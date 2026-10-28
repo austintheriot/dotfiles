@@ -38,13 +38,13 @@ function reproducedNotes(set: ContributionSet): Notes {
   return {
     reviewNotes: entries.map(({finding, found}) => ({
       id: finding.id,
-      line: [`Reproduced on the deployed build${platformSuffix(found.map(item => item.platform))}.`, ...unique(found.flatMap(item => item.verdict.evidence))].join(PARAGRAPH)
+      line: [`Reproduced in Dev QA${platformSuffix(found.map(item => item.platform))}.`, ...unique(found.flatMap(item => item.verdict.evidence))].join(PARAGRAPH)
     })),
     pointers: entries.flatMap(({finding, found}) => {
       const comment = reviewComments(set).find(item => item.finding === finding.id)
       return unique(found.map(item => item.part)).map(part => {
         const here = found.filter(item => item.part === part)
-        const heading = `Reproduced on the deployed build${platformSuffix(here.map(item => item.platform))}: ${finding.title}.`
+        const heading = `Reproduced in Dev QA${platformSuffix(here.map(item => item.platform))}: ${finding.title}.`
         const line =
           comment === undefined
             ? [heading, ...unique(here.flatMap(item => item.verdict.evidence))].join(PARAGRAPH)
@@ -62,7 +62,7 @@ function traceNote(set: ContributionSet, verdict: TraceVerdict, owner: DevQaCont
   if (verdict.duplicateOf !== undefined) {
     const duplicateOf = verdict.duplicateOf
     if (reviewComments(set).some(comment => comment.finding === duplicateOf)) {
-      const line = [`Seen on the deployed build${platformSuffix([owner.platform])}: ${finding.title}.`, ...(finding.evidence ?? [])].join(PARAGRAPH)
+      const line = [`Seen in Dev QA${platformSuffix([owner.platform])}: ${finding.title}.`, ...(finding.evidence ?? [])].join(PARAGRAPH)
       return {...none, reviewNotes: [{id: duplicateOf, line}]}
     }
     const reviewTitle = reviewFindings(set).find(item => item.id === duplicateOf)?.title ?? duplicateOf

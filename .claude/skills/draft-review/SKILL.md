@@ -145,7 +145,7 @@ On exit code 0, `create` prints the URL of the pending review. Report these item
 
 - The URL. Tell the user to read the review on GitHub and submit it.
 - Each cross-check result that changed the draft:
-  - A `reproduced` verdict. The review comment for that finding now says that the deployed build shows the defect.
+  - A `reproduced` verdict. The review comment for that finding now says that Dev QA reproduced the defect.
   - A `root-cause` verdict. A new inline comment sits at the trace anchor.
   - A `root-cause` verdict with `duplicateOf`. The review comment for that finding now holds the Dev QA evidence.
 - Each `not-run` part, with its reason.

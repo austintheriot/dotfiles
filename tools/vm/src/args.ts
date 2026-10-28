@@ -28,6 +28,7 @@ export type Command =
   | {kind: 'down'; id: VmId; force: boolean}
   | {kind: 'browser'; id: VmId}
   | {kind: 'log'; id: VmId}
+  | {kind: 'screenshot'; id: VmId; name: string}
   | {kind: 'list'; json: boolean}
   | {kind: 'image-build'; platform: PlatformName; checkout: string | undefined}
   | {kind: 'image-provision'; platform: PlatformName}
@@ -47,7 +48,7 @@ export const EX_USAGE = 64
 const MIC_DEVICES = ['none', 'loopback', 'host'] as const
 const MIC_ACCESS = ['prompt', 'granted'] as const
 const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
-const PR_FIRST_VERBS = ['up', 'exec', 'pull', 'push', 'render', 'restart', 'down', 'browser', 'log']
+const PR_FIRST_VERBS = ['up', 'exec', 'pull', 'push', 'render', 'restart', 'down', 'browser', 'log', 'screenshot']
 const PR_SECOND_VERBS = ['record', 'session']
 
 const requestsHostMic = (command: Command): boolean => (command.kind === 'up' ? command.audio.mic === 'host' : command.kind === 'restart' && command.mic === 'host')
@@ -365,6 +366,14 @@ function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, o
     .addArgument(prArgument())
     .addArgument(platformArgument())
     .action((pr, platform) => emit({kind: 'browser', id: vmId(pr, platform)}))
+
+  program
+    .command('screenshot')
+    .description(`capture the whole VM screen as <name>.png into ${host.dropRoot}/pr-qa-<pr>-<platform>/`)
+    .addArgument(prArgument())
+    .addArgument(platformArgument())
+    .argument('<name>', 'letters, digits, _ and -, with no extension')
+    .action((pr, platform, name) => emit({kind: 'screenshot', id: vmId(pr, platform), name}))
 
   program
     .command('log')

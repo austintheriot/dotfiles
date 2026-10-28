@@ -44,6 +44,7 @@ import {errorText, VmError} from './errors'
 import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn, type Runner, type StdinRequest} from './proc'
 import {keptStepDecision} from './recording-core'
 import type {GuestSetup, HypervisorVm} from './vm-types'
+import {screenshotPlan} from './screenshot-core'
 import {inboxDir, pullTarget, type CanonicalDir} from './host-paths'
 import {fontCopies} from './fonts'
 import {createFontsDir, createInbox, createRenderDir, dropDir, existingVideoDir, installFontFiles, keptStepDir, pinnedPullRoot, placeRenderedOutput, pruneDrop, removeRenderDir, freshSourcesDir, keepSources, readSource, requireFileName, videoDirName, withInboxFile, writeNoFollow} from './host-files'
@@ -296,6 +297,14 @@ function pull(platform: IPlatform, id: VmId, request: PullRequest): void {
   console.log(target.path)
 }
 
+async function screenshot(platform: IPlatform, id: VmId, name: string, home: string, now: Date): Promise<void> {
+  const plan = screenshotPlan(id.platform, name)
+  const vm = vmOf(platform, id)
+  const captured = await platform.guest.exec(vm, {commandLine: plan.commandLine, cwd: 'home', stdinPiped: false})
+  if (captured.code !== 0) throw new VmError(`vm screenshot: the capture in ${vm} exited ${captured.code}`, EXIT.unavailable)
+  pull(platform, id, {path: plan.guestPath, name: plan.fileName, home, now})
+}
+
 function push(platform: IPlatform, id: VmId, name: string, to: string | undefined, pullDir: string): void {
   requireFileName(name)
   const vm = vmOf(platform, id)
@@ -508,6 +517,7 @@ export function commandPlatform(command: VmCommand): PlatformName {
     case 'exec':
     case 'pull':
     case 'push':
+    case 'screenshot':
     case 'record-start':
     case 'record-stop':
     case 'render':
@@ -537,6 +547,7 @@ export function ownedVm(command: VmCommand): VmId | undefined {
     case 'exec':
     case 'pull':
     case 'push':
+    case 'screenshot':
     case 'record-start':
     case 'record-stop':
     case 'record-mark':
@@ -616,6 +627,10 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       }
     case 'pull':
       pull(platform, command.id, {path: command.path, name: command.name, home, now: now()})
+      return 0
+    case 'screenshot':
+      requireHardFloor(freeBytes, 'vm screenshot')
+      await screenshot(platform, command.id, command.name, home, now())
       return 0
     case 'push':
       requireHardFloor(freeBytes, 'vm push')

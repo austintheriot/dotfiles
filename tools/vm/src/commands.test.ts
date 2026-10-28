@@ -1765,6 +1765,38 @@ const guestPulling = (bytes: string, pulled: string[] = []): IPlatform => {
 const pullCommand = (path = '/tmp/shot.png'): Extract<Command, {kind: 'pull'}> => ({kind: 'pull', id: MAC_7, path, name: path.split('/').at(-1) ?? ''})
 const DAY_MS = 24 * 60 * 60 * 1000
 
+describe('execute screenshot', () => {
+  test('captures in the guest, pulls the PNG into the drop folder, and prints its host path', async () => {
+    const world = pullWorld()
+    try {
+      const pulled: string[] = []
+      const commands: string[] = []
+      const base = guestPulling('png bytes', pulled)
+      const platform: IPlatform = {...base, guest: {...base.guest, exec: async (_vm, command) => (commands.push(command.commandLine), {code: 0, stdoutClosed: false})}}
+      const printed = await captured('log', () => execute({kind: 'screenshot', id: MAC_7, name: 'home'}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home}))
+      expect(commands).toEqual(["screencapture -x -t png '/tmp/vm-screenshot-home.png'"])
+      expect(pulled).toEqual(['pr-qa-7-mac /tmp/vm-screenshot-home.png'])
+      expect(printed).toEqual([join(world.drop, 'pr-qa-7-mac', 'home.png')])
+    } finally {
+      world.cleanup()
+    }
+  })
+
+  test('a failed capture exits 69 and pulls nothing', async () => {
+    const world = pullWorld()
+    try {
+      const pulled: string[] = []
+      const base = guestPulling('png bytes', pulled)
+      const platform: IPlatform = {...base, guest: {...base.guest, exec: async () => ({code: 1, stdoutClosed: false})}}
+      const error = await rejectionOf(() => execute({kind: 'screenshot', id: MAC_7, name: 'home'}, {}, noProfile, platform, {...HOST, guard: () => {}, pullDir: world.pullDir, home: world.home}))
+      expect(error.exitCode).toBe(EXIT.unavailable)
+      expect(pulled).toEqual([])
+    } finally {
+      world.cleanup()
+    }
+  })
+})
+
 describe('execute pull', () => {
   test('writes the guest file to <drop root>/<vm>/<name> and prints that path as its one stdout line', async () => {
     const world = pullWorld()

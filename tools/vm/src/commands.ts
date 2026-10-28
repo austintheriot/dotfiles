@@ -1,3 +1,5 @@
+import {randomUUID} from 'node:crypto'
+import {detachedCommandText, type CommandBody} from './platform/win/exec-core'
 import {existsSync, readdirSync} from 'node:fs'
 import {basename, join, resolve} from 'node:path'
 import type {Command} from './args'
@@ -397,13 +399,17 @@ async function exec(platform: IPlatform, id: VmId, commandLine: string, stdin: S
   return result.code
 }
 
+const execBody = (commandLine: string, target: Extract<ExecTarget, {platform: 'win'}>): CommandBody =>
+  target.script === undefined ? {kind: 'text', text: commandLine} : {kind: 'script', name: target.script.name, args: target.script.args}
+
 // A plain command line runs through the guest exec, as on mac. The admin token and an inbox script exist only on Windows.
 async function execOnWin(platform: IPlatform, id: VmId, commandLine: string, target: Extract<ExecTarget, {platform: 'win'}>, stdin: StdinRequest, openExecIo: OpenExecIo): Promise<number> {
+  if (target.detach === true) return exec(platform, id, detachedCommandText(execBody(commandLine, target), randomUUID().slice(0, 8)), stdin)
   if (target.token === 'standard' && target.script === undefined) return exec(platform, id, commandLine, stdin)
   if (!isWinPlatform(platform)) throw new VmError(`vm exec got a win VM with the ${platform.name} platform, which is a bug in vm`, EXIT.software)
   const io = await openExecIo(hostStdinCarriesData(stdin))
   try {
-    const body = target.script === undefined ? {kind: 'text' as const, text: commandLine} : {kind: 'script' as const, name: target.script.name, args: target.script.args}
+    const body = execBody(commandLine, target)
     return await platform.execWin(vmName(id), {body, token: target.token, stdin: io.stdin, stdout: io.stdout, stderr: io.stderr, signal: io.signal})
   } finally {
     io.close()

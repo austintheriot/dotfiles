@@ -12,7 +12,7 @@ export const VERSION = manifest.version
 export type Pr = number
 export type MarkKind = 'key' | 'note'
 export type ScriptCall = {name: string; args: readonly string[]}
-export type ExecTarget = {platform: 'mac'} | {platform: 'win'; token: 'standard' | 'elevated'; script?: ScriptCall}
+export type ExecTarget = {platform: 'mac'} | {platform: 'win'; token: 'standard' | 'elevated'; script?: ScriptCall; detach?: true}
 export type Command =
   | {kind: 'up'; id: VmId; worktree: string; window: boolean; audio: Audio}
   | {kind: 'exec'; id: VmId; commandLine: string; target: ExecTarget; stdin?: 'read'}
@@ -160,6 +160,7 @@ function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, o
     .description('run one command line in the VM: zsh in ~/wt on mac')
     .option('--elevated', 'win only: run with the admin token, for installers')
     .option('--script <name>', 'win only: run a .ps1 file already pushed into the VM inbox, instead of a command line', parseFileName)
+    .option('--detach', 'win only: start the command in a scheduled task, so a process it starts outlives the exec')
     .option('--stdin', 'send stdin to the command even when it is a socket; a pipe or a file is sent without it')
     .addArgument(prArgument())
     .addArgument(platformArgument())
@@ -172,17 +173,20 @@ function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, o
       if (platform === 'mac') {
         if (options.elevated) refuse('--elevated needs a win VM: a mac VM has no admin token to elevate to')
         if (options.script !== undefined) refuse('--script needs a win VM: a mac VM has no inbox script runner')
+        if (options.detach) refuse('--detach needs a win VM: it works around the job object of the Windows launcher')
         if (commandLine === '') refuse('exec needs a command line')
         emit({kind: 'exec', id, commandLine, target: {platform: 'mac'}, ...stdin})
         return
       }
       if (options.script === undefined && commandLine === '') refuse('exec needs a command line or --script')
+      if (options.detach && options.elevated) refuse('--detach runs as the desktop user without the admin token, so it cannot take --elevated')
       const token = options.elevated ? 'elevated' : 'standard'
+      const detach = options.detach ? {detach: true as const} : {}
       if (options.script === undefined) {
-        emit({kind: 'exec', id, commandLine, target: {platform: 'win', token}, ...stdin})
+        emit({kind: 'exec', id, commandLine, target: {platform: 'win', token, ...detach}, ...stdin})
         return
       }
-      emit({kind: 'exec', id, commandLine: '', target: {platform: 'win', token, script: {name: options.script, args: words}}, ...stdin})
+      emit({kind: 'exec', id, commandLine: '', target: {platform: 'win', token, script: {name: options.script, args: words}, ...detach}, ...stdin})
     })
 
   program

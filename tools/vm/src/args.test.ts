@@ -132,6 +132,19 @@ describe('parseArgs', () => {
     expect(script.stderr).toContain('win')
   })
 
+  test('exec --detach marks a win command to outlive the exec', async () => {
+    expect(await run(['exec', '--detach', '7', 'win', 'Start-Process', 'notepad'])).toMatchObject({commandLine: 'Start-Process notepad', target: {platform: 'win', token: 'standard', detach: true}})
+  })
+
+  test('exec --detach refuses the admin token and mac', async () => {
+    const elevated = await exit(['exec', '--detach', '--elevated', '7', 'win', 'x'])
+    expect(elevated.code).toBe(64)
+    expect(elevated.stderr).toContain('--detach')
+    const mac = await exit(['exec', '--detach', '7', 'mac', 'x'])
+    expect(mac.code).toBe(64)
+    expect(mac.stderr).toContain('--detach')
+  })
+
   test('exec refuses a missing command line', async () => {
     expect((await exit(['exec', '7', 'mac'])).code).toBe(64)
     expect((await exit(['exec', '7', 'win'])).code).toBe(64)

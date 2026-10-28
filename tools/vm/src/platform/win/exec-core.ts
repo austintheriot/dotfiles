@@ -333,3 +333,30 @@ export const confirmedStaleRuns = (first: {at: number; runs: readonly StaleLook[
   const later = new Map(second.runs.map(look => [look.runId, look.statusMs]))
   return first.runs.filter(look => look.statusMs !== undefined && later.get(look.runId) === look.statusMs).map(look => look.runId)
 }
+
+const DETACH_ID_PATTERN = /^[A-Za-z0-9-]+$/
+
+// vm-launcher puts each run in a kill-on-close job object, so a process the command starts dies with the exec. A scheduled
+// task starts outside that job, in the signed-in desktop session, and the task removes itself when its command ends.
+export function detachedCommandText(body: CommandBody, runId: string): string {
+  if (!DETACH_ID_PATTERN.test(runId)) throw new VmError(`vm: detached run id ${JSON.stringify(runId)} must be letters, digits, and '-'`, EXIT.software)
+  const task = `vm-detached-${runId}`
+  const inGuestDir = (file: string) => `(Join-Path $env:LOCALAPPDATA ${psLiteral(`vm\\detached\\${file}`)})`
+  const scriptCopy = body.kind === 'script' ? `${runId}-${body.name}` : undefined
+  const command = body.kind === 'text' ? body.text : [`& ${inGuestDir(`${runId}-${body.name}`)}`, ...body.args.map(scriptArgument)].join(' ')
+  const taskFile = [
+    `& { try { ${command} } finally { Unregister-ScheduledTask -TaskName ${psLiteral(task)} -Confirm:$false -ErrorAction SilentlyContinue } } *>&1`,
+    `Out-File -LiteralPath ${inGuestDir(`${runId}.log`)} -Encoding utf8`
+  ].join(' | ')
+  return [
+    `$vmDir = Join-Path $env:LOCALAPPDATA 'vm\\detached'`,
+    'New-Item -ItemType Directory -Force -Path $vmDir | Out-Null',
+    ...(scriptCopy === undefined ? [] : [`Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\\..\\${SHARE_INBOX_DIR}\\${body.kind === 'script' ? body.name : ''}') -Destination (Join-Path $vmDir ${psLiteral(scriptCopy)})`]),
+    `Set-Content -LiteralPath (Join-Path $vmDir ${psLiteral(`${runId}.ps1`)}) -Encoding utf8 -Value ${psLiteral(taskFile)}`,
+    `$vmAction = New-ScheduledTaskAction -Execute ${psLiteral(GUEST_PWSH)} -Argument ('-NoLogo -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + (Join-Path $vmDir ${psLiteral(`${runId}.ps1`)}) + '"') -WorkingDirectory (Get-Location).Path`,
+    '$vmPrincipal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited',
+    `Register-ScheduledTask -TaskName ${psLiteral(task)} -Action $vmAction -Principal $vmPrincipal -Force | Out-Null`,
+    `Start-ScheduledTask -TaskName ${psLiteral(task)}`,
+    `Write-Output ('detached: ' + (Join-Path $vmDir ${psLiteral(`${runId}.log`)}))`
+  ].join('; ')
+}

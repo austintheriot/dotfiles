@@ -1420,6 +1420,18 @@ describe('the win platform in the VM commands', () => {
     expect({code, commands}).toEqual({code: 3, commands: ['dir']})
   })
 
+  test('vm exec win --detach sends a scheduled-task launcher through the guest exec, holding the command line', async () => {
+    const commands: string[] = []
+    const platform = quietWinPlatform(fakeHypervisor(new Map([['pr-qa-7-win', 'running']])), {
+      guest: {...untouchedPlatform.guest, exec: async (_vm, command) => (commands.push(command.commandLine), {code: 0, stdoutClosed: false}), explainExecFailure: () => undefined}
+    })
+    const code = await execute({kind: 'exec', id: WIN_7, commandLine: 'Start-Process notepad', target: {platform: 'win', token: 'standard', detach: true}}, {}, noProfile, platform, {...HOST, guard: () => {}})
+    expect(code).toBe(0)
+    expect(commands).toHaveLength(1)
+    expect(commands[0]).toContain('Register-ScheduledTask')
+    expect(commands[0]).toContain('Start-Process notepad')
+  })
+
   for (const target of [{platform: 'win', token: 'elevated'}, {platform: 'win', token: 'standard', script: {name: 'setup.ps1', args: []}}] as const) {
     test(`vm exec win with ${'script' in target ? '--script' : '--elevated'} goes through execWin with the host stdio`, async () => {
       const requests: {vm: string; body: unknown; token: string; stdin: Uint8Array | undefined}[] = []

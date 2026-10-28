@@ -14,6 +14,7 @@ import {
   SWEEP_HEARTBEAT_AGE_MS,
   VISIBILITY_DELAY_MS,
   commandScript,
+  detachedCommandText,
   psLiteral,
   pwshCommandArgv,
   scriptPrelude,
@@ -577,5 +578,42 @@ describe('psLiteral', () => {
 
   test('leaves dollar signs, backticks, and double quotes as text', () => {
     expect(psLiteral('$env:NPM_TOKEN `n "x" $(whoami)')).toBe("'$env:NPM_TOKEN `n \"x\" $(whoami)'")
+  })
+})
+
+describe('detachedCommandText', () => {
+  test('starts the command line from a scheduled task in the desktop session and prints where its output goes', () => {
+    const text = detachedCommandText({kind: 'text', text: 'Start-Process notepad'}, 'r1')
+    expect(text).toContain("vm\\detached")
+    expect(text).toContain('-LogonType Interactive')
+    expect(text).toContain('-RunLevel Limited')
+    expect(text).toContain("'vm-detached-r1'")
+    expect(text).toContain('-WindowStyle Hidden')
+    expect(text).toContain('Start-ScheduledTask')
+    expect(text).toContain("'detached: '")
+    expect(text).toContain("'r1.log'")
+  })
+
+  test('the command line reaches the task file as one PowerShell literal, never as code in the outer script', () => {
+    const text = detachedCommandText({kind: 'text', text: "Write-Output 'hi'; $env:X"}, 'r2')
+    const value = text.split(' -Value ')[1] ?? ''
+    expect(value.startsWith("'& { try { Write-Output ''hi''; $env:X }")).toBe(true)
+  })
+
+  test('the task unregisters itself when its command ends, even after a failure', () => {
+    const text = detachedCommandText({kind: 'text', text: 'exit 3'}, 'r3')
+    expect(text).toContain('finally')
+    expect(text).toContain('Unregister-ScheduledTask')
+  })
+
+  test('a detached script runs from a copy taken at detach time, with its arguments', () => {
+    const text = detachedCommandText({kind: 'script', name: 'launch.ps1', args: ["it's"]}, 'r4')
+    expect(text).toContain("Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\\..\\inbox\\launch.ps1')")
+    expect(text).toContain("r4-launch.ps1")
+    expect(text).toContain("''it''''s''")
+  })
+
+  test('a run id that is not plain is refused', () => {
+    expect(() => detachedCommandText({kind: 'text', text: 'x'}, "r'1")).toThrow(VmError)
   })
 })

@@ -1,10 +1,10 @@
 import {dlopen, FFIType} from 'bun:ffi'
 import type {Socket} from 'node:net'
 import {EXIT} from '../../src/config'
-import {actedLine, failedLine, helloLine, INPUT_BYTES, packInputs, parseEventsLine, releaseHeld, type Screen, type SendInputEvent} from '../../src/platform/win/input-core'
+import {actedLine, failedLine, helloLine, INPUT_BYTES, isInput, packInputs, type PacedSystem, parseEventsLine, releaseHeld, type Screen, sendPaced} from '../../src/platform/win/input-core'
 import {decodeFrames} from '../../src/platform/win/relay-core'
 
-export type InputSystem = {screen: () => Screen; send: (events: readonly SendInputEvent[]) => number; now: () => number}
+export type InputSystem = PacedSystem & {screen: () => Screen; now: () => number}
 
 // A typed paragraph is about 100 bytes of JSON per character, so this bounds a runaway host, not a long text.
 const MAX_EVENTS_LINE_CHARS = 16 * 1024 * 1024
@@ -24,11 +24,12 @@ function act(system: InputSystem, line: string): {reply: string; code: number} {
   if (!parsed.ok) return {reply: failedLine(parsed.reason), code: EXIT.dataErr}
   const actedAt = system.now()
   try {
-    const inserted = system.send(parsed.events)
-    if (inserted === parsed.events.length) return {reply: actedLine(actedAt), code: 0}
-    const release = releaseHeld(parsed.events, inserted)
+    const inputs = parsed.events.filter(isInput)
+    const inserted = sendPaced(system, parsed.events)
+    if (inserted === inputs.length) return {reply: actedLine(actedAt), code: 0}
+    const release = releaseHeld(inputs, inserted)
     if (release.length > 0) system.send(release)
-    return {reply: failedLine(`SendInput inserted ${inserted} of ${parsed.events.length} events, so the guest released ${release.length} held keys and buttons`), code: EXIT.unavailable}
+    return {reply: failedLine(`SendInput inserted ${inserted} of ${inputs.length} events, so the guest released ${release.length} held keys and buttons`), code: EXIT.unavailable}
   } catch (error) {
     return {reply: failedLine(`SendInput failed: ${errorText(error)}`), code: EXIT.unavailable}
   }
@@ -104,6 +105,7 @@ export function windowsInputSystem(): InputSystem {
   return {
     screen: () => ({width: user32.symbols.GetSystemMetrics(SM_CXSCREEN), height: user32.symbols.GetSystemMetrics(SM_CYSCREEN)}),
     send: events => (events.length === 0 ? 0 : user32.symbols.SendInput(events.length, packInputs(events), INPUT_BYTES)),
+    sleep: ms => Bun.sleepSync(ms),
     now: () => Date.now() / 1000
   }
 }

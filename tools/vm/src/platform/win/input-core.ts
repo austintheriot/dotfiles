@@ -8,10 +8,18 @@ type Point = Extract<OsAction, {kind: 'move'}>['point']
 export type Screen = {width: number; height: number}
 export type MouseFlag = 'move' | 'absolute' | 'left-down' | 'left-up' | 'right-down' | 'right-up'
 // Mouse x and y are SendInput absolute coordinates, from 0 to 65535 across the primary screen.
-export type SendInputEvent =
+export type InputEvent =
   | {kind: 'mouse'; x: number; y: number; flags: readonly MouseFlag[]}
   | {kind: 'key'; virtualKey: number; up: boolean}
   | {kind: 'unicode'; codeUnit: number; up: boolean}
+// A pause splits the events into separate SendInput calls, so the OS sees time pass between them.
+export type PauseEvent = {kind: 'pause'; ms: number}
+export type SendInputEvent = InputEvent | PauseEvent
+
+// Windows enters its window-move loop some time after the press. A drag that ends sooner moves nothing (measured on PR 65642).
+export const DRAG_HOLD_MS = 150
+export const DRAG_STEP_MS = 16
+const MAX_PAUSE_MS = 10_000
 
 const ABSOLUTE_MAX = 65535
 const VK_CONTROL = 0x11
@@ -150,8 +158,14 @@ function dragEvents(from: Point, to: Point, steps: number, screen: Screen): Send
   const points = dragPath(from, to, steps).map(point => absolutePoint(point, screen))
   const end = points.at(-1)
   if (start === undefined || end === undefined || points.includes(undefined)) return undefined
-  const moves = points.flatMap((point): SendInputEvent[] => (point === undefined ? [] : [{kind: 'mouse', ...point, flags: ['move', 'absolute']}]))
-  return [{kind: 'mouse', ...start, flags: ['move', 'absolute']}, {kind: 'mouse', ...start, flags: ['left-down', 'absolute']}, ...moves, {kind: 'mouse', ...end, flags: ['left-up', 'absolute']}]
+  const moves = points.flatMap((point): SendInputEvent[] => (point === undefined ? [] : [{kind: 'mouse', ...point, flags: ['move', 'absolute']}, {kind: 'pause', ms: DRAG_STEP_MS}]))
+  return [
+    {kind: 'mouse', ...start, flags: ['move', 'absolute']},
+    {kind: 'mouse', ...start, flags: ['left-down', 'absolute']},
+    {kind: 'pause', ms: DRAG_HOLD_MS},
+    ...moves,
+    {kind: 'mouse', ...end, flags: ['left-up', 'absolute']}
+  ]
 }
 
 // Returns undefined for an action the guest cannot send, as mac cliclickPlan does, so the caller reports it before any input.
@@ -182,9 +196,9 @@ export function sendInputEvents(action: OsAction, screen: Screen): SendInputEven
 
 const RELEASES: Readonly<Partial<Record<MouseFlag, MouseFlag>>> = {'left-down': 'left-up', 'right-down': 'right-up'}
 
-type Held = {id: string; release: SendInputEvent}
+type Held = {id: string; release: InputEvent}
 
-function heldAfter(held: readonly Held[], event: SendInputEvent): Held[] {
+function heldAfter(held: readonly Held[], event: InputEvent): Held[] {
   if (event.kind === 'mouse') {
     const pressed = event.flags.flatMap((flag): Held[] => {
       const up = RELEASES[flag]
@@ -200,9 +214,35 @@ function heldAfter(held: readonly Held[], event: SendInputEvent): Held[] {
 
 // When SendInput inserts only part of a batch, a modifier or button can stay down for the next input, human or automated.
 // Returns the events that release, in reverse order, everything the inserted prefix pressed and did not release.
-export function releaseHeld(events: readonly SendInputEvent[], inserted: number): SendInputEvent[] {
+export function releaseHeld(events: readonly InputEvent[], inserted: number): InputEvent[] {
   const held = events.slice(0, inserted).reduce<Held[]>(heldAfter, [])
   return held.map(entry => entry.release).reverse()
+}
+
+export const isInput = (event: SendInputEvent): event is InputEvent => event.kind !== 'pause'
+
+export type PacedSystem = {send: (events: readonly InputEvent[]) => number; sleep: (ms: number) => void}
+
+// Sends each run of input events in one SendInput call and sleeps on each pause. Stops at the first short call.
+// Returns how many input events SendInput inserted, in order.
+export function sendPaced(system: PacedSystem, events: readonly SendInputEvent[]): number {
+  const segments = events.reduce<(InputEvent[] | PauseEvent)[]>((runs, event) => {
+    const last = runs.at(-1)
+    if (!isInput(event)) return [...runs, event]
+    return Array.isArray(last) ? [...runs.slice(0, -1), [...last, event]] : [...runs, [event]]
+  }, [])
+  return sendSegments(system, segments)
+}
+
+function sendSegments(system: PacedSystem, segments: readonly (InputEvent[] | PauseEvent)[]): number {
+  const [segment, ...rest] = segments
+  if (segment === undefined) return 0
+  if (!Array.isArray(segment)) {
+    system.sleep(segment.ms)
+    return sendSegments(system, rest)
+  }
+  const inserted = system.send(segment)
+  return inserted < segment.length ? inserted : inserted + sendSegments(system, rest)
 }
 
 // The x64 INPUT layout: a 4-byte type, 4 bytes of padding, then the union at offset 8. MOUSEINPUT (32 bytes) sizes the union.
@@ -215,7 +255,7 @@ const KEYEVENTF_EXTENDEDKEY = 0x1
 const KEYEVENTF_KEYUP = 0x2
 const KEYEVENTF_UNICODE = 0x4
 
-function packOne(view: DataView, base: number, event: SendInputEvent): void {
+function packOne(view: DataView, base: number, event: InputEvent): void {
   const union = base + UNION_OFFSET
   const up = event.kind !== 'mouse' && event.up ? KEYEVENTF_KEYUP : 0
   switch (event.kind) {
@@ -238,7 +278,7 @@ function packOne(view: DataView, base: number, event: SendInputEvent): void {
   }
 }
 
-export function packInputs(events: readonly SendInputEvent[]): Uint8Array {
+export function packInputs(events: readonly InputEvent[]): Uint8Array {
   const bytes = new Uint8Array(events.length * INPUT_BYTES)
   const view = new DataView(bytes.buffer)
   events.forEach((event, index) => packOne(view, index * INPUT_BYTES, event))
@@ -261,7 +301,8 @@ const eventSchema = z.discriminatedUnion('kind', [
     flags: z.array(z.enum(['move', 'absolute', 'left-down', 'left-up', 'right-down', 'right-up'])).refine(flags => flags.includes('absolute'), 'a mouse event needs the absolute flag')
   }),
   z.object({kind: z.literal('key'), virtualKey: z.number().int().min(1).max(0xfe), up: z.boolean()}),
-  z.object({kind: z.literal('unicode'), codeUnit: z.number().int().min(0).max(0xffff), up: z.boolean()})
+  z.object({kind: z.literal('unicode'), codeUnit: z.number().int().min(0).max(0xffff), up: z.boolean()}),
+  z.object({kind: z.literal('pause'), ms: z.number().int().min(1).max(MAX_PAUSE_MS)})
 ])
 const eventsSchema = z.object({events: z.array(eventSchema)})
 const replySchema = z.union([z.object({actedAt: z.number().finite()}), z.object({error: z.string()})])

@@ -3,6 +3,8 @@ import {cliclickPlan} from '../../../video/os-input'
 import type {OsAction} from '../../vm-types'
 import {
   actedLine,
+  DRAG_HOLD_MS,
+  DRAG_STEP_MS,
   eventsLine,
   failedLine,
   helloLine,
@@ -13,7 +15,8 @@ import {
   parseReply,
   releaseHeld,
   sendInputEvents,
-  type SendInputEvent
+  isInput,
+  type InputEvent
 } from './input-core'
 
 const SCREEN = {width: 1920, height: 1080}
@@ -22,16 +25,16 @@ const CENTER = {x: 959.5, y: 539.5}
 const VK = {shift: 0x10, control: 0x11, alt: 0x12, windows: 0x5b, enter: 0x0d, a: 0x41, left: 0x25, f5: 0x74} as const
 
 const click = (overrides: Partial<Extract<OsAction, {kind: 'click'}>> = {}): OsAction => ({kind: 'click', point: CENTER, button: 'left', double: false, modifiers: [], ...overrides})
-const keyPress = (virtualKey: number): SendInputEvent[] => [
+const keyPress = (virtualKey: number): InputEvent[] => [
   {kind: 'key', virtualKey, up: false},
   {kind: 'key', virtualKey, up: true}
 ]
-const unicodePress = (codeUnit: number): SendInputEvent[] => [
+const unicodePress = (codeUnit: number): InputEvent[] => [
   {kind: 'unicode', codeUnit, up: false},
   {kind: 'unicode', codeUnit, up: true}
 ]
-const moveTo = (x: number, y: number): SendInputEvent => ({kind: 'mouse', x, y, flags: ['move', 'absolute']})
-const button = (x: number, y: number, flag: 'left-down' | 'left-up' | 'right-down' | 'right-up'): SendInputEvent => ({kind: 'mouse', x, y, flags: [flag, 'absolute']})
+const moveTo = (x: number, y: number): InputEvent => ({kind: 'mouse', x, y, flags: ['move', 'absolute']})
+const button = (x: number, y: number, flag: 'left-down' | 'left-up' | 'right-down' | 'right-up'): InputEvent => ({kind: 'mouse', x, y, flags: [flag, 'absolute']})
 
 describe('sendInputEvents for the pointer', () => {
   test('a click at the screen center maps to 32767', () => {
@@ -91,9 +94,18 @@ describe('sendInputEvents for the pointer', () => {
 })
 
 describe('sendInputEvents for a drag', () => {
-  test('a drag presses at the start, moves in even steps, and releases at the end', () => {
+  test('a drag presses at the start, holds, moves in even paced steps, and releases at the end', () => {
     const drag: OsAction = {kind: 'drag', from: {x: 0, y: 0}, to: {x: 1919, y: 1079}, steps: 2}
-    expect(sendInputEvents(drag, SCREEN)).toEqual([moveTo(0, 0), button(0, 0, 'left-down'), moveTo(32767, 32767), moveTo(65535, 65535), button(65535, 65535, 'left-up')])
+    expect(sendInputEvents(drag, SCREEN)).toEqual([
+      moveTo(0, 0),
+      button(0, 0, 'left-down'),
+      {kind: 'pause', ms: DRAG_HOLD_MS},
+      moveTo(32767, 32767),
+      {kind: 'pause', ms: DRAG_STEP_MS},
+      moveTo(65535, 65535),
+      {kind: 'pause', ms: DRAG_STEP_MS},
+      button(65535, 65535, 'left-up')
+    ])
   })
 
   test('a drag to a point that is not a finite number sends nothing', () => {
@@ -208,7 +220,7 @@ describe('packInputs', () => {
   })
 
   test('the mouse flags each set their own bit', () => {
-    const flags = (event: SendInputEvent) => view(packInputs([event])).getUint32(20, true)
+    const flags = (event: InputEvent) => view(packInputs([event])).getUint32(20, true)
     expect([button(0, 0, 'left-down'), button(0, 0, 'left-up'), button(0, 0, 'right-down')].map(flags)).toEqual([0x8002, 0x8004, 0x8008])
   })
 
@@ -250,7 +262,7 @@ describe('the input line protocol', () => {
   })
 
   test('the events line round-trips', () => {
-    const events = [moveTo(1, 2), ...keyPress(VK.a), ...unicodePress(0xd83d)]
+    const events = [moveTo(1, 2), {kind: 'pause', ms: 150} as const, ...keyPress(VK.a), ...unicodePress(0xd83d)]
     expect(parseEventsLine(eventsLine(events))).toEqual({ok: true, events})
   })
 
@@ -260,7 +272,10 @@ describe('the input line protocol', () => {
       {kind: 'mouse', x: 0, y: 0, flags: ['wheel']},
       {kind: 'mouse', x: 10, y: 10, flags: ['move']},
       {kind: 'key', virtualKey: 0, up: false},
-      {kind: 'unicode', codeUnit: 0x10000, up: false}
+      {kind: 'unicode', codeUnit: 0x10000, up: false},
+      {kind: 'pause', ms: 0},
+      {kind: 'pause', ms: 1.5},
+      {kind: 'pause', ms: 10_001}
     ]) {
       expect(parseEventsLine(JSON.stringify({events: [event]})).ok).toBe(false)
     }
@@ -283,7 +298,7 @@ describe('the input line protocol', () => {
 
 describe('releaseHeld', () => {
   test('releases, in reverse order, each key and button the inserted events pressed and did not release', () => {
-    const events = sendInputEvents(click({modifiers: ['Control', 'Shift']}), SCREEN) ?? []
+    const events = sendInputEvents(click({modifiers: ['Control', 'Shift']}), SCREEN)?.filter(isInput) ?? []
 
     expect(releaseHeld(events, 4)).toEqual([
       button(32767, 32767, 'left-up'),
@@ -293,13 +308,13 @@ describe('releaseHeld', () => {
   })
 
   test('releases a held unicode key and a held right button', () => {
-    const events: SendInputEvent[] = [button(5, 6, 'right-down'), {kind: 'unicode', codeUnit: 0x61, up: false}]
+    const events: InputEvent[] = [button(5, 6, 'right-down'), {kind: 'unicode', codeUnit: 0x61, up: false}]
 
     expect(releaseHeld(events, 2)).toEqual([{kind: 'unicode', codeUnit: 0x61, up: true}, button(5, 6, 'right-up')])
   })
 
   test('releases nothing when every press was released or nothing was inserted', () => {
-    const events = sendInputEvents(click({modifiers: ['Control']}), SCREEN) ?? []
+    const events = sendInputEvents(click({modifiers: ['Control']}), SCREEN)?.filter(isInput) ?? []
 
     expect([releaseHeld(events, events.length), releaseHeld(events, 0)]).toEqual([[], []])
   })

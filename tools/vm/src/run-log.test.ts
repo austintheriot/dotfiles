@@ -104,6 +104,13 @@ describe('withRunLog', () => {
     expect(world.lines()[0]).toMatchObject({verb: 'pull', exit: 69, diagnosis: 'vm: the guest run was lost'})
   })
 
+  test('records the duration in whole milliseconds', async () => {
+    const world = setup()
+    const ticks = [1000.25, 4182.6434]
+    await withRunLog({kind: 'down', id, force: false}, {...world.deps, now: () => ticks.shift() ?? 0}, async () => 0)
+    expect(world.lines()[0]?.durationMs).toBe(3182)
+  })
+
   test('a store that cannot write warns and keeps the exit code', async () => {
     const world = setup()
     const broken = {...world.deps, store: {append: () => { throw new Error('disk full') }, read: () => undefined}}

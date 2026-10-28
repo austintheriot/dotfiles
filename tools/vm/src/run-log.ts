@@ -63,12 +63,12 @@ export async function withRunLog(command: Command, deps: RunLogDeps, body: () =>
   const base = {verb: command.kind, ...(detail === undefined ? {} : {detail})}
   try {
     const exit = await body()
-    record(deps, vm, {...base, exit, durationMs: deps.now() - started})
+    record(deps, vm, {...base, exit, durationMs: Math.round(deps.now() - started)})
     return exit
   } catch (error) {
     const exit = error instanceof VmError ? error.exitCode : EXIT.software
     const diagnosis = diagnosisOf(errorText(error))
-    record(deps, vm, {...base, exit, durationMs: deps.now() - started, ...(diagnosis === undefined ? {} : {diagnosis})})
+    record(deps, vm, {...base, exit, durationMs: Math.round(deps.now() - started), ...(diagnosis === undefined ? {} : {diagnosis})})
     throw error
   }
 }

@@ -19,6 +19,10 @@ export type PrlSharing = {
   smbiosSerial: string
 }
 export type PrlUser = 'desktop' | 'system'
+
+// The prlctl exec flake, in a GetRetCode and a GetResult form, measured in 20b and on clones (2026-10-27). It can come
+// before or after the guest command ran, so only an idempotent command may be asked again.
+export const EXEC_FLAKE = /PrlJob_Get(RetCode|Result): Invalid argument/
 export type PrlExecResult = {hostCode: number; stdout: Uint8Array; stderr: string}
 export interface IByteSink {
   // A promise resolves once the bytes have left vm's own buffer, so a caller can wait before it reads more input.

@@ -542,7 +542,8 @@ describe('winImage', () => {
     const files = [{host: join(hostDir, 'login.json'), guest: '.config/example/login.json'}]
     await world.runStep('provision', {checkout: undefined, profile: {...PROFILE, provisionFiles: files}})
     expect(writes).toHaveLength(1)
-    expect(writes[0]?.user).toBe('desktop')
+    expect(writes[0]?.user).toBe('system')
+    expect(writes[0]?.argv.length).toBeLessThan(1024)
     expect(writes[0]?.stdin).toBe('{"tier":"secret-value"}')
     expect(writes[0]?.argv).toContain("'.config\\example\\login.json'")
     expect(writes[0]?.argv).not.toContain('secret-value')
@@ -550,6 +551,37 @@ describe('winImage', () => {
     expect(world.scriptsRun().some(body => body.includes('secret-value'))).toBe(false)
     expect(sharedBytes.some(text => text.includes('secret-value'))).toBe(false)
     expect(world.markers().provision).toBeDefined()
+  })
+
+  test('provision asks again when the copy hits the prlctl exec flake, and fails after three flakes', async () => {
+    const hostDir = mkdtempSync(join(tmpdir(), 'vm-win-provision-files-'))
+    writeFileSync(join(hostDir, 'login.json'), '{}')
+    const files = [{host: join(hostDir, 'login.json'), guest: '.config/example/login.json'}]
+    const flaky = (flakes: number) => {
+      const calls = {count: 0}
+      const world = setup({
+        programs: {
+          'powershell.exe': () => {
+            writeFileSync(join(world.share.hostDir, 'provision', PWSH_EXIT_FILE), '0')
+            return {code: 0}
+          },
+          'C:\\Program Files\\PowerShell\\7\\pwsh.exe': () => {
+            calls.count += 1
+            return calls.count <= flakes ? {code: 255, stderr: 'PrlJob_GetRetCode: Invalid argument. An invalid argument was passed.'} : {code: 0}
+          }
+        }
+      })
+      return {world, calls}
+    }
+    const recovered = flaky(2)
+    await recovered.world.runStep('provision', {checkout: undefined, profile: {...PROFILE, provisionFiles: files}})
+    expect(recovered.calls.count).toBe(3)
+    expect(recovered.world.markers().provision).toBeDefined()
+    const failed = flaky(3)
+    const error = await failure(() => failed.world.runStep('provision', {checkout: undefined, profile: {...PROFILE, provisionFiles: files}}))
+    expect(failed.calls.count).toBe(3)
+    expect(error.message).toContain('PrlJob_GetRetCode')
+    expect(failed.world.markers().provision).toBeUndefined()
   })
 
   test('provision refuses a provision file that is missing on the host, before it touches the base', async () => {

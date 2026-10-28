@@ -1,6 +1,6 @@
 import {EXIT} from '../../config'
 import {VmError} from '../../errors'
-import type {IPrlctl} from './prlctl'
+import {EXEC_FLAKE, type IPrlctl} from './prlctl'
 
 export const DESKTOP_USER_QUERY = '(Get-CimInstance Win32_ComputerSystem).UserName'
 // Not measured: how long the automatic sign-in takes after the Parallels agent answers. The bound only ends a wait
@@ -17,7 +17,6 @@ const decoder = new TextDecoder()
 // so it throws at once instead of counting as "no user" for the whole bound. The one exception is the exec flake, which
 // 20b measured on the first query just after the agent answered (2026-10-27), in a GetRetCode and a GetResult form:
 // it is asked again a few times.
-const EXEC_FLAKE = /PrlJob_Get(RetCode|Result): Invalid argument/
 const MAX_FLAKE_ASKS = 3
 
 type Answer = {kind: 'user'; user: string} | {kind: 'flake'; error: VmError}

@@ -25,6 +25,7 @@ This skill is the explicit invocation of the user's preference for item-by-item 
    - Open the question text with a very brief ELI5-style summary: one or two sentences, plain words, no jargon, saying what the item is and why it matters. Explain it as if to someone who has not read the code or the list.
    - After the ELI5 line, add at most one short line on the tradeoff or your opinion, when that line changes the decision. Leave out anything else. The user picks `more-info` or `discuss` for depth.
    - Offer decision options: `action-now`, `defer`, `modify`, `drop`, `more-info`, `discuss`. Tailor the option labels and descriptions to the item where it helps -- e.g., for a review finding, `fix`, `defer`, `wontfix`, `discuss` may read more naturally. The user can always type a free-form response instead of picking; flag this implicitly by keeping option count small and option text specific.
+   - When one option is clearly the right call, put it first and append ` (Recommended)` to its label. Give the reason in the option description, in one short clause. When the options are a real toss-up, or the choice depends on a preference only the user holds, mark nothing. A false recommendation is worse than none. Never mark `more-info` or `discuss` as recommended. The recommendation is not a mid-walk synthesis: it is about this item only.
    - Record the decision in a running tally (in your head / in a TaskList if it helps).
    - Move to the next item once the current one is resolved, either by their pick or by their free-form answer indicating they're done.
 

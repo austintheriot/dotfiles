@@ -403,7 +403,7 @@ async function execOnWin(platform: IPlatform, id: VmId, commandLine: string, tar
   if (!isWinPlatform(platform)) throw new VmError(`vm exec got a win VM with the ${platform.name} platform, which is a bug in vm`, EXIT.software)
   const io = await openExecIo(hostStdinCarriesData(stdin))
   try {
-    const body = target.script === undefined ? {kind: 'text' as const, text: commandLine} : {kind: 'script' as const, name: target.script}
+    const body = target.script === undefined ? {kind: 'text' as const, text: commandLine} : {kind: 'script' as const, name: target.script.name, args: target.script.args}
     return await platform.execWin(vmName(id), {body, token: target.token, stdin: io.stdin, stdout: io.stdout, stderr: io.stderr, signal: io.signal})
   } finally {
     io.close()

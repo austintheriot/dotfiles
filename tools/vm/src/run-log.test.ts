@@ -36,8 +36,9 @@ describe('detailFor', () => {
   })
 
   test('a script exec names the script', () => {
-    const command: Command = {kind: 'exec', id, commandLine: '', target: {platform: 'win', token: 'elevated', script: 'launch.ps1'}}
+    const command: Command = {kind: 'exec', id, commandLine: '', target: {platform: 'win', token: 'elevated', script: {name: 'launch.ps1', args: ['secret-arg']}}}
     expect(detailFor(command)?.script).toBe('launch.ps1')
+    expect(JSON.stringify(detailFor(command))).not.toContain('secret-arg')
   })
 
   test('a command with no command line has no detail', () => {

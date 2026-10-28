@@ -23,21 +23,37 @@ function fakeStream() {
   return {stream, written, state, fail: (error: Error) => void events.emit('error', error), listeners: () => events.listenerCount('error')}
 }
 
-function setup(stdinText = '') {
+function fakeTimers() {
+  const pending = new Map<number, {ms: number; run: () => void}>()
+  const ids = {next: 0}
+  const after = (ms: number, run: () => void) => {
+    const timerId = ids.next++
+    pending.set(timerId, {ms, run})
+    return () => void pending.delete(timerId)
+  }
+  const fireAll = () => [...pending.values()].forEach(timer => timer.run())
+  return {after, pending, fireAll}
+}
+
+function setup(stdinText = '', readStdin?: () => Promise<Uint8Array>) {
   const stdout = fakeStream()
   const stderr = fakeStream()
   const signals = createFakeSignals()
+  const timers = fakeTimers()
   const reads = {count: 0}
   const open = createExecIo({
-    readStdin: async () => {
-      reads.count += 1
-      return new TextEncoder().encode(stdinText)
-    },
+    readStdin:
+      readStdin ??
+      (async () => {
+        reads.count += 1
+        return new TextEncoder().encode(stdinText)
+      }),
     stdout: stdout.stream,
     stderr: stderr.stream,
-    signals: signals.host
+    signals: signals.host,
+    after: timers.after
   })
-  return {open, stdout, stderr, signals, reads}
+  return {open, stdout, stderr, signals, reads, timers}
 }
 
 describe('the vm exec host side of a win command', () => {
@@ -45,6 +61,24 @@ describe('the vm exec host side of a win command', () => {
     const world = setup('input bytes')
     const io = await world.open(true)
     expect(new TextDecoder().decode(io.stdin)).toBe('input bytes')
+  })
+
+  test('warns on stderr when stdin has not ended after 3 seconds', async () => {
+    const stdin = Promise.withResolvers<Uint8Array>()
+    const world = setup('', () => stdin.promise)
+    const opening = world.open(true)
+    expect([...world.timers.pending.values()].map(timer => timer.ms)).toEqual([3000])
+    world.timers.fireAll()
+    expect(world.stderr.written.join('')).toBe('vm: waiting for end of file on stdin (pass input through a pipe or a file, or close stdin)\n')
+    stdin.resolve(new TextEncoder().encode('late'))
+    expect(new TextDecoder().decode((await opening).stdin)).toBe('late')
+  })
+
+  test('cancels the stdin warning when stdin ends in time', async () => {
+    const world = setup('quick')
+    await world.open(true)
+    expect(world.timers.pending.size).toBe(0)
+    expect(world.stderr.written).toEqual([])
   })
 
   test('leaves stdin undefined and unread when nothing is piped', async () => {

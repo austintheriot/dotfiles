@@ -25,7 +25,7 @@ export function detailFor(command: Command): RunDetail | undefined {
   if (command.kind !== 'exec') return undefined
   const base = {commandSha256: sha256(command.commandLine), commandChars: command.commandLine.length}
   if (command.target.platform === 'mac') return base
-  return {...base, token: command.target.token, ...(command.target.script === undefined ? {} : {script: command.target.script})}
+  return {...base, token: command.target.token, ...(command.target.script === undefined ? {} : {script: command.target.script.name})}
 }
 
 export function diagnosisOf(message: string): string | undefined {

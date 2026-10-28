@@ -59,7 +59,7 @@ export const SHARE_INBOX_DIR = 'inbox'
 export const GUEST_TOOLS_DIR = 'C:\\ProgramData\\vm'
 export const guestToolPath = (name: string): string => `${GUEST_TOOLS_DIR}\\${name}.exe`
 
-export type CommandBody = {kind: 'text'; text: string} | {kind: 'script'; name: string}
+export type CommandBody = {kind: 'text'; text: string} | {kind: 'script'; name: string; args: readonly string[]}
 
 const encode = (text: string): Uint8Array => new TextEncoder().encode(text)
 
@@ -95,12 +95,17 @@ export const SCRIPT_POSTLUDE: Uint8Array = encode(
 
 const SCRIPT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*\.ps1$/
 
-const inboxScriptCall = (name: string): string => {
-  if (!SCRIPT_NAME_PATTERN.test(name)) throw new VmError(`vm: script name ${JSON.stringify(name)} must be a plain .ps1 file name in the inbox (letters, digits, '.', '_', '-')`, EXIT.usage)
-  return `& (Join-Path $PSScriptRoot '..\\..\\${SHARE_INBOX_DIR}\\${name}')`
+const scriptArgument = (arg: string): string => {
+  if (/[\r\n]/.test(arg)) throw new VmError(`vm: script argument ${JSON.stringify(arg)} has a line break, and the script call is one line`, EXIT.usage)
+  return psLiteral(arg)
 }
 
-const bodyText = (body: CommandBody): string => (body.kind === 'text' ? body.text : inboxScriptCall(body.name))
+const inboxScriptCall = (name: string, args: readonly string[]): string => {
+  if (!SCRIPT_NAME_PATTERN.test(name)) throw new VmError(`vm: script name ${JSON.stringify(name)} must be a plain .ps1 file name in the inbox (letters, digits, '.', '_', '-')`, EXIT.usage)
+  return [`& (Join-Path $PSScriptRoot '..\\..\\${SHARE_INBOX_DIR}\\${name}')`, ...args.map(scriptArgument)].join(' ')
+}
+
+const bodyText = (body: CommandBody): string => (body.kind === 'text' ? body.text : inboxScriptCall(body.name, body.args))
 
 export const commandScript = (body: CommandBody, cwd: ScriptCwd): Uint8Array => {
   const prelude = scriptPrelude(cwd)

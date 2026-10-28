@@ -1420,7 +1420,7 @@ describe('the win platform in the VM commands', () => {
     expect({code, commands}).toEqual({code: 3, commands: ['dir']})
   })
 
-  for (const target of [{platform: 'win', token: 'elevated'}, {platform: 'win', token: 'standard', script: 'setup.ps1'}] as const) {
+  for (const target of [{platform: 'win', token: 'elevated'}, {platform: 'win', token: 'standard', script: {name: 'setup.ps1', args: []}}] as const) {
     test(`vm exec win with ${'script' in target ? '--script' : '--elevated'} goes through execWin with the host stdio`, async () => {
       const requests: {vm: string; body: unknown; token: string; stdin: Uint8Array | undefined}[] = []
       const platform = quietWinPlatform(fakeHypervisor(new Map([['pr-qa-7-win', 'running']])), {
@@ -1442,7 +1442,7 @@ describe('the win platform in the VM commands', () => {
       const code = await execute({kind: 'exec', id: WIN_7, commandLine: 'script' in target ? '' : 'msiexec /i x.msi', target}, {}, noProfile, platform, {...HOST, guard: () => {}, openExecIo})
       expect(code).toBe(5)
       expect(requests).toEqual([
-        {vm: 'pr-qa-7-win', body: 'script' in target ? {kind: 'script', name: 'setup.ps1'} : {kind: 'text', text: 'msiexec /i x.msi'}, token: target.token, stdin: new TextEncoder().encode('in')}
+        {vm: 'pr-qa-7-win', body: 'script' in target ? {kind: 'script', name: 'setup.ps1', args: []} : {kind: 'text', text: 'msiexec /i x.msi'}, token: target.token, stdin: new TextEncoder().encode('in')}
       ])
       expect({written, closed}).toEqual({written: ['out'], closed: [true]})
     })

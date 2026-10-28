@@ -109,8 +109,12 @@ describe('parseArgs', () => {
       kind: 'exec',
       id: {pr: 7, platform: 'win'},
       commandLine: '',
-      target: {platform: 'win', token: 'standard', script: 't.ps1'}
+      target: {platform: 'win', token: 'standard', script: {name: 't.ps1', args: []}}
     })
+  })
+
+  test('exec --script passes the words after the platform to the script as arguments', async () => {
+    expect(await run(['exec', '--script', 't.ps1', '7', 'win', 'eval', "it's"])).toMatchObject({target: {script: {name: 't.ps1', args: ['eval', "it's"]}}})
   })
 
   test('exec treats every word after the platform as guest text, even one that looks like an option', async () => {
@@ -128,12 +132,9 @@ describe('parseArgs', () => {
     expect(script.stderr).toContain('win')
   })
 
-  test('exec refuses a missing command line, and a command line given together with --script', async () => {
+  test('exec refuses a missing command line', async () => {
     expect((await exit(['exec', '7', 'mac'])).code).toBe(64)
     expect((await exit(['exec', '7', 'win'])).code).toBe(64)
-    const both = await exit(['exec', '--script', 't.ps1', '7', 'win', 'ls'])
-    expect(both.code).toBe(64)
-    expect(both.stderr).toContain('--script')
   })
 
   test('exec refuses a platform that is neither mac nor win and names both', async () => {

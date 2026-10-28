@@ -10,7 +10,20 @@ export interface IOutputStream {
   on(event: 'error', listener: ErrorListener): unknown
   off(event: 'error', listener: ErrorListener): unknown
 }
-export type ExecIoHost = {readStdin: () => Promise<Uint8Array>; stdout: IOutputStream; stderr: IOutputStream; signals: ISignalHost}
+export type ExecIoHost = {readStdin: () => Promise<Uint8Array>; stdout: IOutputStream; stderr: IOutputStream; signals: ISignalHost; after: (ms: number, run: () => void) => () => void}
+
+export const STDIN_WAIT_WARN_MS = 3000
+const STDIN_WAIT_WARNING = 'vm: waiting for end of file on stdin (pass input through a pipe or a file, or close stdin)\n'
+
+// The guest command starts only after stdin ends, so a stdin that never ends looks like a hung exec unless vm says so.
+async function readStdinWithWarning(host: ExecIoHost): Promise<Uint8Array> {
+  const cancel = host.after(STDIN_WAIT_WARN_MS, () => host.stderr.write(new TextEncoder().encode(STDIN_WAIT_WARNING)))
+  try {
+    return await host.readStdin()
+  } finally {
+    cancel()
+  }
+}
 
 const isBrokenPipe = (error: unknown): boolean => typeof error === 'object' && error !== null && 'code' in error && error.code === 'EPIPE'
 
@@ -18,7 +31,7 @@ const isBrokenPipe = (error: unknown): boolean => typeof error === 'object' && e
 export const createExecIo =
   (host: ExecIoHost) =>
   async (stdinPiped: boolean): Promise<ExecIo> => {
-    const stdin = stdinPiped ? await host.readStdin() : undefined
+    const stdin = stdinPiped ? await readStdinWithWarning(host) : undefined
     const controller = new AbortController()
     const abort = (reason: Error) => {
       if (!controller.signal.aborted) controller.abort(reason)
@@ -53,4 +66,9 @@ export const createExecIo =
     }
   }
 
-export const PROCESS_EXEC_IO = createExecIo({readStdin: async () => new Uint8Array(await Bun.stdin.arrayBuffer()), stdout: process.stdout, stderr: process.stderr, signals: PROCESS_SIGNALS})
+export const PROCESS_EXEC_IO = createExecIo({readStdin: async () => new Uint8Array(await Bun.stdin.arrayBuffer()), stdout: process.stdout, stderr: process.stderr, signals: PROCESS_SIGNALS,
+  after: (ms, run) => {
+    const timer = setTimeout(run, ms)
+    return () => clearTimeout(timer)
+  }
+})

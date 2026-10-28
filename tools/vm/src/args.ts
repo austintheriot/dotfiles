@@ -11,7 +11,8 @@ export const VERSION = manifest.version
 
 export type Pr = number
 export type MarkKind = 'key' | 'note'
-export type ExecTarget = {platform: 'mac'} | {platform: 'win'; token: 'standard' | 'elevated'; script?: string}
+export type ScriptCall = {name: string; args: readonly string[]}
+export type ExecTarget = {platform: 'mac'} | {platform: 'win'; token: 'standard' | 'elevated'; script?: ScriptCall}
 export type Command =
   | {kind: 'up'; id: VmId; worktree: string; window: boolean; audio: Audio}
   | {kind: 'exec'; id: VmId; commandLine: string; target: ExecTarget; stdin?: 'read'}
@@ -175,10 +176,13 @@ function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, o
         emit({kind: 'exec', id, commandLine, target: {platform: 'mac'}, ...stdin})
         return
       }
-      if (options.script !== undefined && commandLine !== '') refuse('--script replaces the command line: give --script or a command line, not both')
       if (options.script === undefined && commandLine === '') refuse('exec needs a command line or --script')
       const token = options.elevated ? 'elevated' : 'standard'
-      emit({kind: 'exec', id, commandLine, target: {platform: 'win', token, ...(options.script === undefined ? {} : {script: options.script})}, ...stdin})
+      if (options.script === undefined) {
+        emit({kind: 'exec', id, commandLine, target: {platform: 'win', token}, ...stdin})
+        return
+      }
+      emit({kind: 'exec', id, commandLine: '', target: {platform: 'win', token, script: {name: options.script, args: words}}, ...stdin})
     })
 
   program

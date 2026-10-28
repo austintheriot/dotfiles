@@ -218,17 +218,28 @@ describe('commandScript', () => {
   })
 
   test('a script body holds one line that calls the inbox script, and nothing else', () => {
-    const slotA = decode(slotOf(commandScript({kind: 'script', name: 'setup-a.ps1'}, 'checkout')))
-    const slotB = decode(slotOf(commandScript({kind: 'script', name: 'other_b.ps1'}, 'checkout')))
+    const slotA = decode(slotOf(commandScript({kind: 'script', name: 'setup-a.ps1', args: []}, 'checkout')))
+    const slotB = decode(slotOf(commandScript({kind: 'script', name: 'other_b.ps1', args: []}, 'checkout')))
     expect(slotA).toContain(SHARE_INBOX_DIR)
     expect(slotA.split('setup-a.ps1')).toHaveLength(2)
     expect(slotA.replace('setup-a.ps1', 'other_b.ps1')).toBe(slotB)
     expect(slotA).not.toMatch(/[\r\n]/)
   })
 
+  test('script arguments follow the call as single-quoted literals', () => {
+    const slot = decode(slotOf(commandScript({kind: 'script', name: 'cdp.ps1', args: ["it's", '$env:X', 'a\u2019b', '']}, 'checkout')))
+    expect(slot.endsWith(" 'it''s' '$env:X' 'a\u2019\u2019b' ''")).toBe(true)
+  })
+
+  test('a script argument with a line break is refused, because the call is one line', () => {
+    for (const arg of ['a\nb', 'a\rb']) {
+      expect(() => commandScript({kind: 'script', name: 'x.ps1', args: [arg]}, 'checkout')).toThrow(VmError)
+    }
+  })
+
   test('a script name that is not a plain .ps1 file name is refused', () => {
     for (const name of ['', '../x.ps1', 'a\\b.ps1', "it's.ps1", 'x.txt', '.ps1', 'a b.ps1', 'x.ps1\n']) {
-      expect(() => commandScript({kind: 'script', name}, 'checkout')).toThrow(VmError)
+      expect(() => commandScript({kind: 'script', name, args: []}, 'checkout')).toThrow(VmError)
     }
   })
 })

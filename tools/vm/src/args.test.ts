@@ -305,6 +305,19 @@ describe('parseArgs', () => {
     expect(await run(['screenshot', '7', 'win', 'step-6'])).toEqual({kind: 'screenshot', id: WIN_7, name: 'step-6'})
   })
 
+  test('down also takes the VM name that vm list prints', async () => {
+    expect(await run(['down', 'pr-qa-7-mac'])).toEqual({kind: 'down', id: MAC_7, force: false})
+    expect(await run(['down', '--force', 'pr-qa-7-win'])).toEqual({kind: 'down', id: WIN_7, force: true})
+  })
+
+  test('down refuses a VM name with a platform after it, a name that is not a QA VM, and a PR with no platform', async () => {
+    for (const argv of [['down', 'pr-qa-7-mac', 'mac'], ['down', 'pr-qa-base-win-1'], ['down', 'Windows 11'], ['down', 'pr-qa-7'], ['down', '7']]) {
+      const refused = await exit(argv)
+      expect({argv, code: refused.code}).toEqual({argv, code: 64})
+    }
+    expect((await exit(['down', 'pr-qa-7-mac', 'win'])).stderr).toContain('pr-qa-7-mac already names the platform')
+  })
+
   test('input sends one real OS action, with screen pixel coordinates', async () => {
     expect(await run(['input', 'click', '7', 'win', '100', '200.5'])).toEqual({kind: 'input', id: WIN_7, action: {kind: 'click', point: {x: 100, y: 200.5}, button: 'left', double: false, modifiers: []}})
     expect(await run(['input', 'click', '--right', '--double', '7', 'win', '1', '2'])).toMatchObject({action: {button: 'right', double: true}})

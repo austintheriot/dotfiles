@@ -4,7 +4,7 @@ import manifest from '../package.json'
 import {ELECTRON_PORT} from './config'
 import {MAC_STEPS, stepNames} from './image/steps'
 import type {Audio} from './lease'
-import {isPlatformName, PLATFORM_NAMES, stepNameDecision, vmName, type PlatformName, type StepName, type VmId} from './naming'
+import {isPlatformName, parseVmName, PLATFORM_NAMES, stepNameDecision, vmName, type PlatformName, type StepName, type VmId} from './naming'
 import {NOTE_MAX, textLength, type Point} from '../video/core'
 import type {OsAction} from './vm-types'
 
@@ -126,6 +126,19 @@ const platformArgument = () => new Argument('<platform>', `the guest OS: ${PLATF
 const micOption = () => new Option('--mic <device>', 'the microphone device the VM connects (host needs a terminal on stdin)').choices(MIC_DEVICES)
 const micAccessOption = () => new Option('--mic-access <access>', 'the OS microphone permission').choices(MIC_ACCESS)
 const vmId = (pr: number, platform: PlatformName): VmId => ({pr, platform})
+
+// vm down takes <pr> <platform>, or one VM name as vm list prints it, so a listed VM can be deleted by its label.
+function downTarget(target: string, platform: string | undefined, refuse: (message: string) => never): VmId {
+  const named = parseVmName(target)
+  if (named?.kind === 'current') {
+    if (platform !== undefined) refuse(`${target} already names the platform, so give no platform after it. Run: vm down ${target}`)
+    return named.id
+  }
+  if (named?.kind === 'legacy') refuse(`${target} is a VM from before platforms were named. Run: vm down ${named.id.pr} mac`)
+  if (!/^\d+$/.test(target)) refuse(`PR number must be digits, got '${target}'. A VM name that vm list prints, such as pr-qa-7-mac, also works`)
+  if (platform === undefined) refuse(`give the platform after the PR number. Run: vm down ${target} ${PLATFORM_NAMES.join(' or ')}`)
+  return vmId(parsePr(target), parsePlatform(platform))
+}
 
 type Output = {writeOut: (text: string) => void; writeErr: (text: string) => void}
 
@@ -371,9 +384,11 @@ function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, o
     .command('down')
     .description('stop and delete the VM')
     .option('--force', 'delete it even when another running session owns it, and name that owner')
-    .addArgument(prArgument())
-    .addArgument(platformArgument())
-    .action((pr, platform, options: {force?: boolean}) => emit({kind: 'down', id: vmId(pr, platform), force: options.force === true}))
+    .argument('<pr|vm>', 'pull request number, or the VM name that vm list prints (pr-qa-<pr>-<platform>)')
+    .argument('[platform]', `the guest OS: ${PLATFORM_NAMES.join(' or ')}; leave it out after a VM name`)
+    .action((target: string, platform: string | undefined, options: {force?: boolean}) =>
+      emit({kind: 'down', id: downTarget(target, platform, refuse), force: options.force === true})
+    )
 
   program
     .command('browser')

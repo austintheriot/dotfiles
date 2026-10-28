@@ -24,7 +24,7 @@ export type Command =
   | {kind: 'record-pause'; id: VmId; reason: string}
   | {kind: 'record-resume'; id: VmId}
   | {kind: 'restart'; id: VmId; window: boolean; mic?: Audio['mic']}
-  | {kind: 'down'; id: VmId}
+  | {kind: 'down'; id: VmId; force: boolean}
   | {kind: 'browser'; id: VmId}
   | {kind: 'list'; json: boolean}
   | {kind: 'image-build'; platform: PlatformName; checkout: string | undefined}
@@ -339,9 +339,10 @@ function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, o
   program
     .command('down')
     .description('stop and delete the VM')
+    .option('--force', 'delete it even when another running session owns it, and name that owner')
     .addArgument(prArgument())
     .addArgument(platformArgument())
-    .action((pr, platform) => emit({kind: 'down', id: vmId(pr, platform)}))
+    .action((pr, platform, options: {force?: boolean}) => emit({kind: 'down', id: vmId(pr, platform), force: options.force === true}))
 
   program
     .command('browser')

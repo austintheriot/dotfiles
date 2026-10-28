@@ -184,6 +184,17 @@ export function checkVmOwner(id: VmId, leases: readonly StoredLease[], caller: O
   return asClaim(firstRefusal(holdersOf(id, leases, table), caller))
 }
 
+export type ForcedClaim = {ok: true; overridden: string[]} | {ok: false; reason: string}
+
+// vm down --force passes a live owner and names it. A lease this vm cannot read still blocks, because its owner is unknown.
+export function forceVmOwner(id: VmId, leases: readonly StoredLease[], caller: Owner | undefined, table: readonly Proc[]): ForcedClaim {
+  const holders = holdersOf(id, leases, table)
+  const unreadable = holders.find(holder => holder.kind === 'unknown-version')
+  const unreadableReason = unreadable === undefined ? undefined : refusalReason(unreadable, caller)
+  if (unreadableReason !== undefined) return {ok: false, reason: unreadableReason}
+  return {ok: true, overridden: holders.map(holder => refusalReason(holder, caller)).filter(reason => reason !== undefined)}
+}
+
 // Only the file this vm names for the id is its own. A v1 file belongs to the installed vm, which can still use it,
 // and a file that another owner rewrote after the check is no longer the lease that was checked.
 export function shouldRelease(checked: StoredLease, current: StoredLease | undefined): boolean {

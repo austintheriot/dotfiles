@@ -10,6 +10,7 @@ import {EXIT, fontsDir, PULL_DIR} from './config'
 import {HOME, LEASE_DIR} from './host-home'
 import {
   checkVmOwner,
+  forceVmOwner,
   claimVm,
   findOwner,
   leaseId,
@@ -658,22 +659,25 @@ export function replaceOldClone(hypervisor: IHypervisor, vm: string): void {
   }
 }
 
-function checkOrRefuse(id: VmId, env: Env, shell: LeaseShell) {
+function checkOrRefuse(id: VmId, env: Env, shell: LeaseShell, force = false) {
   try {
     const caller = shell.readCaller(env)
     const leases = shell.store.read()
-    return {caller, leases: leases.filter(stored => sameVmId(stored.id, id)), check: checkVmOwner(id, leases, caller.owner, caller.table)}
+    const forced = forceVmOwner(id, leases, caller.owner, caller.table)
+    const check = force ? (forced.ok ? {ok: true as const} : forced) : checkVmOwner(id, leases, caller.owner, caller.table)
+    return {caller, leases: leases.filter(stored => sameVmId(stored.id, id)), check, overridden: force && forced.ok ? forced.overridden : []}
   } catch (error) {
     throw new VmError(`could not check who owns ${vmName(id)}, so it was left alone: ${errorText(error)}`, EXIT.unavailable, {cause: error})
   }
 }
 
-export type OwnerCheck = {leases: StoredLease[]; caller: Caller}
+export type OwnerCheck = {leases: StoredLease[]; caller: Caller; overridden: string[]}
 
 // Returns the leases of the VM id it checked, so a caller that holds the lock can release exactly those,
 // and the caller it checked them against, so a later step does not read the process table again.
-export function guardOwner(id: VmId, env: Env, shell: LeaseShell = FILE_SHELL): OwnerCheck {
-  const {caller, leases, check} = checkOrRefuse(id, env, shell)
+// With force, overridden names each live owner the check let through.
+export function guardOwner(id: VmId, env: Env, shell: LeaseShell = FILE_SHELL, force = false): OwnerCheck {
+  const {caller, leases, check, overridden} = checkOrRefuse(id, env, shell, force)
   if (!check.ok) throw new VmError(`refusing ${vmName(id)}: ${check.reason}`, EXIT.inUse)
-  return {leases, caller}
+  return {leases, caller, overridden}
 }

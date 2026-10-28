@@ -161,6 +161,34 @@ describe('down', () => {
     expect([...world.files.keys()]).toEqual(['pr-qa-1-mac.json'])
   })
 
+  test('--force deletes a VM another live session owns, with its lease, and names the pid it overrode on stderr', () => {
+    const tart = createFakeTart({'pr-qa-1-mac': 'running'})
+    const world = downShell([stored(macLease(1, OTHER))])
+    const stderr = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell, {force: true})
+      expect([...tart.table.keys()]).toEqual([])
+      expect([...world.files.keys()]).toEqual([])
+      expect(stderr.mock.calls.flat().join('\n')).toContain('pid 200')
+    } finally {
+      stderr.mockRestore()
+    }
+  })
+
+  test('without --force, a VM another live session owns stays, with its lease', () => {
+    const tart = createFakeTart({'pr-qa-1-mac': 'running'})
+    const world = downShell([stored(macLease(1, OTHER))])
+    expect(refusalFrom(() => down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell))).toMatchObject({exitCode: EXIT.inUse})
+    expect([...tart.table.keys()]).toEqual(['pr-qa-1-mac'])
+  })
+
+  test('--force still refuses a lease this vm cannot read, because its owner is unknown', () => {
+    const tart = createFakeTart({'pr-qa-1-mac': 'running'})
+    const world = downShell([{file: 'pr-qa-1-mac.json', id: MAC_1, kind: 'unknown-version', version: 9}])
+    expect(refusalFrom(() => down(createMacHypervisor(tart.runner), MAC_1, AS_SELF, world.shell, {force: true}))).toMatchObject({exitCode: EXIT.inUse})
+    expect([...tart.table.keys()]).toEqual(['pr-qa-1-mac'])
+  })
+
   test('deletes the inbox of the VM', () =>
     withPullDir(pullDir => {
       mkdirSync(inboxDir('pr-qa-1-mac', pullDir), {recursive: true})
@@ -1038,7 +1066,7 @@ const GUARDED: VmCommand[] = [
 
 const UNGUARDED: VmCommand[] = [
   {kind: 'up', id: MAC_7, worktree: '/tmp/wt', window: false, audio: {mic: 'none', access: 'prompt'}},
-  {kind: 'down', id: MAC_7},
+  {kind: 'down', id: MAC_7, force: false},
   {kind: 'restart', id: MAC_7, window: false},
   {kind: 'render', id: MAC_7, step: STEP_1},
   {kind: 'image-build', platform: 'mac', checkout: undefined},
@@ -1052,7 +1080,7 @@ const UNGUARDED: VmCommand[] = [
 
 describe('commandPlatform', () => {
   test('reads the platform of the VM or image a command names', () => {
-    expect(commandPlatform({kind: 'down', id: WIN_7})).toBe('win')
+    expect(commandPlatform({kind: 'down', id: WIN_7, force: false})).toBe('win')
     expect(commandPlatform({kind: 'image-grant', platform: 'win'})).toBe('win')
   })
 })
@@ -1422,7 +1450,7 @@ describe('the win platform in the VM commands', () => {
 
   test('execute refuses a command whose platform differs from the platform it was given, and touches nothing', async () => {
     const vms: FakeVms = new Map([['pr-qa-7-mac', 'stopped']])
-    const error = await rejectionOf(() => execute({kind: 'down', id: WIN_7}, {}, noProfile, quietPlatform(fakeHypervisor(vms)), HOST))
+    const error = await rejectionOf(() => execute({kind: 'down', id: WIN_7, force: false}, {}, noProfile, quietPlatform(fakeHypervisor(vms)), HOST))
     expect(error.exitCode).toBe(EXIT.software)
     expect([...vms]).toEqual([['pr-qa-7-mac', 'stopped']])
   })

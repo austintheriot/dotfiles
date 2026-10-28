@@ -264,9 +264,10 @@ type DownShell = LeaseShell & {slots: ISlotStore; pullDir: string}
 const DOWN_SHELL: DownShell = {...FILE_SHELL, slots: FILE_SLOTS, pullDir: PULL_DIR}
 
 // The owner check and the release run under one lock, so no other command of this vm takes the lease between them.
-export function down(hypervisor: IHypervisor, id: VmId, env: Env, shell: DownShell = DOWN_SHELL): void {
+export function down(hypervisor: IHypervisor, id: VmId, env: Env, shell: DownShell = DOWN_SHELL, options: {force: boolean} = {force: false}): void {
   shell.lock.hold(id, () => {
-    const {leases: checked, caller} = guardOwner(id, env, shell)
+    const {leases: checked, caller, overridden} = guardOwner(id, env, shell, options.force)
+    for (const reason of overridden) console.error(`vm: --force: deleting it anyway: ${reason}`)
     const vms = hypervisor.listVms()
     const vm = resolveVm(id, vms)
     const exists = vms.some(entry => entry.name === vm)
@@ -623,7 +624,7 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       return 0
     }
     case 'down':
-      down(platform.hypervisor, command.id, env)
+      down(platform.hypervisor, command.id, env, DOWN_SHELL, {force: command.force})
       return 0
     case 'browser':
       return platform.guest.browser(vmOf(platform, command.id))

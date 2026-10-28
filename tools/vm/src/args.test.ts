@@ -98,6 +98,12 @@ describe('parseArgs', () => {
     expect(await run(['exec', '--elevated', '7', 'win', 'ls'])).toMatchObject({target: {platform: 'win', token: 'elevated'}})
   })
 
+  test('exec --stdin asks to read stdin on either platform, and is absent otherwise', async () => {
+    expect(await run(['exec', '--stdin', '7', 'mac', 'cat'])).toMatchObject({kind: 'exec', commandLine: 'cat', stdin: 'read'})
+    expect(await run(['exec', '--stdin', '7', 'win', 'more'])).toMatchObject({kind: 'exec', commandLine: 'more', stdin: 'read'})
+    expect(await run(['exec', '7', 'mac', 'cat'])).not.toHaveProperty('stdin')
+  })
+
   test('exec --script names a pushed script and needs no command line', async () => {
     expect(await run(['exec', '--script', 't.ps1', '7', 'win'])).toEqual({
       kind: 'exec',

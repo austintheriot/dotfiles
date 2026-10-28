@@ -22,8 +22,12 @@ export function stdinKind(stats: StdinStats | undefined): StdinKind {
   return 'other'
 }
 
-// A terminal and /dev/null are both character devices. Claude Code's Bash tool gives a command /dev/null.
-export const stdinCarriesData = (kind: StdinKind) => kind === 'fifo' || kind === 'file' || kind === 'socket'
+export type StdinRequest = 'auto' | 'read'
+
+// A terminal and /dev/null are both character devices. Claude Code's foreground Bash tool gives a command /dev/null, but its
+// background commands get a socket that never sends data or end of file (measured 2026-10-28), so a socket is read only on request.
+export const stdinCarriesData = (kind: StdinKind, request: StdinRequest = 'auto') =>
+  request === 'read' ? kind !== 'closed' : kind === 'fifo' || kind === 'file'
 
 function statStdin(): StdinStats | undefined {
   try {
@@ -33,7 +37,7 @@ function statStdin(): StdinStats | undefined {
   }
 }
 
-export const hostStdinCarriesData = () => stdinCarriesData(stdinKind(statStdin()))
+export const hostStdinCarriesData = (request: StdinRequest = 'auto') => stdinCarriesData(stdinKind(statStdin()), request)
 
 export type ExecResult = {code: number; stdoutClosed: boolean}
 

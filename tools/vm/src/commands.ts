@@ -39,7 +39,7 @@ import {applyTeardown, releaseHeld, type TeardownFailure} from './teardown-shell
 import {enabledHypervisors, hypervisorOf, type Registry} from './platform/registry'
 import {profileFor, type PlatformProfile, type Profile} from './profile-core'
 import {errorText, VmError} from './errors'
-import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn, type Runner} from './proc'
+import {hostStdinCarriesData, run, shouldDiagnoseNetwork, warn, type Runner, type StdinRequest} from './proc'
 import {keptStepDecision} from './recording-core'
 import type {GuestSetup, HypervisorVm} from './vm-types'
 import {pullTarget, type CanonicalDir} from './host-paths'
@@ -387,9 +387,9 @@ export function listVms(registry: Registry, json: boolean): void {
   renderList(vms, FILE_LEASES.read(), FILE_SLOTS.read(), processTable(), json).forEach(line => console.log(line))
 }
 
-async function exec(platform: IPlatform, id: VmId, commandLine: string): Promise<number> {
+async function exec(platform: IPlatform, id: VmId, commandLine: string, stdin: StdinRequest): Promise<number> {
   const vm = vmOf(platform, id)
-  const result = await platform.guest.exec(vm, {commandLine, cwd: 'checkout', stdinPiped: hostStdinCarriesData()})
+  const result = await platform.guest.exec(vm, {commandLine, cwd: 'checkout', stdinPiped: hostStdinCarriesData(stdin)})
   if (shouldDiagnoseNetwork(result)) {
     const diagnosis = platform.guest.explainExecFailure(vm)
     if (diagnosis !== undefined) console.error(diagnosis)
@@ -398,10 +398,10 @@ async function exec(platform: IPlatform, id: VmId, commandLine: string): Promise
 }
 
 // A plain command line runs through the guest exec, as on mac. The admin token and an inbox script exist only on Windows.
-async function execOnWin(platform: IPlatform, id: VmId, commandLine: string, target: Extract<ExecTarget, {platform: 'win'}>, openExecIo: OpenExecIo): Promise<number> {
-  if (target.token === 'standard' && target.script === undefined) return exec(platform, id, commandLine)
+async function execOnWin(platform: IPlatform, id: VmId, commandLine: string, target: Extract<ExecTarget, {platform: 'win'}>, stdin: StdinRequest, openExecIo: OpenExecIo): Promise<number> {
+  if (target.token === 'standard' && target.script === undefined) return exec(platform, id, commandLine, stdin)
   if (!isWinPlatform(platform)) throw new VmError(`vm exec got a win VM with the ${platform.name} platform, which is a bug in vm`, EXIT.software)
-  const io = await openExecIo(hostStdinCarriesData())
+  const io = await openExecIo(hostStdinCarriesData(stdin))
   try {
     const body = target.script === undefined ? {kind: 'text' as const, text: commandLine} : {kind: 'script' as const, name: target.script}
     return await platform.execWin(vmName(id), {body, token: target.token, stdin: io.stdin, stdout: io.stdout, stderr: io.stderr, signal: io.signal})
@@ -589,9 +589,9 @@ export async function execute(command: VmCommand, env: Env, loadProfile: () => P
       requireHardFloor(freeBytes, 'vm exec')
       switch (command.target.platform) {
         case 'mac':
-          return exec(platform, command.id, command.commandLine)
+          return exec(platform, command.id, command.commandLine, command.stdin ?? 'auto')
         case 'win':
-          return execOnWin(platform, command.id, command.commandLine, command.target, openExecIo)
+          return execOnWin(platform, command.id, command.commandLine, command.target, command.stdin ?? 'auto', openExecIo)
         default:
           return command.target satisfies never
       }

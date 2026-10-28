@@ -26,12 +26,24 @@ describe('stdinKind', () => {
 })
 
 describe('stdinCarriesData', () => {
-  test.each(['fifo', 'file', 'socket'] as const)('is true for a %s, which a caller pipes or redirects', kind => {
+  test.each(['fifo', 'file'] as const)('is true for a %s, which a caller pipes or redirects', kind => {
     expect(stdinCarriesData(kind)).toBe(true)
+  })
+
+  test('is false for a socket, which a background agent shell holds open with no data and never closes', () => {
+    expect(stdinCarriesData('socket')).toBe(false)
   })
 
   test.each(['character-device', 'other', 'closed'] as const)('is false for %s, which covers a terminal and /dev/null under an agent', kind => {
     expect(stdinCarriesData(kind)).toBe(false)
+  })
+
+  test.each(['socket', 'fifo', 'file', 'character-device', 'other'] as const)('is true for a %s when the caller asks to read stdin', kind => {
+    expect(stdinCarriesData(kind, 'read')).toBe(true)
+  })
+
+  test('is false for a closed stdin even when the caller asks to read it', () => {
+    expect(stdinCarriesData('closed', 'read')).toBe(false)
   })
 })
 

@@ -14,7 +14,7 @@ export type MarkKind = 'key' | 'note'
 export type ExecTarget = {platform: 'mac'} | {platform: 'win'; token: 'standard' | 'elevated'; script?: string}
 export type Command =
   | {kind: 'up'; id: VmId; worktree: string; window: boolean; audio: Audio}
-  | {kind: 'exec'; id: VmId; commandLine: string; target: ExecTarget}
+  | {kind: 'exec'; id: VmId; commandLine: string; target: ExecTarget; stdin?: 'read'}
   | {kind: 'pull'; id: VmId; path: string; name: string}
   | {kind: 'push'; id: VmId; name: string; to?: string}
   | {kind: 'record-start'; id: VmId; step: StepName; caption: string}
@@ -158,6 +158,7 @@ function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, o
     .description('run one command line in the VM: zsh in ~/wt on mac')
     .option('--elevated', 'win only: run with the admin token, for installers')
     .option('--script <name>', 'win only: run a .ps1 file already pushed into the VM inbox, instead of a command line', parseFileName)
+    .option('--stdin', 'send stdin to the command even when it is a socket; a pipe or a file is sent without it')
     .addArgument(prArgument())
     .addArgument(platformArgument())
     .argument('[command-line...]', 'the command line; its words are joined with spaces. Every word after <platform> is guest text, so options go before <pr>')
@@ -165,17 +166,18 @@ function buildProgram(env: Record<string, string | undefined>, host: ArgsHost, o
     .action((pr, platform, words, options) => {
       const id = vmId(pr, platform)
       const commandLine = words.join(' ')
+      const stdin = options.stdin ? {stdin: 'read' as const} : {}
       if (platform === 'mac') {
         if (options.elevated) refuse('--elevated needs a win VM: a mac VM has no admin token to elevate to')
         if (options.script !== undefined) refuse('--script needs a win VM: a mac VM has no inbox script runner')
         if (commandLine === '') refuse('exec needs a command line')
-        emit({kind: 'exec', id, commandLine, target: {platform: 'mac'}})
+        emit({kind: 'exec', id, commandLine, target: {platform: 'mac'}, ...stdin})
         return
       }
       if (options.script !== undefined && commandLine !== '') refuse('--script replaces the command line: give --script or a command line, not both')
       if (options.script === undefined && commandLine === '') refuse('exec needs a command line or --script')
       const token = options.elevated ? 'elevated' : 'standard'
-      emit({kind: 'exec', id, commandLine, target: {platform: 'win', token, ...(options.script === undefined ? {} : {script: options.script})}})
+      emit({kind: 'exec', id, commandLine, target: {platform: 'win', token, ...(options.script === undefined ? {} : {script: options.script})}, ...stdin})
     })
 
   program

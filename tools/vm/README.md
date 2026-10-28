@@ -77,7 +77,7 @@ The old call form, with no platform, never runs. `vm exec 1234 'cd app'` exits 6
 | `vm image signin <platform>` | Restore or capture the Google session in `pr-qa-base-mac`'s Chrome, then store it sealed on the host. Needs a terminal for the guided sign-in |
 | `vm image warm <platform> <checkout>` | Fill the package caches in `pr-qa-base-mac` with the profile's `warm.installs`, run on a copy of the checkout |
 | `vm session inject-electron <pr> <platform> [--port <port>] [--url <substring>]` | Write the stored Google cookies into an Electron app in the PR VM, so an OAuth2 Proxy page passes without a password |
-| `vm down <pr> <platform>` | Stop and delete the VM, then delete its inbox, its Windows slot, its lease, and its fonts. Then delete `/tmp/pr-review-qa/<vm>/` when it is empty. `<vm>-image.txt` stays. `vm down` runs inside the agent sandbox, so it cannot delete the drop root. See [The rule](#the-rule) |
+| `vm down [--force] <pr> <platform>` | Stop and delete the VM, then delete its inbox, its Windows slot, its lease, and its fonts. Then delete `/tmp/pr-review-qa/<vm>/` when it is empty. `<vm>-image.txt` stays. `vm down` runs inside the agent sandbox, so it cannot delete the drop root. It refuses with 73 a VM that another running session owns. `--force` deletes that VM anyway, with the same full cleanup, and prints `vm: --force: deleting it anyway: <vm> belongs to pid <n>, which is still running` on stderr. The session that owned the VM loses it. `--force` still refuses a lease that this vm cannot read, because its owner is unknown. See [The rule](#the-rule) |
 | `vm setup network` | Load the pf rules that keep Windows guests off this Mac and the local network. Run it as `sudo vm setup network` in a terminal. It is not tied to one VM. See [Windows isolation and network](#windows-isolation-and-network) |
 | `vm list [--json]` (alias `vm ls`) | List the QA VMs of every enabled platform with platform, state, slot, audio, and the session that owns each one. See [vm list](#vm-list) |
 | `vm doctor [<platform>]` | Check that this Mac can run QA VMs, and show which profile `vm` reads. See [vm doctor](#vm-doctor) |
@@ -339,6 +339,16 @@ The guest loopback driver is not chosen yet. The guest is Windows 11 on Arm64. A
 ## Windows
 
 The sections below describe what `win` does today. `vm pull`, `vm record`, `vm browser`, and `vm down` take the same arguments on `win` as on `mac`.
+
+### The worktree copy on Windows
+
+`vm up <pr> win` copies the tracked files under the profile's `worktree.paths` into `%USERPROFILE%\wt`. Before it copies anything, it checks every path, and it exits 64 and names every path that a Windows guest cannot hold:
+
+- A name that Windows reserved for a device (`CON`, `NUL`, `COM1`, and so on), a name with a character that Windows forbids, or a name that ends in a dot or a space.
+- Two paths that differ only in case.
+- A path longer than the 259-character Windows limit inside the guest worktree.
+
+The copy never makes a symbolic link in the guest. A link to a file inside the checkout goes in as a plain file with the content of its target. Every other link stays out, and `vm up` prints one `vm: skipped <path>: <reason>` line on stderr for each: a link to a folder (the folder itself goes in under its own path), a link to a path outside the checkout, a broken link, and a tracked link that is a plain file on disk. So no host file outside the checkout reaches the guest.
 
 ### Running commands on Windows
 

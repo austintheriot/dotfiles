@@ -180,7 +180,8 @@ export function createWinGuest(deps: WinGuestDeps): IGuest {
       }
     },
     copyCheckout(vm, checkout, paths) {
-      const files = copyableFiles(checkout, trackedFiles(checkout, paths))
+      const {paths: files, skipped} = copyableFiles(checkout, trackedFiles(checkout, paths))
+      for (const link of skipped) console.error(`vm: skipped ${link.path}: ${link.reason}`)
       const share = deps.shareFor(vm)
       const archive = `${transferId(deps.randomBytes)}.tar`
       const hostArchive = join(share.hostDir, CHECKOUT_SHARE_DIR, archive)

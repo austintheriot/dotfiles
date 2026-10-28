@@ -2,7 +2,7 @@
 export type GuestPath = {ok: true; root: string; segments: string[]; name: string}
 export type GuestPathResult = GuestPath | {ok: false; reason: string}
 
-export type CheckoutProblemReason = 'symlink' | 'reserved-name' | 'invalid-name' | 'case-collision' | 'too-long'
+export type CheckoutProblemReason = 'reserved-name' | 'invalid-name' | 'case-collision' | 'too-long'
 export type CheckoutProblem = {path: string; reason: CheckoutProblemReason}
 
 const DEVICE_NAMES = ['CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$']
@@ -86,12 +86,11 @@ function spellingsByFold(paths: readonly string[]): Map<string, Set<string>> {
   return spellings
 }
 
-// paths is git ls-files output with '/' separators. symlinks names the paths that are links in the index or on disk.
-export function checkoutProblems(paths: readonly string[], symlinks: ReadonlySet<string>): CheckoutProblem[] {
+// paths is git ls-files output with '/' separators.
+export function checkoutProblems(paths: readonly string[]): CheckoutProblem[] {
   const spellings = spellingsByFold(paths)
   const collides = (path: string) => pathAndFolders(path).some(spelling => (spellings.get(foldCase(spelling))?.size ?? 0) > 1)
   const checks: readonly [CheckoutProblemReason, (path: string) => boolean][] = [
-    ['symlink', path => symlinks.has(path)],
     ['reserved-name', path => path.split('/').some(isReservedName)],
     ['invalid-name', path => path.split('/').some(isInvalidName)],
     ['case-collision', collides],

@@ -1,4 +1,4 @@
-import {afterEach, beforeEach, describe, expect, test} from 'bun:test'
+import {afterEach, beforeEach, describe, expect, spyOn, test} from 'bun:test'
 import {copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, closeSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -354,7 +354,8 @@ describe('copyCheckout', () => {
   test('copyCheckout refuses every problem path before it copies anything', () => {
     const world = makeWorld()
     const checkout = gitCheckout({'docs/aux.txt': 'a\n', 'README.md': 'b\n', 'ok.txt': 'd\n'})
-    symlinkSync('ok.txt', join(checkout, 'link'))
+    writeFileSync(join(root, 'outside.txt'), 'host secret\n')
+    symlinkSync(join(root, 'outside.txt'), join(checkout, 'link'))
     Bun.spawnSync(['git', '-C', checkout, 'add', '--', 'link'])
     const blob = Bun.spawnSync(['git', '-C', checkout, 'hash-object', '-w', 'README.md']).stdout.toString().trim()
     // The host disk folds case, so the second spelling of the pair exists only in the index, as it would after a clone.
@@ -363,9 +364,65 @@ describe('copyCheckout', () => {
     const error = vmErrorFrom(() => world.guest.copyCheckout(VM, checkout, []))
 
     expect(error.exitCode).toBe(EXIT.usage)
-    for (const path of ['docs/aux.txt', 'README.md', 'readme.md', 'link']) expect(error.message).toContain(path)
+    for (const path of ['docs/aux.txt', 'README.md', 'readme.md']) expect(error.message).toContain(path)
     expect(world.guestRuns()).toBe(0)
     expect(world.shareEntries()).toEqual([])
+  })
+
+  test('copyCheckout copies a link to a file inside the checkout as a plain file with that content', () => {
+    const world = makeWorld()
+    const checkout = gitCheckout({'locales/en/common.json': '{"hi": 1}\n', 'app/main.ts': 'main\n'})
+    mkdirSync(join(checkout, 'app/locales'), {recursive: true})
+    symlinkSync('../../locales/en/common.json', join(checkout, 'app/locales/common.json'))
+    Bun.spawnSync(['git', '-C', checkout, 'add', '--', 'app/locales/common.json'])
+
+    world.guest.copyCheckout(VM, checkout, [])
+
+    const copied = join(world.profile, 'wt', 'app', 'locales', 'common.json')
+    expect(lstatSync(copied).isFile()).toBe(true)
+    expect(readFileSync(copied, 'utf8')).toBe('{"hi": 1}\n')
+  })
+
+  test('copyCheckout skips a link to a folder inside the checkout, copies the rest, and names the link on stderr', () => {
+    const world = makeWorld()
+    const checkout = gitCheckout({'docs/notes/a.md': 'a\n', 'app/main.ts': 'main\n'})
+    symlinkSync('notes', join(checkout, 'docs/nd'))
+    Bun.spawnSync(['git', '-C', checkout, 'add', '--', 'docs/nd'])
+    const stderr = spyOn(console, 'error').mockImplementation(() => {})
+
+    try {
+      world.guest.copyCheckout(VM, checkout, [])
+
+      expect(readFileSync(join(world.profile, 'wt', 'app', 'main.ts'), 'utf8')).toBe('main\n')
+      expect(readFileSync(join(world.profile, 'wt', 'docs', 'notes', 'a.md'), 'utf8')).toBe('a\n')
+      expect(existsSync(join(world.profile, 'wt', 'docs', 'nd'))).toBe(false)
+      expect(stderr.mock.calls.flat().join('\n')).toContain('docs/nd')
+    } finally {
+      stderr.mockRestore()
+    }
+  })
+
+  test('copyCheckout leaves out a broken link and a link that leaves the checkout, names both, and never copies the outside file', () => {
+    const world = makeWorld()
+    const checkout = gitCheckout({'ok.txt': 'ok\n'})
+    writeFileSync(join(root, 'outside.txt'), 'host secret\n')
+    symlinkSync('missing.txt', join(checkout, 'dangling'))
+    symlinkSync(join(root, 'outside.txt'), join(checkout, 'escape'))
+    Bun.spawnSync(['git', '-C', checkout, 'add', '--', 'dangling', 'escape'])
+    const stderr = spyOn(console, 'error').mockImplementation(() => {})
+
+    try {
+      world.guest.copyCheckout(VM, checkout, [])
+
+      expect(readFileSync(join(world.profile, 'wt', 'ok.txt'), 'utf8')).toBe('ok\n')
+      expect(existsSync(join(world.profile, 'wt', 'dangling'))).toBe(false)
+      expect(existsSync(join(world.profile, 'wt', 'escape'))).toBe(false)
+      const printed = stderr.mock.calls.flat().join('\n')
+      expect(printed).toContain('dangling')
+      expect(printed).toContain('escape')
+    } finally {
+      stderr.mockRestore()
+    }
   })
 
   test('copyCheckout into a guest with no worktree folder exits unavailable and names the missing worktree', () => {

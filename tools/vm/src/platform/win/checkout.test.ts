@@ -40,24 +40,24 @@ test('trackedFiles lists tracked files only, with paths that hold spaces and new
   repo.git('add', '--', 'src/a b.ts', 'odd\nname.txt')
 
   expect(trackedFiles(repo.dir, [])).toEqual([
-    {path: 'odd\nname.txt', symlink: false},
-    {path: 'src/a b.ts', symlink: false}
+    {path: 'odd\nname.txt', link: 'none'},
+    {path: 'src/a b.ts', link: 'none'}
   ])
 })
 
-test('trackedFiles flags a symlink that git tracks as one', () => {
+test('trackedFiles marks a tracked link to a file inside the checkout', () => {
   const repo = gitRepo()
   repo.write('target.txt', 't\n')
   symlinkSync('target.txt', join(repo.dir, 'link.txt'))
   repo.git('add', '--', 'target.txt', 'link.txt')
 
   expect(trackedFiles(repo.dir, [])).toEqual([
-    {path: 'link.txt', symlink: true},
-    {path: 'target.txt', symlink: false}
+    {path: 'link.txt', link: 'file-inside'},
+    {path: 'target.txt', link: 'none'}
   ])
 })
 
-test('trackedFiles flags a tracked file that is a symlink on disk now', () => {
+test('trackedFiles marks a tracked file that is now a link to a file outside the checkout as unsafe', () => {
   const repo = gitRepo()
   repo.write('config.json', '{}\n')
   repo.git('add', '--', 'config.json')
@@ -65,7 +65,7 @@ test('trackedFiles flags a tracked file that is a symlink on disk now', () => {
   writeFileSync(join(root, 'elsewhere.json'), '{"secret": true}\n')
   symlinkSync(join(root, 'elsewhere.json'), join(repo.dir, 'config.json'))
 
-  expect(trackedFiles(repo.dir, [])).toEqual([{path: 'config.json', symlink: true}])
+  expect(trackedFiles(repo.dir, [])).toEqual([{path: 'config.json', link: 'unsafe'}])
 })
 
 test('trackedFiles keeps to the pathspecs it is given', () => {
@@ -84,4 +84,18 @@ test('trackedFiles in a folder that is not a git checkout exits unavailable and 
 
   expect(error.exitCode).toBe(EXIT.unavailable)
   expect(error.message).toContain(dir)
+})
+
+test('trackedFiles marks a link to a folder inside the checkout, and a broken link as unsafe', () => {
+  const repo = gitRepo()
+  repo.write('docs/notes/a.md', 'a\n')
+  symlinkSync('notes', join(repo.dir, 'docs/nd'))
+  symlinkSync('missing.txt', join(repo.dir, 'dangling'))
+  repo.git('add', '--', 'docs/notes/a.md', 'docs/nd', 'dangling')
+
+  expect(trackedFiles(repo.dir, [])).toEqual([
+    {path: 'dangling', link: 'unsafe'},
+    {path: 'docs/nd', link: 'folder-inside'},
+    {path: 'docs/notes/a.md', link: 'none'}
+  ])
 })

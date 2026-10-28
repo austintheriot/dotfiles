@@ -438,7 +438,7 @@ fn attention_exit_allowed(before: &DaemonState, card: &Card, op: &Op, applied: &
         Op::Start(_) | Op::Outcome(FocusOutcome::Done) => true,
         Op::Close => matches!(card.phase, CardPhase::Expiring { .. }),
         Op::End(_) => matches!(card.cause, CardCause::NeedsInput(_)) && !applied.suppressed(SuppressReason::Stale),
-        Op::Resolved => card.cause == CardCause::NeedsInput(InputReason::Elicitation),
+        Op::Resolved => matches!(card.cause, CardCause::NeedsInput(_)),
         Op::Tick { .. } => timer_lapsed(before, card, after.now) || dwell_cleared(before, card, after.now),
         _ => false,
     }

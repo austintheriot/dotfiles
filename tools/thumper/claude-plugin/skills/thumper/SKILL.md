@@ -5,7 +5,7 @@ description: Use when a task will run long, loops on a wait (CI, deploys, pollin
 
 # thumper
 
-The user gets a desktop notification each time you stop. The hooks send it. You do not need to do anything for an ordinary turn.
+When you stop, the hooks mark the turn finished in the tmux status line and the thumper panel. A finished turn makes no desktop notification. When you need permission or ask a question, the hooks notify the user. You do not need to do anything for an ordinary turn.
 
 Use the CLI only to make a notification more useful, or to stop noise.
 
@@ -17,7 +17,7 @@ thumper send --kind info --body "Benchmarks done: p99 down 18%"
 ```
 
 - `attention`: the user must act (a decision, a failure, a review). It shows as an amber card and stays until the user clicks it.
-- `info`: a result the user wants but does not have to act on. It fades.
+- `info`: a result that is important enough to interrupt the user, but that needs no action. Examples: a long benchmark or migration finished, or a deploy is live. Each send makes a desktop notification, so most turns must not send one. When in doubt, do not send.
 - The body is one short sentence. Name what finished and what the user must do. No preamble, no markdown.
 - Send at most once per result. Do not send progress updates.
 
@@ -35,6 +35,6 @@ Then call `thumper send` once, with the outcome. That send ends the quiet period
 
 ## Do not
 
-- Do not send when the turn ends normally. The Stop hook already notifies.
+- Do not send when the turn ends normally. The Stop hook already marks the turn finished.
 - Do not send a permission request. The Notification hook already does.
 - Do not put secrets, tokens, or file contents in `--body`. The text goes to the OS notification center and a log file.

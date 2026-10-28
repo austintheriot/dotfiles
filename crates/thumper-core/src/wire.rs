@@ -176,7 +176,8 @@ pub enum AgentEvent {
         /// The prompt text.
         message: DisplayText,
     },
-    /// An elicitation was answered.
+    /// The session got what it waited for: an elicitation was answered, or a
+    /// tool finished, so any permission prompt before it was answered.
     InputResolved,
     /// The agent called `thumper send`.
     Explicit {

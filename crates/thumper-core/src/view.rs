@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::label::location_line;
 use crate::native::{Surface, surface_for};
-use crate::state::{Card, CardNote, CardPhase, DaemonState, FocusedPane};
+use crate::state::{Card, CardCause, CardNote, CardPhase, DaemonState, FocusedPane};
 use crate::system_focus::held_by_focus;
 use crate::wire::Kind;
 use crate::{CardId, DisplayText, EpochMs, PaneKey};
@@ -102,6 +102,7 @@ fn layout(state: &DaemonState, now: EpochMs, surface: Surface) -> Layout {
         }
         match placed.card.phase {
             CardPhase::Showing { .. } | CardPhase::Expiring { .. } => showing.push(placed),
+            CardPhase::Folded if native && placed.card.cause == CardCause::TurnEnded => {}
             CardPhase::Folded if native => showing.push(placed),
             CardPhase::Folded => folded.push(placed),
             CardPhase::Snoozed { .. } => {}
@@ -274,6 +275,25 @@ mod tests {
 
     fn native_state() -> DaemonState {
         DaemonState { notification_access: NotificationAccess::Unknown, ..DaemonState::default() }
+    }
+
+    fn turn_end(state: &mut DaemonState, number: i64, name: &str) {
+        send(state, number, name, Some("p1"), AgentEvent::TurnStarted);
+        send(state, number + 1, name, Some("p1"), AgentEvent::TurnEnded { last_message: Some(DisplayText::new("Done.")) });
+    }
+
+    #[test]
+    fn a_turn_end_card_goes_to_the_finished_row_and_never_to_the_native_view() {
+        let mut cards = DaemonState::default();
+        turn_end(&mut cards, 1, "a");
+        let model = view(&cards, EpochMs(3));
+        assert!(model.cards.is_empty());
+        assert_eq!(model.finished_row.len(), 1);
+
+        let mut native = native_state();
+        turn_end(&mut native, 1, "a");
+        let model = view(&native, EpochMs(3));
+        assert!(model.cards.is_empty() && model.finished_row.is_empty());
     }
 
     #[test]

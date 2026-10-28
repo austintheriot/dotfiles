@@ -21,9 +21,9 @@ tmux focus hooks  ──►                                        │
 
 | Event | Card |
 |---|---|
-| Turn ends | Info card with the last message |
+| Turn ends | Info card with the last message, filed in the finished row. It makes no desktop notification. |
 | Turn fails | Attention card |
-| Permission prompt or elicitation | Attention card |
+| Permission prompt or elicitation | Attention card. A permission prompt for `AskUserQuestion` reads "Has a question for you". The card clears when the next tool finishes. |
 | `thumper send --kind info` | Info card |
 | `thumper send --kind attention` | Attention card, amber, with a sound |
 

@@ -7,7 +7,7 @@ use crate::native::{NotificationAccess, Surface, surface_for};
 use crate::label::{location_line, turn_ended_body, turn_failed_body};
 use crate::system_focus::{self, SystemFocusCheck};
 use crate::state::{Card, CardCause, CardNote, CardPhase, DaemonState, Dnd, FocusedPane, InfoLifetime, OneoffCard, QuietMode, SessionRecord, Turn};
-use crate::wire::{AgentEvent, Control, DndCommand, InputReason, Kind, Origin, QuietUntil, Request};
+use crate::wire::{AgentEvent, Control, DndCommand, Kind, Origin, QuietUntil, Request};
 use crate::{CardId, DesktopSessionId, DisplayText, EpochMs, EventId, PaneId, PaneKey, PromptId, ServerId, SessionId};
 
 /// Extra time before a fold, for a hover message still in transit.
@@ -236,7 +236,7 @@ pub enum SuppressReason {
     Stale,
     /// The event kind never makes a card: a session start or end, a turn
     /// start, quiet on or off, a resolved input, or an event other than
-    /// `send` without a session. A turn start, and a resolved elicitation,
+    /// `send` without a session. A turn start, and a resolved input,
     /// also clear the session's card.
     NoCardForEvent,
 }
@@ -537,8 +537,8 @@ fn step(record: &mut SessionRecord, prompt: Option<&PromptId>, event: AgentEvent
             if let Turn::NeedsYou { prompt: waiting, .. } = &record.turn {
                 record.turn = Turn::Working { prompt: waiting.clone() };
             }
-            let elicitation = record.card.as_ref().is_some_and(|card| card.cause == CardCause::NeedsInput(InputReason::Elicitation));
-            if elicitation { Step::Clear } else { Step::Nothing(SuppressReason::NoCardForEvent) }
+            let waiting = record.card.as_ref().is_some_and(|card| matches!(card.cause, CardCause::NeedsInput(_)));
+            if waiting { Step::Clear } else { Step::Nothing(SuppressReason::NoCardForEvent) }
         }
         AgentEvent::Quiet { until, max_minutes } => {
             record.quiet = QuietMode::Until { until, deadline: now.plus_ms(i64::from(max_minutes) * 60_000) };
@@ -645,7 +645,11 @@ fn offer_card(slot: &mut Option<Card>, offer: CardOffer, event_id: EventId, cont
         body: offer.body,
         event_id: event_id.clone(),
         created: now,
-        phase: CardPhase::Showing { fade_at: if offer.kind == Kind::Info { info_lifetime.fade_at(now) } else { None } },
+        phase: match (offer.cause, offer.kind) {
+            (CardCause::TurnEnded, _) => CardPhase::Folded,
+            (_, Kind::Info) => CardPhase::Showing { fade_at: info_lifetime.fade_at(now) },
+            (_, Kind::Attention) => CardPhase::Showing { fade_at: None },
+        },
         note: None,
     };
     match merge(slot.take(), incoming) {
@@ -882,7 +886,7 @@ fn focus_outcome(state: &mut DaemonState, card_id: &CardId, outcome: FocusOutcom
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{CardCause, QuietMode, Turn};
+    use crate::state::{CardCause, CardPhase, QuietMode, Turn};
     use crate::test_support::{agent_input, card, event_id, origin, pane, prompt, reasons, send, send_sent_at, session};
     use crate::wire::{AgentEvent, InputReason, Kind, QuietUntil, SessionSource};
     use crate::DisplayText;
@@ -904,12 +908,13 @@ mod tests {
     }
 
     #[test]
-    fn turn_ended_without_an_explicit_send_shows_an_info_card() {
+    fn turn_ended_without_an_explicit_send_files_a_folded_info_card() {
         let mut state = DaemonState::default();
         send(&mut state, 1, "a", Some("p1"), AgentEvent::TurnStarted);
         send(&mut state, 2, "a", Some("p1"), turn_ended("Done. All pass."));
         let shown = card(&state, "a").expect("a card");
         assert_eq!((shown.kind, shown.cause), (Kind::Info, CardCause::TurnEnded));
+        assert_eq!(shown.phase, CardPhase::Folded, "a turn end never alerts");
         assert_eq!(shown.body.as_str(), "Done.");
         assert_eq!(shown.id, CardId::for_event(&event_id(2)));
     }
@@ -1250,11 +1255,12 @@ mod tests {
     }
 
     #[test]
-    fn input_resolved_clears_only_an_elicitation_card() {
+    fn input_resolved_clears_a_needs_you_card() {
         let mut state = DaemonState::default();
         send(&mut state, 1, "a", Some("p1"), needs_permission());
         send(&mut state, 2, "a", Some("p1"), AgentEvent::InputResolved);
-        assert!(card(&state, "a").is_some(), "a permission card is not an elicitation");
+        assert!(card(&state, "a").is_none(), "a tool ran, so the permission was answered");
+        assert!(matches!(state.sessions[&session("a")].turn, Turn::Working { .. }));
 
         send(&mut state, 3, "b", Some("p1"), AgentEvent::NeedsInput { reason: InputReason::Elicitation, message: text("Which?") });
         send(&mut state, 4, "b", Some("p1"), AgentEvent::InputResolved);

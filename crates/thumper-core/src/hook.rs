@@ -135,6 +135,7 @@ pub fn decide_hook(input: &ClaudeHookInput, pane_session_tag: Option<&SessionId>
             AgentEvent::TurnEnded { last_message: input.last_assistant_message.clone() },
         ),
         "StopFailure" => send(Vec::new(), AgentEvent::TurnFailed { error: failure_text(input) }),
+        "PostToolUse" => send(Vec::new(), AgentEvent::InputResolved),
         "Notification" => notification(input),
         "SessionEnd" => send(if tagged_here { vec![TagWrite::UnbindSession] } else { Vec::new() }, AgentEvent::SessionEnded),
         other => HookDecision::Ignore { reason: IgnoreReason::HookEventNotMapped, detail: format!("hook event {other:?} is not mapped") },
@@ -158,6 +159,10 @@ fn notification(input: &ClaudeHookInput) -> HookDecision {
             .unwrap_or_else(|| DisplayText::new(default))
     };
     let event = match input.notification_type.as_deref() {
+        Some("permission_prompt") if input.message.as_ref().is_some_and(|message| message.as_str().contains("AskUserQuestion")) => AgentEvent::NeedsInput {
+            reason: InputReason::Elicitation,
+            message: DisplayText::new("Has a question for you"),
+        },
         Some("permission_prompt") => AgentEvent::NeedsInput {
             reason: InputReason::Permission,
             message: message("Needs your permission"),
@@ -279,6 +284,22 @@ mod tests {
                 (other, expected) => panic!("{notification_type}: got {other:?}, expected {expected:?}"),
             }
         }
+    }
+
+    #[test]
+    fn an_ask_user_question_permission_prompt_is_a_question() {
+        let (_, event) = sent(decide_hook(
+            &input("Notification", serde_json::json!({"notification_type": "permission_prompt", "message": "Claude needs your permission to use AskUserQuestion"})),
+            None,
+        ));
+        assert_eq!(event, AgentEvent::NeedsInput { reason: InputReason::Elicitation, message: DisplayText::new("Has a question for you") });
+    }
+
+    #[test]
+    fn a_finished_tool_resolves_the_input() {
+        let (tags, event) = sent(decide_hook(&input("PostToolUse", serde_json::json!({"tool_name": "Bash"})), None));
+        assert!(tags.is_empty());
+        assert_eq!(event, AgentEvent::InputResolved);
     }
 
     #[test]

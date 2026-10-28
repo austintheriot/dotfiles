@@ -12,7 +12,6 @@ use thumper_core::system_focus::{FOCUS_POLL_MS, SystemFocusCheck};
 use thumper_core::{DisplayText, EpochMs};
 use thumper_core::status::PANE_STATE_OPTION;
 use thumper_core::update::UiIntent;
-use thumper_core::wire::Kind;
 use thumper_daemon::actor::{DaemonConfig, DaemonPart};
 use thumper_daemon::dnd_store::DndStore;
 use thumper_daemon::services::NoPresenter;
@@ -24,7 +23,7 @@ use support::{
 };
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_finished_turn_shows_an_info_card_and_marks_the_pane() {
+async fn a_finished_turn_files_a_card_without_a_toast_and_marks_the_pane() {
     let _serial = one_daemon_at_a_time().await;
     let world = spawn_daemon("an-turn");
     let pane = first_pane(&world.server, "main");
@@ -34,9 +33,8 @@ async fn a_finished_turn_shows_an_info_card_and_marks_the_pane() {
     let read_state = || pane_option(server, &pane, PANE_STATE_OPTION);
     tokio::task::block_in_place(|| eventually("working", read_state));
     send_line(&world.socket, agent_line(&world.server, &pane, 2, "session-a", "prompt-1", json!({ "type": "turn_ended", "last_message": "Done." }))).await;
-    let view = tokio::task::block_in_place(|| world.presenter.wait_for(|view| !view.cards.is_empty()));
-    assert_eq!(view.cards[0].kind, Kind::Info);
-    assert_eq!(view.cards[0].body.as_deref(), Some("Done."));
+    let view = tokio::task::block_in_place(|| world.presenter.wait_for(|view| !view.finished_row.is_empty()));
+    assert!(view.cards.is_empty(), "a turn end makes no toast: {view:?}");
     tokio::task::block_in_place(|| eventually("finished", read_state));
     world.daemon.stop().await;
 }
@@ -74,7 +72,7 @@ async fn a_click_runs_the_focus_plan_on_the_worker() {
     let pane = new_window(&world.server);
     tag(&world.server, &pane, "session-a");
     send_line(&world.socket, agent_line(&world.server, &pane, 1, "session-a", "prompt-1", json!({ "type": "turn_started" }))).await;
-    send_line(&world.socket, agent_line(&world.server, &pane, 2, "session-a", "prompt-1", json!({ "type": "turn_ended" }))).await;
+    send_line(&world.socket, agent_line(&world.server, &pane, 2, "session-a", "prompt-1", json!({ "type": "explicit", "kind": "info", "body": "Done." }))).await;
     let view = tokio::task::block_in_place(|| world.presenter.wait_for(|view| !view.cards.is_empty()));
     world.daemon.send_ui(UiIntent::Clicked { card_id: view.cards[0].card_id.clone() });
     let raiser = world.raiser.clone();
@@ -148,7 +146,7 @@ async fn a_query_is_answered_while_focus_facts_are_slow() {
     let presence = Arc::new(SlowPresence { delay: Duration::from_secs(2), ..SlowPresence::default() });
     let world = spawn_daemon_setup("an-slow", DaemonSetup { presence: presence.clone(), ..DaemonSetup::default() });
     let pane = first_pane(&world.server, "main");
-    send_line(&world.socket, agent_line(&world.server, &pane, 1, "session-a", "prompt-1", json!({ "type": "turn_ended", "last_message": "Done." }))).await;
+    send_line(&world.socket, agent_line(&world.server, &pane, 1, "session-a", "prompt-1", json!({ "type": "explicit", "kind": "info", "body": "Done." }))).await;
     let asked = Instant::now();
     let reply = send_line(&world.socket, query_line(2, "status")).await;
     let waited = asked.elapsed();
@@ -307,7 +305,7 @@ async fn stop_returns_while_a_worker_job_still_runs() {
     let world = spawn_daemon_setup("an-hang", DaemonSetup { raiser: raiser.clone(), ..DaemonSetup::default() });
     let pane = new_window(&world.server);
     tag(&world.server, &pane, "session-a");
-    send_line(&world.socket, agent_line(&world.server, &pane, 1, "session-a", "prompt-1", json!({ "type": "turn_ended" }))).await;
+    send_line(&world.socket, agent_line(&world.server, &pane, 1, "session-a", "prompt-1", json!({ "type": "explicit", "kind": "info", "body": "Done." }))).await;
     let view = tokio::task::block_in_place(|| world.presenter.wait_for(|view| !view.cards.is_empty()));
     world.daemon.send_ui(UiIntent::Clicked { card_id: view.cards[0].card_id.clone() });
     tokio::task::block_in_place(|| eventually("1", || raiser.attaches.lock().expect("unpoisoned").len().to_string()));

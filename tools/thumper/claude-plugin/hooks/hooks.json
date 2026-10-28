@@ -12,6 +12,9 @@
     "Stop": [
       { "hooks": [{ "type": "command", "command": "\"$HOME/.local/bin/thumper\" hook claude-code", "async": true }] }
     ],
+    "PostToolUse": [
+      { "hooks": [{ "type": "command", "command": "\"$HOME/.local/bin/thumper\" hook claude-code", "async": true }] }
+    ],
     "StopFailure": [
       { "hooks": [{ "type": "command", "command": "\"$HOME/.local/bin/thumper\" hook claude-code", "async": true }] }
     ],

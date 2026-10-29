@@ -37,9 +37,8 @@ This skill is the explicit invocation of the user's preference for item-by-item 
    - #1: <decision>
    - #2: <decision>
    ...
-   What do you want to action first?
    ```
-   Then -- and only then -- offer prioritization if the user wants it.
+   Then pick the most efficient order yourself and start acting on the decisions. Do not ask the user which one to do first.
 
 ## What this skill is NOT
 

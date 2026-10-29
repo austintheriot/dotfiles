@@ -47,6 +47,8 @@ export type WinImageDeps = {
   makeFolder: (path: string) => void
   clock: () => number
   sleep: (ms: number) => Promise<void>
+  // A note on why the host starves the guest, or undefined when it does not. Read only when a wait times out.
+  cpuNote: () => string | undefined
   isTerminal: () => boolean
   waitForEnter: (prompt: string) => Promise<void>
   log: (line: string) => void
@@ -149,11 +151,16 @@ export function winImage(deps: WinImageDeps): IImageBuilder {
     return vm
   }
 
+  const withCpuNote = (message: string): string => {
+    const note = deps.cpuNote()
+    return note === undefined ? message : `${message}. ${note}`
+  }
+
   const waitForAgent = async (uuid: string): Promise<void> => {
     const deadline = deps.clock() + AGENT_DEADLINE_MS
     const probe = deps.probe(uuid)
     while (!probe.agentReady()) {
-      if (deps.clock() >= deadline) throw new VmError(`the Parallels guest agent in the base did not answer within ${AGENT_DEADLINE_MS / 60_000} minutes`, EXIT.unavailable)
+      if (deps.clock() >= deadline) throw new VmError(withCpuNote(`the Parallels guest agent in the base did not answer within ${AGENT_DEADLINE_MS / 60_000} minutes`), EXIT.unavailable)
       await deps.sleep(AGENT_POLL_MS)
     }
   }

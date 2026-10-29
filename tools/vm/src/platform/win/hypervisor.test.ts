@@ -49,6 +49,7 @@ type WorldOptions = {
   registered?: readonly FakeVm[]
   signInAfterMs?: number
   userQueryFails?: boolean
+  cpuNote?: string
 }
 
 const FOREIGN = 'Windows 11'
@@ -97,7 +98,8 @@ function setup(options: WorldOptions = {}) {
     keepLogs: vm => void keptWithShare.push(`${vm} share=${store.directories().includes(shareDir(vm))}`),
     probe: () => probe,
     clock: () => time.nowMs,
-    sleep: async ms => void (time.nowMs += ms)
+    sleep: async ms => void (time.nowMs += ms),
+    cpuNote: () => options.cpuNote
   })
   const clones = () => prlctl.vms().filter(vm => vm.name === CLONE)
   const cloneState = () => hypervisor.listVms().find(vm => vm.name === CLONE)?.state
@@ -465,6 +467,17 @@ describe('waitForAgent', () => {
       (failure: unknown) => failure
     )
     expect(error instanceof VmError && error.exitCode).toBe(EXIT.unavailable)
+  })
+
+  test('an agent timeout on a saturated host names the CPU saturation', async () => {
+    const world = setup({probe: {readyAfterMs: Number.POSITIVE_INFINITY, offsetMs: 0, offsetAfterStepMs: 0}, cpuNote: 'The Mac CPU is saturated.'})
+    world.hypervisor.clone(BASE, CLONE)
+    world.hypervisor.launch(CLONE, {window: false, network: 'isolated', mic: 'none'})
+    const error = await world.hypervisor.waitForAgent(CLONE).then(
+      () => undefined,
+      (failure: unknown) => failure
+    )
+    expect(error instanceof VmError && error.message).toBe(`${CLONE}: the guest agent did not answer within ${AGENT_WAIT_MS / 1000} s after the launch. The Mac CPU is saturated.`)
   })
 })
 

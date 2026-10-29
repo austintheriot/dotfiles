@@ -27,6 +27,7 @@ export const CORE_FILES = [
   'src/image/plan.ts',
   'src/doctor-core.ts',
   'src/recording-core.ts',
+  'src/host-cpu.ts',
   'src/platform/win/pe.ts',
   'src/platform/win/exec-core.ts',
   'src/platform/win/tail.ts',

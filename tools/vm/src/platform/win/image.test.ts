@@ -79,6 +79,8 @@ type WorldOptions = {
   userQueryFails?: boolean
   extraShare?: string
   shareRemoveIgnored?: boolean
+  agentSilent?: boolean
+  cpuNote?: string
   // Runs while the person step waits for Enter, so a test can read the base as the person sees it.
   onEnter?: () => void
 }
@@ -177,7 +179,8 @@ function setup(options: WorldOptions = {}) {
     owner: {pid: 4242, started: 'Sat Oct 24 08:00:00 2026'},
     signals: signals.host,
     stateFile,
-    probe: () => ({agentReady: () => true}),
+    probe: () => ({agentReady: () => options.agentSilent !== true}),
+    cpuNote: () => options.cpuNote,
     guest: () => stepGuest,
     checkout: {copyCheckout: () => undefined},
     provisionHost: {
@@ -263,6 +266,19 @@ describe('winImage', () => {
     expect(world.baseDisk()).toBe('original')
     expect(world.backups()).toEqual([])
     expect(world.markers().display).toBeUndefined()
+  })
+
+  test('an agent timeout on a saturated host names the CPU saturation and restores the base', async () => {
+    const world = setup({agentSilent: true, cpuNote: 'The Mac CPU is saturated.'})
+    const error = await failure(() => world.runStep('display'))
+    expect([error.exitCode, error.message]).toEqual([EXIT.unavailable, 'the Parallels guest agent in the base did not answer within 5 minutes. The Mac CPU is saturated.'])
+    expect(world.baseDisk()).toBe('original')
+  })
+
+  test('an agent timeout on a host with CPU to spare keeps the plain message', async () => {
+    const world = setup({agentSilent: true})
+    const error = await failure(() => world.runStep('display'))
+    expect(error.message).toBe('the Parallels guest agent in the base did not answer within 5 minutes')
   })
 
   test('a step that passes suspends the base after the quiescence check and records its marker', async () => {

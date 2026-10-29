@@ -10,7 +10,7 @@ import {waitForEnter} from '../../host-prompt'
 import {readSecrets} from '../../host-secrets'
 import {readBaseImageState} from '../../image/host-state'
 import type {Owner} from '../../lease'
-import {processTable} from '../../process-table'
+import {hostCpuNote, processTable} from '../../process-table'
 import {baseName, parseVmName} from '../../naming'
 import {output} from '../../proc'
 import {PROCESS_SIGNALS, type ISignalHost} from '../../signals'
@@ -164,6 +164,7 @@ export function createWinPlatform(deps: WinPlatformDeps): IWinPlatform {
       makeFolder: deps.makeFolder,
       clock: deps.clock,
       sleep: deps.sleep,
+      cpuNote: hostCpuNote,
       isTerminal: deps.isTerminal,
       waitForEnter: deps.waitForEnter,
       log: deps.out,
@@ -184,7 +185,8 @@ export function createWinPlatform(deps: WinPlatformDeps): IWinPlatform {
       keepLogs: vm => keepLogsOf(deps, vm),
       probe: uuid => guestProbe(prlctl, deps.clock, uuid),
       clock: deps.clock,
-      sleep: deps.sleep
+      sleep: deps.sleep,
+      cpuNote: hostCpuNote
     }),
     guest,
     recorder: winRecorder({...runDeps, uuidOf: cloneUuid, shareFor: deps.shareFor, stdout: deps.out, stderr: deps.err, warn: deps.err}),

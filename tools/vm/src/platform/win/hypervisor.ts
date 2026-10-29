@@ -29,6 +29,8 @@ export type WinHypervisorDeps = {
   probe: (uuid: string) => IGuestProbe
   clock: () => number
   sleep: (ms: number) => Promise<void>
+  // A note on why the host starves the guest, or undefined when it does not. Read only when a wait times out.
+  cpuNote: () => string | undefined
 }
 
 // Task 2 measured new prlctl exec calls failing for about 7 s after resume, and Parallels correcting the guest clock
@@ -117,6 +119,10 @@ export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
   const bundlePath = (vm: string) => join(deps.cloneDir, `${vm}.pvm`)
 
   const findVm = (name: string): PrlVm | undefined => vmNamed(prlctl.list(), name)
+  const withCpuNote = (message: string): string => {
+    const note = deps.cpuNote()
+    return note === undefined ? message : `${message}. ${note}`
+  }
 
   const requireRegistered = (name: string): PrlVm => {
     const vm = findVm(name)
@@ -289,7 +295,7 @@ export function winHypervisor(deps: WinHypervisorDeps): IHypervisor {
         () => probe.agentReady(),
         deps.clock() + AGENT_WAIT_MS,
         deps,
-        timedOut(`${vm}: the guest agent did not answer within ${AGENT_WAIT_MS / 1000} s after the launch`)
+        lastFailure => timedOut(withCpuNote(`${vm}: the guest agent did not answer within ${AGENT_WAIT_MS / 1000} s after the launch`))(lastFailure)
       )
       // prepare runs standard and elevated commands, which need the desktop session. A resumed clone answers at once.
       await waitForDesktopUser(deps, uuid, vm)

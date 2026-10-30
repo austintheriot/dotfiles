@@ -1,5 +1,5 @@
 import {expect, test} from 'bun:test'
-import {renderReview, renderStrayPaths} from './render'
+import {renderProcessTerms, renderReview, renderStrayPaths} from './render'
 
 test('renders the body, each inline comment with its location, the uploads, and the hand-back', () => {
   const text = renderReview({
@@ -47,4 +47,14 @@ test('marks nothing when no local path is left', () => {
 
 test('renders only the body when there is nothing else', () => {
   expect(renderReview({body: 'Body.', comments: [], uploads: [], handback: []})).toBe('Body.\n')
+})
+
+test('marks each process term that create refuses, with its location', () => {
+  expect(renderProcessTerms([{location: 'the body', phrase: 'panel'}])).toBe(
+    '--- process terms that create refuses: reword each one, or put an identifier in backticks ---\n\nthe body: "panel"\n'
+  )
+})
+
+test('marks nothing when no process term is left', () => {
+  expect(renderProcessTerms([])).toBe('')
 })

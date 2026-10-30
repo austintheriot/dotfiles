@@ -27,7 +27,9 @@ import {
 } from './github'
 import {withLock} from './lock'
 import type {InlineComment, ReviewPayload} from './payload'
-import {renderReview, renderStrayPaths} from './render'
+import {processTermsIn, processTermsInContribution} from './process-terms'
+import type {ProcessTerm} from './process-terms'
+import {renderProcessTerms, renderReview, renderStrayPaths} from './render'
 import type {IUploader, PrStore} from './store'
 import {
   clearHead,
@@ -63,6 +65,7 @@ const loadSet = (store: PrStore, head: string): ContributionSet => mergeable(rea
 
 async function add(command: AddCommand): Promise<ExitCode> {
   const contribution = readContributionFile(command.file)
+  refuseProcessTerms(processTermsInContribution(contribution), `${command.file} holds`, 'stored nothing')
   const store = storeFor(command, command.repo ?? currentRepo(), contribution.pr)
   const stored = writeContribution(store, contribution)
   stored.removed.forEach(path => console.error(`removed ${path}: it holds round-two verdicts on the earlier ${contribution.kind} contribution, or their hash record`))
@@ -96,7 +99,7 @@ function show(command: ShowCommand): ExitCode {
   const store = storeFor(command, repo, command.pr)
   const payload = synthesize(loadSet(store, command.head), attribution)
   const replaced = replacedHeadLine(earlierDraft(store), command.head)
-  const notes = [renderStrayPaths(strayLocalPaths(payload)), replaced === undefined ? '' : `${replaced}\n`].filter(note => note !== '')
+  const notes = [renderStrayPaths(strayLocalPaths(payload)), renderProcessTerms(processTermsIn(payload)), replaced === undefined ? '' : `${replaced}\n`].filter(note => note !== '')
   process.stdout.write([renderReview(payload), ...notes].join('\n'))
   return EXIT.ok
 }
@@ -211,6 +214,14 @@ function refuseStrayPaths(payload: ReviewPayload): void {
   throw new DraftReviewError(`${found}. ${steps}`, EXIT.dataErr)
 }
 
+// The posted review must not say how it was produced: the rule lives in ~/.claude/rules/outside-pr-review.md, and this is its only check.
+function refuseProcessTerms(terms: readonly ProcessTerm[], subject: string, outcome: string): void {
+  if (terms.length === 0) return
+  const found = terms.map(term => `"${term.phrase}" in ${term.location}`).join(', ')
+  const steps = `draft-review ${outcome}. The posted text must not describe how the review was made. Reword each phrase so it states the result, or put an identifier in backticks, then run add again.`
+  throw new DraftReviewError(`${subject} ${found}. ${steps}`, EXIT.dataErr)
+}
+
 function refuseMovedHead(target: Target): void {
   const refusal = movedHeadRefusal(target.command.head, pullRequestHead(target.repo, target.command.pr))
   if (refusal !== undefined) throw new DraftReviewError(refusal, EXIT.dataErr)
@@ -271,6 +282,7 @@ async function create(command: CreateCommand): Promise<ExitCode> {
     const {contributions, digest} = readHead(store, command.head)
     const payload = synthesize(mergeable(contributions, command.head), settings.attribution)
     refuseStrayPaths(payload)
+    refuseProcessTerms(processTermsIn(payload), 'the merged review holds', 'uploaded nothing and changed nothing on GitHub')
     const uploads = prepareUploads(store, command.head, payload.uploads, firstPath => uploaderFor(settings, configPath, firstPath))
     ensureGh()
     const target: Target = {repo, store, command, login: viewerLogin(), contributionsDigest: digest}

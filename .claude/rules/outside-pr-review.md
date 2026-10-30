@@ -54,6 +54,8 @@ The posted text says nothing about how it was produced. No mention of a panel, e
 
 **This rule is violated most often in an opening clause**, where a scene-setting phrase feels like orientation: "Test coverage pass.", "A second review pass focused on X.", "Automated QA run.", "From the QA agent,". Delete the clause and open on the result.
 
+**A check enforces this rule.** `draft-review add` and `draft-review create` refuse posted text that holds a process term, and so does the scheduled-review guard hook. The term list is in `~/tools/draft-review/src/process-terms.ts`. The check skips code spans and fenced blocks, so quote an identifier such as `ExpertPanel` in backticks. It does not check `handback`, which is never posted. When the check refuses a phrase, reword the sentence so it states the result. Do not swap in a synonym for the same process.
+
 **Technique is not process.** Naming how you obtained evidence is allowed, and often makes a result credible: "deleting this line leaves the suite green", "signed in as a non-employee account, the page returns 404", "the deployed commit is `abc1234`". Naming how the work was organized is not: passes, rounds, panels, lenses, agents, severities, confidence scores. Evidence in, org chart out.
 
 Before you write the contribution, re-read the first sentence of every comment and section on its own. If it describes the review rather than the code or the build, rewrite it.

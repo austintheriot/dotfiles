@@ -98,7 +98,9 @@ A `not-run` Dev QA contribution has `"kind": "dev-qa"` and the same other fields
 
 `draft-review` posts the `reason` in the review body. Write the reason as a plain fact about the pull request or the build. An example: "The deployed build for this head was not found." Never name an agent, a skill, or a tool in the reason. Put the agent's reply in `handback`, because `handback` is never posted.
 
-When `add` exits with a code other than 0 for an agent's file, keep that file. Write the `not-run` contribution to a new path in `<dir>`, and run `add` on it. Put the `add` error and the path of the kept file in `handback`. Report both to the user in step 6.
+When `add` exits 65 because the file holds process terms (the message names each phrase and its field), the file is not stored yet. Send the whole message to the agent that wrote the file with SendMessage. Ask it to reword each phrase so the sentence states the result, to rewrite the same path, and to reply with the path again. Then run `add` again. When the second `add` refuses again, reword the named phrases yourself in that file, keep each sentence's meaning, run `add`, and tell the user in step 6 which phrases you changed. Never turn a process-term refusal into a `not-run` part.
+
+When `add` exits with any other code that is not 0 for an agent's file, keep that file. Write the `not-run` contribution to a new path in `<dir>`, and run `add` on it. Put the `add` error and the path of the kept file in `handback`. Report both to the user in step 6.
 
 Each contribution names a `head`. When a `head` is not the head from step 1, the pull request changed during the run. Stop, and tell the user. Do not run `show` or `create`.
 

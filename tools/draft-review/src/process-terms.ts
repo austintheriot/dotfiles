@@ -19,7 +19,8 @@ const TERMS = [
   'confidence\\s*:',
   '(?:the|a) test pass',
   '(?:review|coverage|qa) pass(?:es)?',
-  'automated (?:qa|review)'
+  'automated (?:qa|review)',
+  'free[ -]play'
 ]
 
 const PROCESS_TERM = new RegExp(`(?<![\\p{L}\\p{N}_/.-])(?:${TERMS.join('|')})(?![\\p{L}\\p{N}_-])`, 'giu')

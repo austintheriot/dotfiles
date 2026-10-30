@@ -40,7 +40,9 @@ describe('processTermsIn', () => {
     ['The test pass ran 8 mutants.', 'The test pass'],
     ['A second review pass found nothing.', 'review pass'],
     ['Test coverage pass.', 'coverage pass'],
-    ['Automated QA run.', 'Automated QA']
+    ['Automated QA run.', 'Automated QA'],
+    ['Free play: undo and redo after a reload, and nothing looked wrong.', 'Free play'],
+    ['During free-play I found a crash.', 'free-play']
   ])('flags %p', (body, phrase) => {
     expect(phrases(body)).toEqual([phrase])
   })
@@ -59,6 +61,7 @@ describe('processTermsIn', () => {
     'We cross-check the server value against the cache.',
     'The OCR confidence score is below 0.5.',
     'Logs at severity WARN reach Honeycomb.',
+    'The free plan shows the upgrade banner, and playback stops.',
     'Signed in as a non-employee account, the page returns 404.',
     'See https://github.com/o/r/blob/main/.claude/agents/qa-tester.md and https://example.com/the-panel-found.'
   ])('allows %p', body => {

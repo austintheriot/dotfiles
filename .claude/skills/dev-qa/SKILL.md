@@ -1,7 +1,7 @@
 ---
 name: dev-qa
 description: Use when asked to dev QA, smoke test, or verify a pull request on a build of its head (a per-commit preview URL, a review environment, a staging deploy, a CI installer, or a local build when the project file allows one). The check runs the pull request's Test Steps in the test environments the project file names. It drafts the result as a pending review on the pull request. Also runs under an orchestrator that merges its contribution with other work. Not for QA of a local branch with no pull request. The repository's own local QA skills cover that.
-argument-hint: "[<PR number | PR URL>] [--contribution <path>] [--verify <findings.json>] [--no-confirm]"
+argument-hint: "[<PR number | PR URL>] [--contribution <path>] [--verify <findings.json>] [--interactive] [--no-confirm]"
 ---
 
 # Dev QA
@@ -18,7 +18,7 @@ Three files share the work:
 
 **Read `~/.claude/local/dev-qa.md` and `~/.claude/rules/outside-pr-review.md` before you test.** If the project file does not exist, ask the user for the deployed URL and a test account before you test.
 
-In orchestrated mode, never ask the user. When a blocker stops every step from starting, write the contribution with `status` `not-run`. A blocker is a missing project file, a failed target proof, or a failed session proof. When some steps ran before the blocker, use `status` `incomplete` instead.
+In orchestrated mode, never ask the user for approval or for a judgement. Ask for a user action only as User actions says. When a blocker stops every step from starting, write the contribution with `status` `not-run`. A blocker is a missing project file, a failed target proof, or a failed session proof. When some steps ran before the blocker, use `status` `incomplete` instead.
 
 `draft-review` posts the `reason` in the review body. Write the `reason` as a plain fact about the pull request or the build. An example: "The deployed build for this head could not be tested." The `reason` never names a local file, a local path, or a private project file. Put that detail in `handback`, which is never posted.
 
@@ -29,8 +29,29 @@ A test environment is where a step runs and what drives it: a browser on this ma
 ## Modes
 
 - **Standalone** (`/dev-qa [PR]`): this skill writes its contribution and ends through `draft-review`, as `~/.claude/rules/outside-pr-review.md` says. It runs `draft-review add`, prints `draft-review show`, asks one question, and on approval runs `draft-review create`. The result is one pending review for the head, with the Dev QA section in it. The user submits that review.
-- **Orchestrated** (`/dev-qa [PR] --contribution <path>`): this skill never runs `draft-review`, never uploads, and never asks for approval. It writes its result as one JSON file at `<path>`, under the Orchestrated mode rules in `~/.claude/rules/outside-pr-review.md`. The orchestrator owns the summary, the approval, and the two `draft-review` commands. The user is not reachable in this mode. Put a needed hand-off into `handback` instead of asking for it. Wait for every confirmer verdict before you write the file.
-- **Verify** (`/dev-qa [PR] --verify <findings.json> --contribution <path>`): an orchestrated mode that tries to reproduce findings from another source on the deployed build. It runs no Test Steps. All Orchestrated rules apply, including the rule that the user is never asked. The `status`, `reason`, and `body` rules of orchestrated mode do not apply, because a verify contribution has none of those fields. See Verify mode.
+- **Orchestrated** (`/dev-qa [PR] --contribution <path>`): this skill never runs `draft-review`, never uploads, and never asks for approval. It writes its result as one JSON file at `<path>`, under the Orchestrated mode rules in `~/.claude/rules/outside-pr-review.md`. The orchestrator owns the summary, the approval, and the two `draft-review` commands. Without `--interactive`, the user is not reachable in this mode. Put a needed hand-off into `handback` instead of asking for it. With `--interactive`, ask for user actions through the orchestrator, as User actions says. Wait for every confirmer verdict before you write the file.
+- **Verify** (`/dev-qa [PR] --verify <findings.json> --contribution <path>`): an orchestrated mode that tries to reproduce findings from another source on the deployed build. It runs no Test Steps. All Orchestrated rules apply, including the rules for `--interactive`. The `status`, `reason`, and `body` rules of orchestrated mode do not apply, because a verify contribution has none of those fields. See Verify mode.
+
+### User actions
+
+Some steps need a person: a sign-in, a second factor, a click on a Google consent screen, a system prompt that the driver cannot reach, or an action on a physical device. The run decides what to do from its mode:
+
+| Run | What to do |
+|---|---|
+| Standalone | Ask the user directly. Wait for the answer. |
+| Orchestrated or verify, with `--interactive` | Ask through the orchestrator, in the steps below. |
+| Orchestrated or verify, without `--interactive` | The user is not reachable. Mark the step `INCONCLUSIVE` with cause `needs-human`, and add one `handback` line that names the action. |
+| Any run under a standing authorization for an unattended run (a scheduled review, an embedded run) | The same as without `--interactive`. Never wait for a person. |
+
+With `--interactive`:
+
+1. Bring the app or the browser to the exact screen where the person acts.
+2. Send one message to `main` with SendMessage. Say what the person must do, in which window, and with which account when the account matters.
+3. Continue each part of the run that does not need the action.
+4. When nothing else can run, end your turn. Your final reply starts with `waiting:` and names the action. Do not write the contribution file yet.
+5. The orchestrator resumes you with the answer. On `done`, check the result on screen before you continue the step. On `declined`, or when the action did not take effect, mark the step `INCONCLUSIVE` with cause `needs-human`.
+
+Ask only for an action that a person must do. Never ask for approval, for a verdict, or for a choice that this skill or the project file already makes. A user action is a remediation attempt. Log it as one, as Verdicts requires for an environmental cause.
 
 `--no-confirm` skips the independent confirm stage. Every verdict is then reported as unconfirmed. Verify mode ignores `--no-confirm` and always confirms, because the orchestrator counts `reproduced` as confirmed.
 
@@ -149,7 +170,7 @@ Append to the evidence log as you go: one action entry per action with its obser
 - Try the neighbours: other entry points to the same feature, other personas or account states, features that share the changed code or state.
 - Chase anything that looks off until it reproduces or clearly does not.
 
-Spend about as long on free play as on the listed steps, and stop sooner when nothing new turns up. Record free play on video (`free-play.<ext>`) as a working record. It is never posted. Log each free-play action in the evidence log like any other action. When something looks off, screenshot the odd state, then reproduce it once more from a known start state as its own trimmed video (`repro-<SEQ>.<ext>`) that holds only the reproduction. Use screenshots alone only when no recorder is available. Free-play results never change a verdict or the rollup. Post only findings worth a reader's time: a defect, a confusing state, or a risk the author likely missed. Each posted finding goes in Other observations with a one-line statement of the problem, numbered repro steps from the known start state, what you expected and what happened, its repro video, and a screenshot of the problem. When free play finds nothing worth sharing, post nothing about it. The Writes rules apply in free play too.
+Spend about as long on free play as on the listed steps, and stop sooner when nothing new turns up. Record free play on video (`free-play.<ext>`) as a working record. It is never posted. Log each free-play action in the evidence log like any other action. When something looks off, screenshot the odd state, then reproduce it once more from a known start state as its own trimmed video (`repro-<SEQ>.<ext>`) that holds only the reproduction. Use screenshots alone only when no recorder is available. Free-play results never change a verdict or the rollup. Post only findings worth a reader's time: a defect, a confusing state, or a risk the author likely missed. Each posted finding goes in Other observations with a one-line statement of the problem, numbered repro steps from the known start state, what you expected and what happened, its repro video, and a screenshot of the problem. When free play finds nothing worth sharing, post nothing about it. Not even a line that says it found nothing. "Free play" is the name of this step, not something a reader needs. Never write it in posted text. Introduce a finding as what it is: "Something else I found while testing: …" or "Outside the listed steps, …". The Writes rules apply in free play too.
 
 ### 6. Confirm
 
@@ -181,7 +202,7 @@ Exactly these parts, in this order:
 1. `## Dev QA`
 2. One plain paragraph: the result, the deployed URL, and the deployed commit. If the results are unconfirmed, say so.
 3. One `<details>` block per Test Steps section. The `<summary>` is the section name and its rollup with counts (`Test Steps: pass (6/8 pass, 2/8 incomplete)`). Inside, one line per step: the step number, its verdict in plain words (`Pass`, `Fail`, `Inconclusive (<reason>)`, `Skipped (<reason>)`), `covered by <test file>: <test name>` when the rollup counted it as test-covered, `adapted:` and the change when adapted, then its video, placed the way the project file says. Add a screenshot next to the video when a still makes a point clearer than the video can: an error, exact copy, or a specific state or value the reader should not have to pause the video to find. A truly static step posts its screenshots alone.
-4. An optional `<details>` block titled `Other observations`: free-play findings worth sharing (problem, repro steps, expected and actual, repro video, screenshot), other problems outside the listed steps, and documentation disagreements. Leave the block out when there is nothing to report. Never written as `Fail` lines. When an orchestrator posts a live-reproduced finding that came from outside this run, the section gets one pointer line for it here, not a restatement. A finding that the orchestrator drops does not appear.
+4. An optional `<details>` block titled `Other observations`: findings from free play worth sharing, each one introduced as something found while testing (problem, repro steps, expected and actual, repro video, screenshot), other problems outside the listed steps, and documentation disagreements. Leave the block out when there is nothing to report. Never written as `Fail` lines. When an orchestrator posts a live-reproduced finding that came from outside this run, the section gets one pointer line for it here, not a restatement. A finding that the orchestrator drops does not appear.
 5. A closing status line for the whole run, from the rollup table with counts: `Dev QA Overall Result: Pass (6/8 pass, 2/8 incomplete)`, `Dev QA Overall Result: Fail (1/8 fail, 7/8 pass)`, or `Dev QA Overall Result: Incomplete (5/8 pass, 3/8 incomplete)`.
 
 **Leave the test environment out of the post.** The reader needs the result, not the rig. Do not name the machine, virtual machine, or simulator, the audio device, the browser profile, the driver, the recorder, or any workaround that made the rig run. Name an environment detail only when a reader needs it to reproduce or read a result: a repro that needs a specific setup (an account tier, a narrow window, a meeting with no calendar end), or a result that holds only under that setup. An adaptation always stays, because it changes what was tested ("a Google Meet call in place of a Zoom call"), but its rig reason does not ("the test machine has no Zoom"). The build under test (the deployed URL and commit, or the commit a local build came from) always stays. Environment details belong in the local summary (standalone) or `handback` (orchestrated).
@@ -210,7 +231,7 @@ Write the file in one call, after every confirmer verdict is in. In orchestrated
 
 Verify mode answers one question for each finding it receives: does the symptom appear on the deployed build? The findings come from any source, usually a code review. The posture file `~/.claude/rules/outside-pr-review.md` defines the `dev-qa-verify` kind, its `verdicts` table, and every field type. Follow it.
 
-**Input.** `--verify <findings.json> --contribution <path>`. The findings file is a JSON object `{"findings": [...]}`. Each entry has the finding shape from the posture file. The user is not reachable. Put every blocker into `handback`.
+**Input.** `--verify <findings.json> --contribution <path>`. The findings file is a JSON object `{"findings": [...]}`. Each entry has the finding shape from the posture file. Optional: `--interactive`. Ask for a user action only as User actions says. Put every other blocker into `handback`.
 
 **Run these steps, in this order:**
 
@@ -273,6 +294,7 @@ Stop and re-read the rule it breaks:
 - A video handed to the confirmer as a step's only evidence.
 - A free-play finding with no repro video when a recorder was available.
 - The raw free-play recording posted, or a free-play section that reports nothing.
+- The words "free play" in posted text.
 - A hand-rolled Test Steps parser in a repository whose project file maps an extractor.
 - A deployed-build check handed to the local run orchestrator.
 - An unconfirmed verdict presented as confirmed.

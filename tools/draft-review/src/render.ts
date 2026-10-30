@@ -11,7 +11,7 @@ export function renderStrayPaths(strays: readonly StrayPath[]): string {
 }
 
 export function renderProcessTerms(terms: readonly ProcessTerm[]): string {
-  const parts = section('process terms that create refuses: reword each one, or put an identifier in backticks', terms.map(term => `${term.location}: "${term.phrase}"`))
+  const parts = section('process terms to check: reword each one that says how the review was made', terms.map(term => `${term.location}: "${term.phrase}"`))
   return parts.length === 0 ? '' : `${parts.join('\n\n')}\n`
 }
 

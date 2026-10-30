@@ -49,9 +49,9 @@ test('renders only the body when there is nothing else', () => {
   expect(renderReview({body: 'Body.', comments: [], uploads: [], handback: []})).toBe('Body.\n')
 })
 
-test('marks each process term that create refuses, with its location', () => {
+test('marks each process term to check, with its location', () => {
   expect(renderProcessTerms([{location: 'the body', phrase: 'panel'}])).toBe(
-    '--- process terms that create refuses: reword each one, or put an identifier in backticks ---\n\nthe body: "panel"\n'
+    '--- process terms to check: reword each one that says how the review was made ---\n\nthe body: "panel"\n'
   )
 })
 

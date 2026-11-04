@@ -50,7 +50,9 @@ runs two gates and blocks the push on either.
   CI on macOS, for a push that touches `tools/vm/`. No pre-push gate runs
   them: the video tests launch headless Chrome with a 30 s timeout and fail
   on a loaded host. `crates/config-cli/tests/vm_ci.rs` asserts that the
-  workflow runs every script in `tools/vm/package.json`.
+  workflow runs every script in `tools/vm/package.json`, except the scripts
+  in its `HOST_ONLY_SCRIPTS` list. `contract` is on that list because it
+  drives real Tart and Parallels VMs, which a GitHub runner does not have.
 - `~/tests/run-in-docker.sh` runs the same cargo suite **in Docker**, gated to
   pushes whose commits touch tested code, so it needs a running Docker daemon.
   There is no host fallback on purpose: on the host the tmux suites spawn

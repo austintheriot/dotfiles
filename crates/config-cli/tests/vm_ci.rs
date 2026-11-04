@@ -38,6 +38,10 @@ fn path_filters(event: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The contract suite drives real VMs through Tart and Parallels. A GitHub
+/// runner has neither, so in CI the suite would only report a skip.
+const HOST_ONLY_SCRIPTS: [&str; 1] = ["contract"];
+
 #[test]
 fn the_workflow_runs_every_package_script() {
     let scripts = repo::run_scripts(&workflow());
@@ -47,11 +51,25 @@ fn the_workflow_runs_every_package_script() {
     );
     let missing: Vec<String> = package_scripts()
         .into_iter()
+        .filter(|name| !HOST_ONLY_SCRIPTS.contains(&name.as_str()))
         .filter(|name| !scripts.contains(&format!("bun run {name}")))
         .collect();
     assert!(
         missing.is_empty(),
         "vm.yml does not run the tools/vm package scripts {missing:?}"
+    );
+}
+
+#[test]
+fn every_host_only_script_exists() {
+    let scripts = package_scripts();
+    let stale: Vec<&str> = HOST_ONLY_SCRIPTS
+        .into_iter()
+        .filter(|name| !scripts.iter().any(|script| script == name))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "HOST_ONLY_SCRIPTS names scripts that tools/vm/package.json no longer has: {stale:?}"
     );
 }
 

@@ -68,7 +68,16 @@ Tell the user three limits in the start report:
 
 ## Step 3: Tick
 
-Run every command in the recorded worktree. Do the checks in order. When a check says to skip, print one status line and end the tick. A skipped tick sends no notification unless the check says so.
+Run every command in the recorded worktree. Do the checks in order. A skipped tick sends no notification unless the check says so.
+
+### Quiet ticks
+
+Most ticks find no work. A tick with no work must leave nothing in the chat but the cron prompt itself.
+
+- Run all of 3a and 3b in one Bash call. Chain the commands so that the call prints one word: the outcome (`skip-up-to-date`, `skip-clean`, `skip-dirty`, `skip-in-progress`, `merge`, or the name of the failed check). Use a short description such as "Check PR for base changes".
+- When the outcome is a silent skip, write no text reply. No status line, no summary, no "nothing to do". Do not update a task list. When the harness requires a closing wrap-up, send a recap with no question and no buttons, so the app draws no box.
+- A silent skip is: base already in `HEAD`, a clean merge on a `conflicts` tick, an operation in progress (3a step 3), and a dirty tree (3a step 4).
+- Everything else is not quiet: a merged or closed PR, a worktree problem, a divergence, a merge-tree error, and every merge. Report those as the steps below say.
 
 ### 3a: Preconditions
 
@@ -166,4 +175,5 @@ A non-zero exit, including 127, is not an error. Ignore it. A tick that skipped 
 - **Project specifics live in `~/.claude/local/keep-fresh.md`, never in this file.** CI specifics live in the `/monitor-ci` config.
 - **Merge, never rebase. Never force-push.** The PR's review threads and the reviewers' local copies depend on history that does not change.
 - **Never touch the user's uncommitted work.** A dirty tree skips the tick.
+- **A tick with no work is silent.** One Bash call, no text reply. See "Quiet ticks".
 - **Hand back instead of guessing.** Four cases go to the user: a conflict that needs a decision, a verify failure after two attempts, a third same flake, and a failure the merge did not cause. When the next tick will fail the same way, delete the jobs at the hand-off.

@@ -40,6 +40,7 @@ fn binds_exactly_the_events_the_cli_maps() {
         names,
         [
             "Notification",
+            "PostToolUse",
             "SessionEnd",
             "SessionStart",
             "Stop",
@@ -85,6 +86,14 @@ fn stop_runs_async() {
 fn stop_failure_runs_async() {
     assert_eq!(
         first_entry_hooks("StopFailure"),
+        json!([{ "type": "command", "command": COMMAND, "async": true }])
+    );
+}
+
+#[test]
+fn post_tool_use_runs_async_so_no_tool_call_waits_on_it() {
+    assert_eq!(
+        first_entry_hooks("PostToolUse"),
         json!([{ "type": "command", "command": COMMAND, "async": true }])
     );
 }

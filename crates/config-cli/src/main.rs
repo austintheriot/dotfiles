@@ -14,6 +14,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+mod claude_settings;
 mod deps;
 mod doctor;
 mod help;

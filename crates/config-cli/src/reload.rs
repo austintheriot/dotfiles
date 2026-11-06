@@ -12,7 +12,8 @@ use std::process::{Command, ExitCode};
 /// has a distinct clap type to hang its help text on.
 ///
 /// Re-sources `~/.config/tmux/tmux.conf` when run inside tmux, regenerates
-/// the Alacritty platform config, and prints the line to re-source zsh.
+/// the Alacritty platform config, links `~/.claude/settings.json` to this
+/// machine's tracked settings file, and prints the line to re-source zsh.
 ///
 /// The zsh line is printed rather than run: a child process cannot re-source
 /// the shell that called it, so the calling shell has to run that line
@@ -45,6 +46,7 @@ pub(crate) fn run(_arguments: ReloadArgs) -> ExitCode {
     }
 
     regenerate_alacritty(&home);
+    link_claude_settings(&home);
 
     // The explanation is commentary for the human reading the terminal; the
     // zsh line is the payload a caller captures with `$(config reload)`. The
@@ -80,5 +82,30 @@ fn regenerate_alacritty(home: &std::path::Path) {
     let status = Command::new(&script).status();
     if matches!(status, Ok(status) if status.success()) {
         println!("regenerated alacritty platform config");
+    }
+}
+
+/// Point `~/.claude/settings.json` at this machine's tracked settings file.
+///
+/// A regular `settings.json` is never replaced: it may hold edits nobody has
+/// committed yet, so the move into version control is left to a person.
+fn link_claude_settings(home: &std::path::Path) {
+    use crate::claude_settings::{link, observe, plan, Plan};
+
+    let claude_dir = home.join(".claude");
+    match plan(&observe(&claude_dir)) {
+        Plan::Link { target } => match link(&claude_dir, &target) {
+            Ok(()) => println!("linked ~/.claude/settings.json -> {}", target.display()),
+            Err(error) => eprintln!(
+                "config-cli: reload: could not link ~/.claude/settings.json -> {}: {error}",
+                target.display()
+            ),
+        },
+        Plan::Refuse { target } => eprintln!(
+            "~/.claude/settings.json is a regular file, so it was not linked. To track it, \
+             move it to ~/.claude/{} and run `config reload` again",
+            target.display()
+        ),
+        Plan::AlreadyLinked | Plan::NoTrackedFile => {}
     }
 }

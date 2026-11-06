@@ -81,6 +81,13 @@ Alacritty on macOS and `nvm` still need a human. The tracked manifest in
 `deps/` is the list of what is covered; `depcheck` reports what is
 missing at any time.
 
+On macOS, two System Settings changes also need a human, because no supported
+command makes them. Do both on every new Mac. The steps and a check for each
+are in [README-MAC.md](./README-MAC.md):
+
+- Add your terminals to Developer Tools (see "macOS build performance").
+- Exclude code directories from Spotlight (see "Spotlight").
+
 ## Tests
 
 `deps/test-bootstrap.sh` runs the whole bootstrap in a container that

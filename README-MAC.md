@@ -44,6 +44,22 @@ cp target/release/mybin /tmp/gk-check && /usr/bin/time -p /tmp/gk-check
 `.zshrc` no longer runs `tmux source` per shell (1.7s per pane, all of it
 tpm); run `config reload` after editing the tmux config.
 
+## Spotlight
+
+- Add every directory that holds checkouts or worktrees (on this machine,
+  `~/Documents/code`) to System Settings -> Spotlight -> Search Privacy.
+
+Without it, Spotlight indexes each new worktree as soon as it is created, and
+that indexing costs significant CPU while agents create worktrees in parallel.
+Spotlight results for code files are never needed here.
+
+To verify, search for a file you know exists in the directory. An excluded
+directory returns nothing:
+
+```sh
+mdfind -onlyin ~/Documents/code -name package.json | head -1
+```
+
 ## Window manager setup
 
 - Install aerospace as a MacOS window manager: https://nikitabobko.github.io/AeroSpace/guide.html

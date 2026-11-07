@@ -25,7 +25,7 @@ Fill these fields before anything else. Ask the user only for a field you cannot
   - Count: a step is accepted when it fixes at least one item reliably and breaks none (Step 3.4).
 - **Cost bar**: a continuous gain under 5% that adds a dependency, more than 200 changed lines, or a new cache with invalidation logic is `not worth it`. Override from the request.
 - **Correctness oracle**: how the harness proves behavior did not change (pixel diff, snapshot, the normal test config, checksum). Name it per workload when the workloads change configuration.
-- **Guardrails**: other numbers that must not get worse past a stated margin (memory, bundle size, type-check, lint).
+- **Guardrails**: other numbers that must not get worse past a stated margin (memory, bundle size, type-check, lint). In a monorepo, type-check and lint run on every workspace that depends on a package the diff touches, not only the package itself. Get the dependents from the workspace graph (for example, `turbo run type-check --filter='...<pkg>'`).
 - **Forbidden techniques**: constraints on how the fix is made ("no `vi` stubs", "no per-file resets", "no skipped tests"). Also list the **local escapes** that opt one item out of the target instead of fixing it: a per-file or per-test config override (`sequential`, `shuffle: false`, per-file isolation), `.skip` or `.todo`, a raised timeout, an exclude-list entry. Turn each into a mechanical check (a grep count, a lint rule, a diff scan) and run it as a guardrail with a limit of no increase.
 - **Profiler or diagnosis**: what shows where the cost or failures come from. For continuous metrics, a profiler or a harness flag. For count metrics, a root-cause classification of the failing set (Step 3.1).
 - **Prior work**: branches, PRs, docs, earlier experiments. Read them. By default, seed round 1 with their ideas and credit them. When the user says not to repeat prior work, use it only to rule ideas out. Never base the integration branch on a teammate's work-in-progress branch unless the user says so.
@@ -39,7 +39,7 @@ No idea work starts until this step passes.
 2. **Bootstrap command.** Write one command that makes any worktree ready to run the harness: dependency install plus any dependency build the harness needs (for example, `bun install && bun run turbo run build --filter='<pkg>^...'`). Run it in the orchestrator worktree and record it in the run state. Every experimenter runs it first.
 3. **Machine.** Check `uptime` load. A new worktree and a dependency install trigger macOS Spotlight indexing (`mdworker_shared`), which can push load past 30. When `mdworker` is busy, ask the user once to add the worktree parent and the scratchpad root to System Settings > Spotlight > Privacy. Do not change the setting yourself. Other Claude sessions also load this machine. When no quiet window comes within 30 minutes, measure anyway, interleave as in Step 3.3, and record the load next to every number.
 4. **Harness.** Find an existing benchmark or build one. One command runs the metric, the oracle, and every guardrail, and prints JSON lines. A measurement without an oracle result is invalid. The harness itself must pass the repo's type-check and lint, because those are often guardrails. Commit it on the integration branch.
-5. **Tiers.** When one full run takes more than 5 minutes, also define a **proxy**: a fixed subset or a fixed seed that runs in under 2 minutes. Experimenters use the proxy. Acceptance and every stack step use the full harness.
+5. **Tiers.** When one full run takes more than 5 minutes, also define a **proxy**: a fixed subset or a fixed seed that runs in under 2 minutes, with a fixed low worker count (2 by default) and a memory cap per worker. Experimenters use only the proxy, never the full harness: several full runs at once push workers out of memory and make every number useless. Acceptance and every stack step use the full harness.
 6. **Pin.** List every harness, workload, and oracle file. Record a `sha256` of each in the run state. Before every measurement, check the hashes. Reject any experimenter diff that touches a pinned file.
 7. **Baseline and noise floor.** Pick the repeat count `N` from the run cost: 10 for runs under a minute, at least 5 for continuous metrics, at least 3 for count metrics.
    - Continuous: run the baseline `N` times. The floor is the interquartile range (IQR) per workload. A delta smaller than 2x the floor is noise.
@@ -65,7 +65,9 @@ It starts with a **Run state** block, rewritten at every sub-step:
 
 Below it, one row per idea: round, idea, source (prior work, agent, consult), branch and SHA, base (integration SHA or speculative base), result per workload (continuous: median and IQR delta; count: fixed items and broken items), oracle, guardrails, cost, skeptic verdict, status (`kept`, `dropped`, `not worth it`, `unmeasured`) and the reason.
 
-The artifact is a page rendered from the ledger: goal, baseline, current best, best-so-far per round, the full table, tradeoffs and guardrail movement, and open ideas not yet tried. Load `artifact-design` before the first publish. Republish after every round without asking. Tell the user the link once, then report each round in one line.
+A **Production bugs found** section lists real product defects the run uncovered (often hidden by a mock or a stub): the bug, the evidence, the file, and whether the integration branch fixes it. Experimenters report them in their return. These bugs outlive the run, so they must not stay buried in a test-infra branch.
+
+The artifact is a page rendered from the ledger: goal, baseline, current best, best-so-far per round, the full table, production bugs found, tradeoffs and guardrail movement, and open ideas not yet tried. Load `artifact-design` before the first publish. Republish after every round without asking. Tell the user the link once, then report each round in one line.
 
 ## Step 3: Rounds
 
@@ -79,12 +81,13 @@ The artifact is a page rendered from the ledger: goal, baseline, current best, b
    - write scratch files and temp configs only in `<scratchpad>/iterate-<slug>/<branch>/`;
    - implement only its one change, and do not touch the pinned files;
    - use no forbidden technique and no local escape, listed by name in the prompt, and report an item it cannot fix without one as unfixed;
-   - run the proxy at least twice before and twice after the change, then commit;
-   - return the branch name, the SHA, a diff summary, its raw output, and the paths of any temp files and processes it left behind;
+   - run the proxy at least twice before and twice after the change, and wait while `<scratchpad>/iterate-<slug>/timing.lock` exists, then commit;
+   - type-check every dependent workspace of any shared package it touched;
+   - return the branch name, the SHA, a diff summary, its raw output, any production bug it found, and the paths of any temp files and processes it left behind;
    - never push, and never claim a number it did not print.
    Its numbers are advisory. Parallel agents contend for the machine.
    - **Speculative bases.** While a candidate waits for re-measure, you may fork new hypotheses from its SHA to keep agents busy. Record the speculative base on each row. When the base is rejected, re-measure each dependent as a merge onto the real integration branch, or drop it.
-3. **Re-measure, one at a time.** Nothing else runs during a timing session. For each candidate that claims a gain:
+3. **Re-measure, one at a time.** Nothing else runs during a timing session. Create `<scratchpad>/iterate-<slug>/timing.lock` when a session starts and delete it with `claude_rm_scratch.py` when the session ends, so experimenters hold their proxy runs. For each candidate that claims a gain:
    - Build a measurement commit in the orchestrator worktree: the current integration SHA with the candidate merged in. This works even when the pinned harness changed after the candidate forked.
    - Check the pinned hashes. Run the full harness, which includes the oracle and the guardrails.
    - Continuous: interleave best and candidate (best, candidate, best, candidate), `N` runs each. Delta is the candidate median minus the same-session best median.
@@ -120,7 +123,7 @@ After each round, check in this order:
 
 ## Step 5: Final report
 
-Republish the artifact with final numbers. In chat, tell the user the baseline, the final number per workload, the target, the integration branch, and the ledger path. The branch is local. Do not push it.
+Republish the artifact with final numbers. In chat, tell the user the baseline, the final number per workload, the target, the integration branch, the ledger path, and each production bug found. Do not file tickets for the bugs. The user decides. The branch is local. Do not push it.
 
 ## `--present <ledger path>`
 

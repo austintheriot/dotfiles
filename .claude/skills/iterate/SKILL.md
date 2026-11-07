@@ -83,6 +83,7 @@ The artifact is a page rendered from the ledger: goal, baseline, current best, b
    - use no forbidden technique and no local escape, listed by name in the prompt, and report an item it cannot fix without one as unfixed;
    - run the proxy at least twice before and twice after the change, and wait while `<scratchpad>/iterate-<slug>/timing.lock` exists, then commit;
    - type-check every dependent workspace of any shared package it touched;
+   - keep exact production behavior on every path the harness cannot see. An injected default must match what it replaces, including receiver binding (`(...args) => fetch(...args)`, never a bare `fetch` reference), timing, error paths, and cleanup. Reuse the original implementation instead of rewriting it (keep the library, wrap it). List each such path in the return;
    - return the branch name, the SHA, a diff summary, its raw output, any production bug it found, and the paths of any temp files and processes it left behind;
    - never push, and never claim a number it did not print.
    Its numbers are advisory. Parallel agents contend for the machine.
@@ -104,7 +105,8 @@ The artifact is a page rendered from the ledger: goal, baseline, current best, b
    - any use of a forbidden technique or local escape, including one the mechanical check misses (grep the diff for each listed escape);
    - any number no raw output shows;
    - a gain that depends on the benchmark, not the product (a warm cache the real app lacks, skipped work the real app does);
-   - a diff that touches a pinned file.
+   - a diff that touches a pinned file;
+   - a new default implementation or hand-written replacement that differs from the code it replaced on a path the harness cannot see. Tests inject fakes and Node is lenient, so only a side-by-side read of old and new catches these. Check receiver binding, timing, error paths, and cleanup (for example, a debounce rewrite that drops a `clearTimeout`).
    Apply the cost bar yourself to rows the skeptic accepts, and record the reason for each `not worth it`.
 5. **Stack.** Merge accepted changes into the integration branch one at a time, largest gain first. After each merge, run the metric and the guardrails. Revert the merge when a check fails, when it breaks an item, or when the combined result is not better than before the merge by 2x the floor. Before the round's stack is accepted, the oracle must pass on the final tip. When the tip fails the oracle, or the run stops at a middle step, run the oracle on each step to find the one that broke it, and revert that step. On a merge conflict, skip the change and re-queue the hypothesis for the next round on the new best.
 6. **Clean up.** Subagents cannot delete files or kill processes, so this step is yours. After each round:

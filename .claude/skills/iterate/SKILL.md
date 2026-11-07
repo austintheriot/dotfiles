@@ -1,6 +1,6 @@
 ---
 name: iterate
-description: Long, unattended hill-climb on one measured number. Builds or finds a harness, pins it, records a baseline and a noise floor, then runs rounds of 3-5 parallel experimenter subagents (one hypothesis each, own worktree), serial re-measurement by the orchestrator, a separate skeptic that strikes every claim the harness did not measure, and a living artifact that records what helped, what did not, and what is not worth the cost. Raises the target or stops on fixed rules. Does not ask permission between rounds. Never pushes, opens a PR, or posts. Use when the goal is a number that moves (render time, CI minutes, bundle size, memory, error rate). Not for goals with no harness: the skill stops at the gate and says so. Triggers -- "/iterate", "hill-climb this", "make X N times faster", "keep going until X is under Y", "explore every idea to improve X".
+description: Long, unattended hill-climb on one measured number. Builds or finds a harness, pins it, records a baseline and a noise floor, then runs rounds of 3-5 parallel experimenter subagents (one hypothesis each, own worktree), serial re-measurement by the orchestrator, a separate skeptic that strikes every claim the harness did not measure, and a living artifact that records what helped, what did not, and what is not worth the cost. Handles continuous metrics (time, bytes) and count metrics (failing tests, lint errors, target 0). Raises the target or stops on fixed rules. Does not ask permission between rounds. Never pushes, opens a PR, or posts. Not for goals with no harness: the skill stops at the gate and says so. Triggers -- "/iterate", "hill-climb this", "make X N times faster", "keep going until X is under Y", "get these failures to zero", "explore every idea to improve X".
 argument-hint: "<goal with metric and target> [--stretch <target>] [--rounds <n> | --unbounded] | --present <ledger path>"
 ---
 
@@ -14,77 +14,106 @@ Unlike `/loop` or `ralph-loop`, which repeat a prompt, this skill accepts only m
 
 Fill these fields before anything else. Ask the user only for a field you cannot fill from the request, the code, or prior work.
 
-- **Metric**: the number, its unit, and its direction (`median ink render ms, lower is better`).
-- **Workloads**: the inputs the harness runs, from small to worst case. Not one convenient case.
-- **Target**: per workload, or one named aggregate (geometric mean of the per-workload ratios is the default). `--stretch` sets a second target.
-- **Per-workload regression limit**: how much any single workload may get worse when another gets better. Default 2%.
-- **Smallest gain worth keeping**: default 2% on the aggregate.
-- **Cost bar**: a gain under 5% that adds a dependency, more than 200 changed lines, or a new cache with invalidation logic is `not worth it`. Override from the request.
-- **Correctness oracle**: how the harness proves output did not change (pixel diff, snapshot, test suite, checksum). A speedup that changes output is a regression.
-- **Guardrails**: other numbers that must not get worse past a stated margin (memory, bundle size, cold start).
-- **Profiler**: the tool that shows where time or bytes go for this stack, or a harness flag that emits a profile.
-- **Prior work**: branches, PRs, docs, earlier experiments. Read them. Seed round 1 with their ideas, and credit them in the ledger.
+- **Metric kind**:
+  - **Continuous**: time, bytes, memory. Compared by median, noise is the spread of repeat runs.
+  - **Count**: a set of failing items (test files, lint errors, type errors) with a target, often 0. The metric is the size of the set, but every decision uses the set itself (Step 1.6).
+- **Metric**: the number, its unit, and its direction (`median ink render ms, lower is better`, `failing test files out of 1181, target 0`).
+- **Workloads**: the inputs or configurations the harness runs, from small to worst case. Not one convenient case.
+- **Target**: per workload, or one named aggregate. Continuous default: geometric mean of the per-workload ratios. `--stretch` sets a second target, which can be a different metric (for example, a speedup after the count reaches 0).
+- **Acceptance rule**:
+  - Continuous: smallest gain worth keeping (default 2% on the aggregate) and the per-workload regression limit (default 2%).
+  - Count: a step is accepted when it fixes at least one item reliably and breaks none (Step 3.4).
+- **Cost bar**: a continuous gain under 5% that adds a dependency, more than 200 changed lines, or a new cache with invalidation logic is `not worth it`. Override from the request.
+- **Correctness oracle**: how the harness proves behavior did not change (pixel diff, snapshot, the normal test config, checksum). Name it per workload when the workloads change configuration.
+- **Guardrails**: other numbers that must not get worse past a stated margin (memory, bundle size, type-check, lint).
+- **Forbidden techniques**: constraints on how the fix is made ("no `vi` stubs", "no per-file resets", "no skipped tests"). Turn each into a mechanical check (a grep count, a lint rule, a diff scan) and run it as a guardrail with a limit of no increase.
+- **Profiler or diagnosis**: what shows where the cost or failures come from. For continuous metrics, a profiler or a harness flag. For count metrics, a root-cause classification of the failing set (Step 3.1).
+- **Prior work**: branches, PRs, docs, earlier experiments. Read them. By default, seed round 1 with their ideas and credit them. When the user says not to repeat prior work, use it only to rule ideas out. Never base the integration branch on a teammate's work-in-progress branch unless the user says so.
 - **Budget**: `--rounds <n>` (default 6). `--unbounded` removes the round cap only. Only the user's words set `--unbounded`.
 
 ## Step 1: Set up and pass the harness gate
 
 No idea work starts until this step passes.
 
-1. **Orchestrator worktree.** Create a dedicated worktree on a new local branch `at/iterate-<slug>` from the base commit: `git worktree add <path> -b at/iterate-<slug> <base>`. All measurement and merging happens there. Never check out, merge, or measure in the user's own worktree. It can hold unrelated uncommitted work.
-2. **Harness.** Find an existing benchmark or build one. It is one command that prints JSON lines: workload, metric value, and an oracle result. Commit it on the integration branch.
-3. **Pin.** List every harness, workload, and oracle file. Record a `sha256` of each in the run state. Before every measurement, check the hashes. Reject any experimenter diff that touches a pinned file.
-4. **Baseline.** Check `uptime` load and other heavy processes (other Claude sessions run builds on this machine). Wait for a quiet machine or record the load next to the numbers. Run the baseline at least 10 times. Record the median and the interquartile range (IQR) per workload.
-5. **Noise floor.** The IQR per workload. A delta smaller than 2x the floor is noise.
-6. **Gate.** The oracle passes on the baseline. The noise floor is smaller than half the smallest gain worth keeping. When the floor is too large, fix the harness (more iterations, warmup, pinned inputs). When it cannot get stable, stop and tell the user what made it unstable. Do not continue on estimates.
+1. **Orchestrator worktree.** Create a dedicated worktree on a new local branch `at/iterate-<slug>` from the base commit: `git worktree add <path> -b at/iterate-<slug> <base>`. All measurement and merging happens there. Never check out, merge, or measure in the user's own worktree.
+2. **Bootstrap command.** Write one command that makes any worktree ready to run the harness: dependency install plus any dependency build the harness needs (for example, `bun install && bun run turbo run build --filter='<pkg>^...'`). Run it in the orchestrator worktree and record it in the run state. Every experimenter runs it first.
+3. **Machine.** Check `uptime` load. A new worktree and a dependency install trigger macOS Spotlight indexing (`mdworker_shared`), which can push load past 30. When `mdworker` is busy, ask the user once to add the worktree parent and the scratchpad root to System Settings > Spotlight > Privacy. Do not change the setting yourself. Other Claude sessions also load this machine. When no quiet window comes within 30 minutes, measure anyway, interleave as in Step 3.3, and record the load next to every number.
+4. **Harness.** Find an existing benchmark or build one. One command runs the metric, the oracle, and every guardrail, and prints JSON lines. A measurement without an oracle result is invalid. The harness itself must pass the repo's type-check and lint, because those are often guardrails. Commit it on the integration branch.
+5. **Tiers.** When one full run takes more than 5 minutes, also define a **proxy**: a fixed subset or a fixed seed that runs in under 2 minutes. Experimenters use the proxy. Acceptance and every stack step use the full harness.
+6. **Pin.** List every harness, workload, and oracle file. Record a `sha256` of each in the run state. Before every measurement, check the hashes. Reject any experimenter diff that touches a pinned file.
+7. **Baseline and noise floor.** Pick the repeat count `N` from the run cost: 10 for runs under a minute, at least 5 for continuous metrics, at least 3 for count metrics.
+   - Continuous: run the baseline `N` times. The floor is the interquartile range (IQR) per workload. A delta smaller than 2x the floor is noise.
+   - Count: run the baseline `N` times and keep each run's failing set. Items that fail in every run are the **stable set**. Items that fail in some runs and pass in others are the **flaky set**. The floor is the largest symmetric difference between two runs of the same commit. The count IQR hides this churn, so do not use it.
+8. **Oracle flakes.** Rerun each oracle failure alone, twice. A failure that passes both times alone is an oracle flake. Record it, and exclude it from verdicts unless it also fails alone later.
+9. **Gate.** The oracle passes on the baseline, apart from recorded flakes. Continuous: the floor is smaller than half the smallest gain worth keeping. Count: the stable set is not empty, or the flaky set is the target. When the harness cannot get stable, stop and tell the user what made it unstable. Do not continue on estimates.
 
 ## Step 2: Ledger and artifact
 
-The ledger is a markdown file in the scratchpad: `iterate-<slug>-ledger.md`. Write each sub-step's result to it before you start the next sub-step. After compaction, read it first.
+The ledger is a markdown file in the scratchpad: `iterate-<slug>/ledger.md`. Write each sub-step's result to it before you start the next sub-step. After compaction, read it first.
 
 It starts with a **Run state** block, rewritten at every sub-step:
 
 - the Step 0 fields;
-- the harness command and the pinned-file hashes;
+- the harness, proxy, and bootstrap commands, and the pinned-file hashes;
 - the orchestrator worktree path, the integration branch, and its current SHA;
-- the current best numbers and the noise floor in use;
+- the current best numbers, the noise floor in use, and for count metrics the current stable and flaky sets (or a path to them);
 - the round number and the sub-step in progress (fan-out, re-measure, skeptic, stack);
-- open experimenter branches and worktree paths;
+- the **measurement queue**: each candidate with the sessions it still needs (Step 3.3);
+- open experimenter branches, worktree paths, and speculative bases;
 - whether the altitude change (Step 4) is spent;
 - the artifact URL.
 
-Below it, one row per idea: round, idea, source (prior work, agent, consult), branch and SHA, delta per workload (median and IQR), oracle, guardrails, cost, skeptic verdict, status (`kept`, `dropped`, `not worth it`, `unmeasured`) and the reason.
+Below it, one row per idea: round, idea, source (prior work, agent, consult), branch and SHA, base (integration SHA or speculative base), result per workload (continuous: median and IQR delta; count: fixed items and broken items), oracle, guardrails, cost, skeptic verdict, status (`kept`, `dropped`, `not worth it`, `unmeasured`) and the reason.
 
 The artifact is a page rendered from the ledger: goal, baseline, current best, best-so-far per round, the full table, tradeoffs and guardrail movement, and open ideas not yet tried. Load `artifact-design` before the first publish. Republish after every round without asking. Tell the user the link once, then report each round in one line.
 
 ## Step 3: Rounds
 
-1. **Profile and pick.** Profile the current best. Pick 3-5 hypotheses. Round 1 also draws on prior work. Each hypothesis is one change with a predicted effect and the workloads it should move.
-2. **Fan out.** One `Agent` per hypothesis with `isolation: "worktree"`. Tell each experimenter:
-   - first run `git checkout -B at/iterate-<slug>-r<round>-<n> <integration SHA>`;
-   - implement only its one change, and do not touch the pinned files;
-   - run the oracle and the harness for its own guidance, then commit;
-   - return the branch name, the SHA, a diff summary, and its raw output;
+1. **Diagnose and pick.** Continuous: profile the current best. Count: classify the stable and flaky sets by root cause. A round of 3-5 read-only diagnosis agents is a valid round 1, and it often beats guessing. Pick 3-5 hypotheses. Each is one change with a predicted effect and the items or workloads it should move.
+   - **Foundation changes go alone.** A change that touches a large share of the files other hypotheses edit (a codemod, a global config change, a shared helper rewrite) runs alone in its own round. It stacks first, and the next round forks from it. Otherwise every parallel change conflicts with it at stack time.
+2. **Fan out.** One `Agent` per hypothesis with `isolation: "worktree"`. That worktree starts from this session's own HEAD, not from the integration branch, so the prompt must fix it. Tell each experimenter:
+   - first run `git checkout -B at/iterate-<slug>-r<round>-<n> <base SHA>`, then check that `git rev-parse HEAD` prints `<base SHA>`, and stop if it does not;
+   - run the bootstrap command;
+   - work, test, and run every command only in its own worktree, and check `pwd` before each test run (never the orchestrator worktree or the user's worktree);
+   - write scratch files and temp configs only in `<scratchpad>/iterate-<slug>/<branch>/`;
+   - implement only its one change, use no forbidden technique, and do not touch the pinned files;
+   - run the proxy at least twice before and twice after the change, then commit;
+   - return the branch name, the SHA, a diff summary, its raw output, and the paths of any temp files and processes it left behind;
    - never push, and never claim a number it did not print.
    Its numbers are advisory. Parallel agents contend for the machine.
-3. **Re-measure, one at a time.** Nothing else runs during timing. In the orchestrator worktree, for each candidate that claims a gain: check the pinned hashes, check out its SHA, and run the harness interleaved with the current best (best, candidate, best, candidate), at least 10 runs each. Delta is the candidate median minus the same-session best median. Rerun the oracle and every guardrail yourself. Then repeat the whole measurement once more. A gain counts only when both measurements show it beyond 2x the noise floor. Recompute the floor from this round's best runs.
+   - **Speculative bases.** While a candidate waits for re-measure, you may fork new hypotheses from its SHA to keep agents busy. Record the speculative base on each row. When the base is rejected, re-measure each dependent as a merge onto the real integration branch, or drop it.
+3. **Re-measure, one at a time.** Nothing else runs during a timing session. For each candidate that claims a gain:
+   - Build a measurement commit in the orchestrator worktree: the current integration SHA with the candidate merged in. This works even when the pinned harness changed after the candidate forked.
+   - Check the pinned hashes. Run the full harness, which includes the oracle and the guardrails.
+   - Continuous: interleave best and candidate (best, candidate, best, candidate), `N` runs each. Delta is the candidate median minus the same-session best median.
+   - Count: run the candidate `N` times. **Fixed** items fail in every best run and pass in every candidate run. **Broken** items pass in every best run and fail in any candidate run. Flaky-set items that move are churn, not results.
+   - Repeat in a second session. A result counts only when both sessions show it. When a candidate joins the queue mid-session, schedule both of its sessions in the queue at the moment it joins.
+   - Recompute the floor from this round's best runs.
+   - **Diagnosis runs** load the machine too. Run them between timing sessions, or under `nice -n 19` with one worker when the next timing session is more than an hour away. Never during a timing session.
 4. **Skeptic.** One fresh `Agent` gets this round's ledger rows, the diffs, and your raw re-measure output. It does not get your opinion of them, or the experimenters' numbers. Tell it to strike claims, not improve them, to edit nothing, and to claim no run it did not perform. It rejects:
-   - a delta inside 2x the noise floor, or one that did not repeat;
-   - a delta claimed for workloads it was not measured on;
+   - continuous: a delta inside 2x the noise floor, or one that did not repeat in both sessions;
+   - count: a step with no fixed items, or with any broken item, or whose "fixed" items are all in the flaky set;
+   - a result claimed for workloads it was not measured on;
    - any workload worse than the regression limit;
-   - an oracle failure or guardrail breach;
+   - an oracle failure (apart from recorded flakes) or a guardrail breach;
+   - any use of a forbidden technique, including one the mechanical check misses;
    - any number no raw output shows;
    - a gain that depends on the benchmark, not the product (a warm cache the real app lacks, skipped work the real app does);
    - a diff that touches a pinned file.
    Apply the cost bar yourself to rows the skeptic accepts, and record the reason for each `not worth it`.
-5. **Stack.** Merge accepted changes into the integration branch one at a time, largest gain first. After each merge, rerun the harness, the oracle, and the guardrails. Revert the merge when a check fails or the combined result is not better than before the merge by 2x the floor. On a merge conflict, skip the change and re-queue the hypothesis for the next round on the new best.
-6. **Clean up.** Remove each experimenter worktree once its row is settled (`git worktree remove`). Keep the branches.
+5. **Stack.** Merge accepted changes into the integration branch one at a time, largest gain first. After each merge, run the full harness, which includes the oracle and every guardrail. No stack step is accepted without its own oracle result. Revert the merge when a check fails, when it breaks an item, or when the combined result is not better than before the merge by 2x the floor. On a merge conflict, skip the change and re-queue the hypothesis for the next round on the new best.
+6. **Clean up.** Subagents cannot delete files or kill processes, so this step is yours. After each round:
+   - stop stray processes whose working directory is under an experimenter worktree (find them with `pgrep -fl` on the worktree path);
+   - delete scratch files with `~/.claude/scripts/claude_rm_scratch.py`;
+   - remove each settled experimenter worktree with `git worktree remove`, and keep the branches;
+   - list anything you could not remove in the round report, with absolute paths, for the user.
 
 ## Step 4: Raise or stop
 
 After each round, check in this order:
 
-1. **Target reached.** With `--stretch`, move to the stretch target and continue. Without it, stop.
-2. **No progress.** A round makes progress when the stacked gain is at least the smallest gain worth keeping. After two rounds in a row without progress, change altitude. This happens once per run. Run `/expert-consult` or the `first-principles` agent with the ledger as input. Ask whether the metric, the workload, or the architecture is the real limit. Run one more round on what comes back. Two more rounds without progress stop the run, `--unbounded` included.
+1. **Target reached.** With `--stretch`, move to the stretch target. When it is a new metric, run Step 0 and Step 1 again for it, then continue. Without `--stretch`, stop.
+2. **No progress.** A round makes progress when the stacked result passes the acceptance rule. After two rounds in a row without progress, change altitude. This happens once per run. Run `/expert-consult` or the `first-principles` agent with the ledger as input. Ask whether the metric, the workload, or the architecture is the real limit. Run one more round on what comes back. Two more rounds without progress stop the run, `--unbounded` included.
 3. **Budget spent.** Stop at the round cap unless the user said `--unbounded`.
 
 ## Step 5: Final report

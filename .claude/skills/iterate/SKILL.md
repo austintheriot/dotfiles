@@ -93,12 +93,13 @@ The artifact is a page rendered from the ledger: goal, baseline, current best, b
    - Check the pinned hashes. Run the full harness with no flags, which includes the oracle and the guardrails. Before you record a result, check that the output has an oracle line for every workload, and none says `skipped`. When one is missing, rerun. Do not record the result.
    - Continuous: interleave best and candidate (best, candidate, best, candidate), `N` runs each. Delta is the candidate median minus the same-session best median.
    - Count: run best and candidate `N` times each, on the same seeds. **Fixed** items fail in every best run and pass in every candidate run, across all seeds and both sessions. **Broken** items pass in every best run and fail in every candidate run under at least two seeds. Flaky-set items that move are churn, not results. The gain is the fixed set minus the broken set. The count delta is a secondary check only: report it, and question a result where it points the other way.
+   - **Cascades.** A cascade is a single candidate run whose count exceeds the same-seed best run by more than 2x the largest churn between two best runs. The per-item sets miss a cascade that appears under only one seed. One such order kills a worker or poisons a global, and that is a real defect, not churn. Rerun that seed twice on both best and candidate before any verdict. When the cascade repeats on the candidate and not on the best, the candidate caused it: reject the candidate, or diagnose and fix it as a new hypothesis. When the best cascades on that seed too, record the seed in the flaky notes and continue.
    - Repeat in a second session. A result counts only when both sessions show it. When a candidate joins the queue mid-session, schedule both of its sessions in the queue at the moment it joins.
    - Recompute the floor from this round's best runs.
    - **Diagnosis runs** load the machine too. Run them between timing sessions, or under `nice -n 19` with one worker when the next timing session is more than an hour away. Never during a timing session.
 4. **Skeptic.** One fresh `Agent` gets this round's ledger rows, the diffs, and your raw re-measure output. It does not get your opinion of them, or the experimenters' numbers. Tell it to strike claims, not improve them, to edit nothing, and to claim no run it did not perform. It rejects:
    - continuous: a delta inside 2x the noise floor, or one that did not repeat in both sessions;
-   - count: a step with no fixed items, or with any broken item, or whose "fixed" items are all in the flaky set;
+   - count: a step with no fixed items, or with any broken item, or whose "fixed" items are all in the flaky set, or with a cascade run that has no seed rerun recorded (Step 3.3);
    - a result claimed for workloads it was not measured on;
    - any workload worse than the regression limit;
    - an oracle failure (apart from recorded flakes) or a guardrail breach;

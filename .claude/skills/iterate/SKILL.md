@@ -26,7 +26,7 @@ Fill these fields before anything else. Ask the user only for a field you cannot
 - **Cost bar**: a continuous gain under 5% that adds a dependency, more than 200 changed lines, or a new cache with invalidation logic is `not worth it`. Override from the request.
 - **Correctness oracle**: how the harness proves behavior did not change (pixel diff, snapshot, the normal test config, checksum). Name it per workload when the workloads change configuration.
 - **Guardrails**: other numbers that must not get worse past a stated margin (memory, bundle size, type-check, lint).
-- **Forbidden techniques**: constraints on how the fix is made ("no `vi` stubs", "no per-file resets", "no skipped tests"). Turn each into a mechanical check (a grep count, a lint rule, a diff scan) and run it as a guardrail with a limit of no increase.
+- **Forbidden techniques**: constraints on how the fix is made ("no `vi` stubs", "no per-file resets", "no skipped tests"). Also list the **local escapes** that opt one item out of the target instead of fixing it: a per-file or per-test config override (`sequential`, `shuffle: false`, per-file isolation), `.skip` or `.todo`, a raised timeout, an exclude-list entry. Turn each into a mechanical check (a grep count, a lint rule, a diff scan) and run it as a guardrail with a limit of no increase.
 - **Profiler or diagnosis**: what shows where the cost or failures come from. For continuous metrics, a profiler or a harness flag. For count metrics, a root-cause classification of the failing set (Step 3.1).
 - **Prior work**: branches, PRs, docs, earlier experiments. Read them. By default, seed round 1 with their ideas and credit them. When the user says not to repeat prior work, use it only to rule ideas out. Never base the integration branch on a teammate's work-in-progress branch unless the user says so.
 - **Budget**: `--rounds <n>` (default 6). `--unbounded` removes the round cap only. Only the user's words set `--unbounded`.
@@ -70,13 +70,15 @@ The artifact is a page rendered from the ledger: goal, baseline, current best, b
 ## Step 3: Rounds
 
 1. **Diagnose and pick.** Continuous: profile the current best. Count: classify the stable and flaky sets by root cause. A round of 3-5 read-only diagnosis agents is a valid round 1, and it often beats guessing. Pick 3-5 hypotheses. Each is one change with a predicted effect and the items or workloads it should move.
-   - **Foundation changes go alone.** A change that touches a large share of the files other hypotheses edit (a codemod, a global config change, a shared helper rewrite) runs alone in its own round. It stacks first, and the next round forks from it. Otherwise every parallel change conflicts with it at stack time.
+   - **Partition by seam, not by symptom.** Group hypotheses by the production boundary each one changes (a module, an injected dependency, a shared state owner), not by failure message or hot spot. Two symptom clusters often need the same seam, and two experimenters then build that seam two different ways. When two hypotheses need one seam, give it one owner: run that hypothesis first, or name the owner and the seam's shape in every prompt that touches it.
+   - **Foundation changes go alone.** A change that touches a large share of the files other hypotheses edit (a codemod, a global config change, a shared helper rewrite) runs alone in its own round. It stacks first, and the next round forks from it. Otherwise every parallel change conflicts with it at stack time. Commit a codemod as a script with its output. When it must share a round, merge it last by rerunning the script on the new base instead of merging its diff.
 2. **Fan out.** One `Agent` per hypothesis with `isolation: "worktree"`. That worktree starts from this session's own HEAD, not from the integration branch, so the prompt must fix it. Tell each experimenter:
    - first run `git checkout -B at/iterate-<slug>-r<round>-<n> <base SHA>`, then check that `git rev-parse HEAD` prints `<base SHA>`, and stop if it does not;
    - run the bootstrap command;
    - work, test, and run every command only in its own worktree, and check `pwd` before each test run (never the orchestrator worktree or the user's worktree);
    - write scratch files and temp configs only in `<scratchpad>/iterate-<slug>/<branch>/`;
-   - implement only its one change, use no forbidden technique, and do not touch the pinned files;
+   - implement only its one change, and do not touch the pinned files;
+   - use no forbidden technique and no local escape, listed by name in the prompt, and report an item it cannot fix without one as unfixed;
    - run the proxy at least twice before and twice after the change, then commit;
    - return the branch name, the SHA, a diff summary, its raw output, and the paths of any temp files and processes it left behind;
    - never push, and never claim a number it did not print.
@@ -96,7 +98,7 @@ The artifact is a page rendered from the ledger: goal, baseline, current best, b
    - a result claimed for workloads it was not measured on;
    - any workload worse than the regression limit;
    - an oracle failure (apart from recorded flakes) or a guardrail breach;
-   - any use of a forbidden technique, including one the mechanical check misses;
+   - any use of a forbidden technique or local escape, including one the mechanical check misses (grep the diff for each listed escape);
    - any number no raw output shows;
    - a gain that depends on the benchmark, not the product (a warm cache the real app lacks, skipped work the real app does);
    - a diff that touches a pinned file.

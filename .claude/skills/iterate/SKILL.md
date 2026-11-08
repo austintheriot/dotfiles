@@ -75,7 +75,10 @@ The artifact is a page rendered from the ledger: goal, baseline, current best, b
 1. **Diagnose and pick.** Continuous: profile the current best. Count: classify the stable and flaky sets by root cause. A round of 3-5 read-only diagnosis agents is a valid round 1, and it often beats guessing. Pick 3-5 hypotheses. Each is one change with a predicted effect and the items or workloads it should move.
    - **Partition by seam, not by symptom.** Group hypotheses by the production boundary each one changes (a module, an injected dependency, a shared state owner), not by failure message or hot spot. Two symptom clusters often need the same seam, and two experimenters then build that seam two different ways. When two hypotheses need one seam, give it one owner: run that hypothesis first, or name the owner and the seam's shape in every prompt that touches it.
    - **Foundation changes go alone.** A change that touches a large share of the files other hypotheses edit (a codemod, a global config change, a shared helper rewrite) runs alone in its own round. It stacks first, and the next round forks from it. Otherwise every parallel change conflicts with it at stack time. Commit a codemod as a script with its output. When it must share a round, merge it last by rerunning the script on the new base instead of merging its diff.
-2. **Fan out.** One `Agent` per hypothesis with `isolation: "worktree"`. That worktree starts from this session's own HEAD, not from the integration branch, so the prompt must fix it. Tell each experimenter:
+2. **Fan out.** First pass the fan-out gate. Each experimenter worktree is a full checkout plus installed dependencies, so worktrees left behind fill the disk within a few rounds:
+   - `git worktree list` shows no experimenter worktree from an earlier round whose row is settled. When one remains, run Step 3.6 now.
+   - Free disk (`df -k` on the worktree volume) is at least 2x the orchestrator worktree's size (`du -sk`, measured at the gate) times the fan-out count. When it is not, stop the run and tell the user the free space, the space needed, and the worktrees that hold it.
+   Then start one `Agent` per hypothesis with `isolation: "worktree"`. That worktree starts from this session's own HEAD, not from the integration branch, so the prompt must fix it. Tell each experimenter:
    - first run `git checkout -B at/iterate-<slug>-r<round>-<n> <base SHA>`, then check that `git rev-parse HEAD` prints `<base SHA>`, and stop if it does not;
    - run the bootstrap command;
    - work, test, and run every command only in its own worktree, and check `pwd` before each test run (never the orchestrator worktree or the user's worktree);
@@ -112,10 +115,10 @@ The artifact is a page rendered from the ledger: goal, baseline, current best, b
    - a new default implementation or hand-written replacement that differs from the code it replaced on a path the harness cannot see. Tests inject fakes and Node is lenient, so only a side-by-side read of old and new catches these. Check receiver binding, timing, error paths, and cleanup (for example, a debounce rewrite that drops a `clearTimeout`).
    Apply the cost bar yourself to rows the skeptic accepts, and record the reason for each `not worth it`.
 5. **Stack.** Merge accepted changes into the integration branch one at a time, largest gain first. After each merge, run the metric and the guardrails. Revert the merge when a check fails, when it breaks an item, or when the combined result is not better than before the merge (continuous: by 2x the floor, count: the merge adds no fixed item). Before the round's stack is accepted, the oracle must pass on the final tip. When the tip fails the oracle, or the run stops at a middle step, run the oracle on each step to find the one that broke it, and revert that step. On a merge conflict, skip the change and re-queue the hypothesis for the next round on the new best.
-6. **Clean up.** Subagents cannot delete files or kill processes, so this step is yours. After each round:
+6. **Clean up.** Subagents cannot delete files or kill processes, so this step is yours. The fan-out gate (Step 3.2) checks that it ran. After each round:
    - stop stray processes whose working directory is under an experimenter worktree (find them with `pgrep -fl` on the worktree path);
    - delete scratch files with `~/.claude/scripts/claude_rm_scratch.py`;
-   - remove each settled experimenter worktree with `git worktree remove`, and keep the branches;
+   - remove each settled experimenter worktree with `git worktree remove --force` (installed dependencies are untracked, so a plain remove refuses), then `git worktree prune`, and keep the branches;
    - list anything you could not remove in the round report, with absolute paths, for the user.
 
 ## Step 4: Raise or stop

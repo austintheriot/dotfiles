@@ -91,3 +91,14 @@ Install or update it with `config build --tools`. It runs as the launch
 agent `dev.dotfiles.thumperd`. `thumper doctor` checks the setup,
 `thumper dnd on` silences it, and Meta-n jumps to the newest card's
 pane. Logs are in `~/Library/Logs/thumper/`.
+
+## Claude desktop terminal font
+
+- In the Claude desktop app, set Settings -> Appearance -> Code font to
+  `Hack Nerd Font Mono`.
+
+Without it, the Terminal panel in the Code tab uses a default monospace font
+with no Nerd Font glyphs, so nvim icons and other Private Use Area glyphs
+render as boxes. The app stores this value in its own Local Storage database,
+not in a config file, so the dotfiles cannot set it. To verify, open a new
+Terminal tab, start nvim, and check that the file icons render.

@@ -192,6 +192,8 @@ Summarize the new comments: total count and an actionable-vs-question breakdown 
 
 Offer next steps (e.g. "address these now," "defer," "discuss with reviewer"). Do NOT auto-edit files.
 
+When a `/fix-issues` cron job exists for this PR (`CronList`), do not offer next steps. Run one `/fix-issues --tick <PR> <worktree>` instead: that skill holds the authorization to edit.
+
 ## Step 5: Final Report
 
 Print:

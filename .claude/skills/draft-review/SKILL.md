@@ -69,16 +69,29 @@ Dispatch two agents in one message, so that they run at the same time. Use the `
 | Agent | Skill call | Writes |
 |---|---|---|
 | Code review | `/expert-review-pr <n> --contribution <dir>/review.json` | `<dir>/review.json` |
-| Dev QA | `/dev-qa <n> --contribution <dir>/dev-qa.json` | `<dir>/dev-qa.json` |
+| Dev QA | `/dev-qa <n> --contribution <dir>/dev-qa.json --interactive` | `<dir>/dev-qa.json` |
 
 Each prompt says:
 
 - Invoke the Skill tool with the skill name and the arguments in the table. Follow that skill in orchestrated mode.
-- The user is not reachable. Do not ask a question. Put each item that needs the user in `handback`.
+- Do not ask a question. Put each item that needs the user in `handback`. The Dev QA prompt has one exception: for an action that only a person can do, follow the User actions section of `/dev-qa`.
 - Do not run `draft-review`. Do not upload a file. Do not create, edit, or submit a review or a comment on GitHub.
-- Reply with only the path of the file you wrote. When you wrote no file, reply with `none:` and the reason.
+- Reply with only the path of the file you wrote. When you wrote no file, reply with `none:` and the reason. The Dev QA prompt adds: when you wait for a user action, reply with `waiting:` and the action.
 
 Wait for both agents. Do not poll them. Do not start step 3 before both agents return.
+
+#### User actions
+
+A Dev QA agent asks for a user action in two ways: a message to `main`, or a final reply that starts with `waiting:`. A `waiting:` reply is not a return. The agent has written no file. Do not write a `not-run` contribution for it.
+
+1. Tell the user the action in one or two lines: what to do, in which window, with which account.
+2. Wait for the user's answer.
+3. Resume the agent with SendMessage. Send `done` when the user did the action, or `declined` and the user's reason when the user did not.
+4. Wait for the agent again.
+
+When the user asks to change how the agent handles user actions, send that change to the agent with SendMessage.
+
+A scheduled or other unattended run has no user to ask. Such a run never passes `--interactive`.
 
 ### 3. Add the round-one files
 
@@ -120,10 +133,10 @@ The command writes `<dir>/to-verify.json` and `<dir>/to-trace.json`. Each file h
 
 | List | Skill call | Writes |
 |---|---|---|
-| `to-verify.json` | `/dev-qa <n> --verify <dir>/to-verify.json --contribution <dir>/dev-qa-verify.json` | `<dir>/dev-qa-verify.json` |
+| `to-verify.json` | `/dev-qa <n> --verify <dir>/to-verify.json --contribution <dir>/dev-qa-verify.json --interactive` | `<dir>/dev-qa-verify.json` |
 | `to-trace.json` | `/expert-review-pr <n> --trace <dir>/to-trace.json --known <dir>/review.json --contribution <dir>/code-trace.json` | `<dir>/code-trace.json` |
 
-Use the same agent type, model rule, and prompt as in step 2. Wait for every agent that you dispatched. Then check each round-two file that exists:
+Use the same agent type, model rule, and prompt as in step 2. Handle a user action from the Dev QA agent as step 2 says. Wait for every agent that you dispatched. Then check each round-two file that exists:
 
 1. Read its `head`. When the `head` is not the head from step 1, do not add the file.
 2. Otherwise, run `draft-review add` on it.

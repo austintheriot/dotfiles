@@ -34,7 +34,7 @@ A test environment is where a step runs and what drives it: a browser on this ma
 
 ### User actions
 
-Some steps need a person: a password or a second factor, a click on a Google consent screen, a system prompt that the driver cannot reach, or an action on a physical device. A sign-in is not one of these until every autonomous path the project file names has failed: a test account the run creates, then a magic link read from mail. The run decides what to do from its mode:
+Some steps need a person: a password or a second factor, a system prompt that the driver cannot reach, or an action on a physical device. A Google account chooser or a consent screen is not one of these. When the chooser lists an account the run may use, pick it and click through the consent screen with the driver's real input. Ask a person only when the screen asks for a password or a second factor. A sign-in is not one of these until every autonomous path the project file names has failed: a test account the run creates, then a magic link read from mail. The run decides what to do from its mode:
 
 | Run | What to do |
 |---|---|

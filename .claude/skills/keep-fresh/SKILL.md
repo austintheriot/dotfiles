@@ -15,13 +15,15 @@ Keep one pull request (PR) up to date with its base branch until it merges. Run 
 
 After each merge that changes the branch, push and run `/monitor-ci` until CI passes.
 
+When the PR is one layer of a stack of PRs kept fresh by merging, the jobs work on the whole stack, from the trunk up to the tip. A tick on the tip alone never sees the bottom layer drift behind the trunk.
+
 ## Step 0: Load the optional project file
 
 Read `~/.claude/local/keep-fresh.md` when it exists. Use the section whose `Repo` matches `gh repo view --json nameWithOwner`. A missing file or a missing section is not an error. The defaults below apply.
 
 A section can set:
 
-- **Base branch**: overrides the PR's `baseRefName`.
+- **Base branch**: the trunk. Overrides the PR's `baseRefName`. In a stack, it applies to the bottom layer only.
 - **Remote**: default `origin`.
 - **Schedules**: cron expressions for the two jobs.
 - **Conflict rules**: files to regenerate instead of hand-merging (lockfiles, codegen output), and the command that regenerates each.
@@ -34,8 +36,8 @@ A section can set:
 ## Modes
 
 - **Start** (`/keep-fresh [PR]`): Step 1, then one tick of type `conflicts` at once, then Step 2.
-- **Tick** (`/keep-fresh --tick <conflicts|daily> <PR> <worktree>`): the cron jobs send this prompt. Run Step 3.
-- **Stop** (`/keep-fresh --stop [PR]`): run `CronList`, delete each job whose prompt names this PR with `CronDelete`, and report the IDs you deleted.
+- **Tick** (`/keep-fresh --tick <conflicts|daily> <PR> <worktree>`): the cron jobs send this prompt. Run Step 3. In a stack, `<PR>` is the tip.
+- **Stop** (`/keep-fresh --stop [PR]`): run `CronList`, delete each job whose prompt names this PR with `CronDelete`, and report the IDs you deleted. In a stack, any layer's PR stops the jobs keyed by the tip.
 
 ## Step 1: Resolve the PR
 
@@ -46,6 +48,17 @@ gh pr view <PR> --json number,url,state,headRefName,baseRefName,isDraft
 With no argument, use the PR for the current branch. When no PR exists, stop and say so.
 
 Record the absolute path of the worktree (`git rev-parse --show-toplevel`). Every tick runs in that path, because a cron prompt fires in whatever directory the session is in at that time.
+
+### Stacks
+
+The trunk is the project file's base branch, else the repository default branch (`gh repo view --json defaultBranchRef`). The PR is in a stack when its base is not the trunk and the walk below reaches the trunk.
+
+1. **Walk down.** Find the open PR whose head is the current base: `gh pr list --head <base> --state open --json number,headRefName,baseRefName`. Repeat until the base is the trunk. When a base is not the trunk and has no open PR, the PR is not in a stack. Treat it as a single PR.
+2. **Walk up.** Find the open PR whose base is the current head: `gh pr list --base <head> --state open --json number,headRefName,baseRefName`. Repeat while exactly one exists. The last layer is the tip. When a layer has two or more open children, stop the walk up at that layer and say so.
+3. **Record the chain** bottom to top: PR number, head branch, and parent branch for each layer. Report it in the start report.
+4. **Record a worktree per layer.** `git worktree list --porcelain` names the worktree that has a branch checked out. Each layer with no worktree of its own uses the stack worktree, which is the worktree recorded above. Record the branch that the stack worktree has now, so that each tick can switch it back.
+
+A stack that a rebase tool keeps fresh is out of scope, because a merge-up on it duplicates history at the next rebase. The project file names that case. Hand back at Start.
 
 ## Step 2: Arm the heartbeat
 
@@ -60,6 +73,8 @@ CronCreate(cron: "57 4 * * *", prompt: "/keep-fresh --tick daily <PR> <worktree>
 
 Use the project file's schedules when it sets them. Report both job IDs and the next run times that the tool returns.
 
+In a stack, arm one set of jobs for the whole stack, keyed by the tip PR and the stack worktree. When `CronList` shows the tip's set, report it and do not add a second set. When a job names a lower layer of the same stack, delete it and arm the tip's set. Two sets on one stack race on the same branches.
+
 Tell the user three limits in the start report:
 
 - The jobs live in this session only. When the session ends, the jobs end. Run `/keep-fresh` again in a new session.
@@ -70,19 +85,29 @@ Tell the user three limits in the start report:
 
 Run every command in the recorded worktree. Do the checks in order. A skipped tick sends no notification unless the check says so.
 
+### Stack ticks
+
+In a stack, run 3a to 3d once per layer, bottom to top, then 3e once. In those steps, `<head>` is the layer's branch and `<base>` is its parent: the trunk for the bottom layer, the layer below for every other layer.
+
+- **Walk the chain again from the tip** (Step 1) at the start of each tick. When the bottom layer merged, drop it. The next layer becomes the bottom. When GitHub did not retarget that layer's PR to the trunk, follow the project file's retarget rule. Without one, skip and notify `attention`.
+- **Use each layer's own worktree** when it has one. Otherwise use the stack worktree. Before the stack worktree switches with `git switch <head>`, it must pass 3a steps 3 and 4. At the end of the walk, switch it back to its recorded branch, also when the walk stops early.
+- **Push each layer (3d) before the next layer merges it.** The next merge reads `<remote>/<base>`.
+- **A skip or a hand-back on a layer stops the walk.** Do not merge a parent that skipped or handed back into the layers above it.
+
 ### Quiet ticks
 
 Most ticks find no work. A tick with no work must leave nothing in the chat but the cron prompt itself.
 
 - Run all of 3a and 3b in one Bash call. Chain the commands so that the call prints one word: the outcome (`skip-up-to-date`, `skip-clean`, `skip-dirty`, `skip-in-progress`, `merge`, or the name of the failed check). Use a short description such as "Check PR for base changes".
+- In a stack, the same one call checks every layer and prints one word for the chain. Print the outcome of the layer that stopped the walk. Otherwise print `merge` when any layer needs a merge, else `skip-up-to-date`.
 - When the outcome is a silent skip, write no text reply. No status line, no summary, no "nothing to do". Do not update a task list. When the harness requires a closing wrap-up, send a recap with no question and no buttons, so the app draws no box.
 - A silent skip is: base already in `HEAD`, a clean merge on a `conflicts` tick, an operation in progress (3a step 3), and a dirty tree (3a step 4).
 - Everything else is not quiet: a merged or closed PR, a worktree problem, a divergence, a merge-tree error, and every merge. Report those as the steps below say.
 
 ### 3a: Preconditions
 
-1. **PR state.** `gh pr view <PR> --json state,baseRefName`. When the state is `MERGED` or `CLOSED`, delete this PR's jobs (as in Stop mode), report, and end. When the base changed (a parent PR of a stack merged and the PR was retargeted), use the new base from now on.
-2. **Worktree.** The path must exist and `git branch --show-current` must equal the PR's head branch. When either fails, skip and notify `attention` once: the user moved or switched the worktree.
+1. **PR state.** `gh pr view <PR> --json state,baseRefName`. When the state is `MERGED` or `CLOSED`, delete this PR's jobs (as in Stop mode), report, and end. When the base changed (a parent PR of a stack merged and the PR was retargeted), use the new base from now on. In a stack, a merged or closed tip ends the jobs. A closed layer, or a merged layer above an open one, breaks the chain: delete the jobs and notify `attention`.
+2. **Worktree.** The path must exist and `git branch --show-current` must equal the PR's head branch. In a stack, a layer's own worktree must have its branch, and the stack worktree must have its recorded branch when the tick starts. When either fails, skip and notify `attention` once: the user moved or switched the worktree.
 3. **No operation in progress.** When `git rev-parse -q --verify MERGE_HEAD` succeeds, or a rebase or cherry-pick is in progress, skip. Someone else is in the middle of an operation.
 4. **Clean tree.** `git status --porcelain --untracked-files=no` must print nothing. When the user has uncommitted changes, skip. Never stash, reset, or commit the user's changes.
 5. **Sync with the remote branch.** `git fetch <remote> <head> <base>`. When the remote head is ahead of `HEAD`, run `git merge --ff-only <remote>/<head>`. When the two diverged, skip and notify `attention`. Do not resolve a divergence by force.
@@ -101,6 +126,8 @@ Exit 0 means a clean merge. Exit 1 means conflicts. Any other exit is an error: 
 | `daily` | skip | merge (3c) | merge (3c) |
 
 Check "already in `HEAD`" with `git merge-base --is-ancestor <remote>/<base> HEAD`.
+
+In a stack, the table applies to the bottom layer only. Every layer above it merges its parent whenever `<remote>/<base>` is not in `HEAD`, on both tick types, clean or not. A parent that changed this tick must reach the layers above it. Otherwise those layers diverge from what will merge.
 
 ### 3c: Merge
 
@@ -144,12 +171,16 @@ To tell whether the merge caused a failure, compare the job with the same job on
 
 A tick that pushes while a watch is still running starts a new pipeline. Stop the old watch and watch the new head.
 
+In a stack, run one `/monitor-ci <PR>` for each layer that got a push this tick, bottom first. Name the layers you watched in the report. A fix commit on a lower layer is a new push: walk the layers above it again before you watch them.
+
 ## Step 4: Retry a flaky failure
 
 Prefer a fresh merge to a plain rerun. A new base commit can carry the fix for the flake, and the new pipeline tests the code that will actually merge.
 
 1. `git fetch <remote> <base>`. When `<remote>/<base>` has commits that `HEAD` does not have, run 3c and 3d, then 3e.
 2. Otherwise, run the retry command from the `/monitor-ci` config for the failed workflow, then resume the watch.
+
+In a stack, a fresh merge for a layer is a walk from the bottom up to that layer.
 
 Retry one failure at most three times in total. When the same job fails the same way three times, stop and hand back: a failure that repeats is a signal, not noise.
 
@@ -161,6 +192,8 @@ At the end of each tick that did something, print:
 - The conflicted files and how each was resolved, or "clean merge".
 - CI outcome, retries used, and any manual gate by name.
 - The next run time of each job.
+
+In a stack, print these lines for each layer that did something, bottom to top, and name the layer that stopped the walk.
 
 Send one notification at the end of a tick that merged or handed back, when `thumper` is installed. Use `attention` when the user must act and `info` otherwise:
 
@@ -174,6 +207,7 @@ A non-zero exit, including 127, is not an error. Ignore it. A tick that skipped 
 
 - **Project specifics live in `~/.claude/local/keep-fresh.md`, never in this file.** CI specifics live in the `/monitor-ci` config.
 - **Merge, never rebase. Never force-push.** The PR's review threads and the reviewers' local copies depend on history that does not change.
+- **In a stack, keep the whole chain fresh.** The bottom layer drifts behind the trunk while the tip reports "up to date". One set of jobs per stack, keyed by the tip.
 - **Never touch the user's uncommitted work.** A dirty tree skips the tick.
 - **A tick with no work is silent.** One Bash call, no text reply. See "Quiet ticks".
 - **Hand back instead of guessing.** Four cases go to the user: a conflict that needs a decision, a verify failure after two attempts, a third same flake, and a failure the merge did not cause. When the next tick will fail the same way, delete the jobs at the hand-off.

@@ -108,7 +108,15 @@ in the page texts, and list any that remain in the brief so no lens reports them
 
 Check that the document is current. When the caller's project has commits newer than the
 document's build time that touch its renderer or data, say so at the top of the report: findings
-on a stale build are input for the next build, not verdicts on it. For HTML or Markdown, print to PDF
+on a stale build are input for the next build, not verdicts on it. When fixes sit on an unmerged
+branch, give the verifiers its path: each finding then records `fixed_on_branch` (yes, no or
+partly, from the diff), so the caller does not fix a defect twice.
+
+When the build log is on disk, put its path in the brief. The typesetter's own warnings
+(`Overfull \hbox`, `Underfull`, missing glyphs) are evidence a page image hides: grep them, cite
+each one by page, and count them across every build of the document.
+
+For HTML or Markdown, print to PDF
 first with the project's own renderer when it has one, else headless Chromium, and say which.
 
 When `pdffonts` shows a font without a `ToUnicode` map, or a spot check of the text against a page

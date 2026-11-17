@@ -1,7 +1,7 @@
 ---
 name: proofread
-description: Adversarial proofreading panel for any finished document (a book, a report, a paper, a manual; a PDF, or HTML / Markdown rendered to pages). Gives text lenses the extracted text and visual lenses the PDF pages, splits the document across lens agents that each assume defects exist (typography and visual hierarchy, structure and cohesion, spelling and orthography, the intended reader's confusion, front and back matter, notes and references, plus document-specific lenses from the project file), then verifies every finding against the page, sweeps each confirmed finding for its whole class, and writes one ranked report. Runs at least two adversarial rounds by default. Use after a final build and before the document goes to its reader. Read-only; never edits the document or its source.
-argument-hint: "<document path> [--rounds N] [--pages A-B | --pages 1,2,20-22 | --sample N] [--lens <name>...] [--known <file>] [--rulings <file>] [--against <earlier report>]"
+description: Adversarial proofreading panel for any finished document (a book, a report, a paper, a manual; a PDF, or HTML / Markdown rendered to pages). Gives text lenses the extracted text and visual lenses the PDF pages, splits the document across lens agents that each assume defects exist (typography and visual hierarchy, structure and cohesion, spelling and orthography, the intended reader's confusion, front and back matter, notes and references, fidelity to the original document, plus document-specific lenses from the project file), then verifies every finding against the page, sweeps each confirmed finding for its whole class, and writes one ranked report. Runs at least two adversarial rounds by default. Use after a final build and before the document goes to its reader. Read-only; never edits the document or its source.
+argument-hint: "<document path> [--witness <path>] [--rounds N] [--pages A-B | --pages 1,2,20-22 | --sample N] [--lens <name>...] [--known <file>] [--rulings <file>] [--against <earlier report>]"
 ---
 
 # Proofread
@@ -42,8 +42,9 @@ the source that produced it.
 | `notes` | `general-purpose` | Footnotes, endnotes, glosses, captions, cross-references and the bibliography: numbering, placement, each note's sense where it stands, tool or source shorthand that leaked, entries that repeat or contradict, references that point nowhere |
 | `annotation` | `general-purpose` | Every annotatable item is annotated as fully as a reader could use: references and citations (with the cited text where the document can carry it), hard constructions, dates in an unfamiliar system, abbreviations, names, foreign words, numbers and units, terms of art. Lists each item that carries no annotation or a thinner one than its siblings. When the document has no mechanism for a kind of annotation, the finding's layer is `feature` |
 | `rights` | `copyright-and-permissions` | Source citation, notices, attribution, licence statements on the copyright page |
+| `fidelity` | `general-purpose` | Adherence to the original document. Aligns the printed text with the witness the project file names (a source text, an OCR of the source, or scan images) and reports every difference no ruling covers: an omitted, added, repeated or transposed word or line; a changed word, number or name; a lost, merged or split paragraph; a heading whose wording, level or place changed; dropped apparatus (paragraph or verse numbers, page references, sigla, brackets); changed punctuation that changes the sense. Normalizations a ruling allows (marks added, spelling regularized, apparatus restyled) are not defects; the lens cites the ruling instead. Each difference names both readings and the witness location |
 
-Default panel: all eight. `--lens` narrows it. The project file can add lenses (see below). Two
+Default panel: all nine. `--lens` narrows it. The project file can add lenses (see below). Two
 lenses on one page are normal; the verification round merges duplicates.
 
 ## Project file
@@ -123,15 +124,30 @@ When `pdffonts` shows a font without a `ToUnicode` map, or a spot check of the t
 image disagrees, the text is not trustworthy: say so in the report, and give the text lenses the
 pages through the Read tool instead.
 
-Split the pages into chunks of about 20 pages for the visual lenses, so one chunk is one Read call.
-Text lenses take the whole text.
+**Each round-1 agent reads its own pages.** Deal the pages out so that no two round-1 agents read
+the same page. Visual and text agents alike get only their own pages (text agents get the page-text
+files for those pages, not the whole text). Deal by spread, so a page and its facing page always go
+to one agent. Give the title page and the copyright page to the agent that carries `matter`, and
+the first page of each back-matter section to the agent whose lens reads that section (`notes` or
+`matter` for a glossary or index). Deal the rest of the spreads at random, spread evenly through
+the document, so each agent gets about the same number of pages from the front, middle and back.
+Overlap only when the arithmetic forces it: when the document has fewer spreads than the agents
+need in total, give each spread to the same number of agents (plus or minus one), chosen at random,
+and never give one agent the same spread twice. Use a fixed random seed, and write each agent's
+page list into the brief, so the deal can be repeated. Split an agent's pages into calls of at most
+20 pages, so one call is one Read.
 
-**Sampling.** The default for a document over 30 pages is `--sample 12`: the lenses read the
-sampled spreads, and the class sweeps run over the whole text, so every confirmed class still
-covers the whole document. Pass `--pages 1-<last>` for a full read. `--sample N` picks N pages spread across the document, always including the title
-page, the copyright page, the first page of the text and the first page of each back-matter
-section. Take each sampled body page with its facing page (a spread), so breaks, widows, orphans
-and facing-page balance can be judged. Class sweeps still run over the whole text.
+**The `fidelity` lens reads the whole text, never a sample.** It aligns the document text with the
+witness text by machine first (a word-level diff after both are normalized the way the rulings
+allow), then reads every remaining difference. Without a witness in the project file or a
+`--witness <path>` argument, the lens reports that it has none and stops; it never guesses the
+source.
+
+**Sampling.** The default for a document over 30 pages is `--sample 12`: each round-1 agent reads
+12 pages (6 spreads) of its own, so a panel of four agents reads 48 different pages. The class
+sweeps run over the whole text, so every confirmed class still covers the whole document. Pass
+`--pages 1-<last>` for a full read: the pages are then split among the agents with no overlap.
+`--sample N` sets the pages per agent.
 
 **Panel size.** Keep the panel under ten agents per round. Merge lenses before adding agents: one
 visual agent can carry `typography` and `matter`, and on a sample of ten pages or fewer one text
@@ -178,6 +194,8 @@ verifiers by the evidence they need, at most about 50 findings each:
 
 - **text**: exact characters, spelling, marks and note form (`orthography`, `notes`);
 - **sense**: meaning in context and the reader (`reader`, project sense lenses, `ocr`);
+- **witness**: the source against the print (`fidelity`). The verifier reopens the witness at the
+  cited place, and the scan image when the witness is an OCR text, before it confirms a difference;
 - **page**: images and the code that produced them (`typography`, `structure`, `matter`,
   `rights`).
 

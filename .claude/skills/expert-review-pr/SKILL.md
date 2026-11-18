@@ -173,7 +173,7 @@ Apply this after synthesis, to the merged finding list.
 
 Write all three out for each candidate before deciding. A finding you cannot state in that form does not go in the review.
 
-**Everything else is dropped.** Dropped means absent from the posted artifact: not inline, not in the body, not a question, not a forward-looking note, not an aside, not a parenthetical. A finding removed from the inline set and then mentioned in the body has not been dropped. This is the most common way the filter fails.
+**Everything else is dropped.** Dropped means absent from the posted artifact: not inline, not in the body, not a question (unless it meets the Questions rule), not a forward-looking note, not an aside, not a parenthetical. A finding removed from the inline set and then mentioned in the body has not been dropped. This is the most common way the filter fails.
 
 **A coverage finding meets those three through the bug it would let through.** A missing test is not itself a defect, so a finding that stops at "this path is untested" is dropped, whatever its confidence. To survive, it must name the specific wrong behavior that reaches production because no test fails: the defect is that behavior, the trigger is the input or state that produces it, the consequence is what the user or operator gets. "The retry path has no test" is dropped. "Nothing fails when the retry path double-charges, because the only test asserts the mock was called" is posted. A surviving mutant, named with the mutation and the tests that stayed green, is the strongest form of this evidence.
 
@@ -223,7 +223,24 @@ A bare question ("why was this needed?", "could this be organized better?") is d
 
 Severity floor: `minor` (the panel scale's medium level). `blocker`, `major`, and `minor` findings can post. `nit` and `insight` are dropped as a class, whatever their confidence. A 95-confidence nit is still a nit. High confidence that something is cosmetic is not a reason to post it. The floor only admits a finding to the filter. A `minor` finding still needs the defect, the trigger, and the consequence above, so a style preference rated `minor` is still dropped.
 
-Confidence floor for posting: 70. A finding whose body says the reporter could not determine reachability is dropped rather than posted as a question, at any severity. Unresolved speculation posted to another person's pull request costs them time and costs the rest of the review its credibility.
+Confidence floor for posting as `issue`, `suggestion`, or `todo`: 70. A finding below 70, or one whose reporter could not determine reachability, posts only as a question under the rule below. Otherwise it is dropped. Unresolved speculation posted to another person's pull request costs them time and costs the rest of the review its credibility.
+
+### Questions
+
+A `question (non-blocking)` comment asks the author for one fact that settles a finding. Post one only when all of these are true:
+
+1. **The finding is real if the answer goes one way.** It names a defect and a consequence at `minor` severity or higher. Only the trigger is open.
+2. **The open fact is one the author knows and the code does not show.** Examples: whether a caller outside this repository passes `null`, whether two jobs run on one queue in production, whether an endpoint is called during a migration. A fact that the code, the tests, or a cheap probe can answer is not a question. Read or probe, then post an `issue` or drop the finding.
+3. **The verify step ran and left only that fact open.** Name what you checked.
+4. **Confidence is 40 or higher.** Below 40, drop the finding.
+
+The comment shape:
+
+- The subject is the question. It asks for the fact, closed-form when it can be: "Can `syncNote` run while `closeNote` is still awaiting the flush?" Never "why was this needed?" or "could this be organized better?". Those stay dropped.
+- The discussion has two short parts: what breaks if the answer is yes (the trigger and the consequence), and what you checked that did not settle it.
+- No fix and no `suggestion` block. A fix for a defect that may not exist is noise.
+
+Post at most three questions per review. Keep the ones with the worst consequence. A question never carries a `blocking` decoration and never gets `behavior`, so it is never sent to Dev QA for verification.
 
 ### Verify every survivor against the code
 
@@ -241,9 +258,9 @@ A finding whose trigger does not survive the re-read is dropped, whatever its se
 
 ### Worked example
 
-Given a panel that returned: a non-transactional token rotation (blocker, 91), a quota check inside a per-file loop with load-test numbers attached (major, 84), a cache entry that keeps a stale display name for up to one hour after a rename (minor, 78), a destructuring style preference (minor, 77), a naming inconsistency (nit, 88), trailing whitespace (nit, 95), a module-wide refactor suggestion (insight, 70), and a possible partial-write path the reporter could not determine was reachable (major, 52):
+Given a panel that returned: a non-transactional token rotation (blocker, 91), a quota check inside a per-file loop with load-test numbers attached (major, 84), a cache entry that keeps a stale display name for up to one hour after a rename (minor, 78), a destructuring style preference (minor, 77), a naming inconsistency (nit, 88), trailing whitespace (nit, 95), a module-wide refactor suggestion (insight, 70), and a possible partial-write path that only happens if the mobile client retries the upload after a timeout, which the reporter could not determine (major, 52):
 
-Three findings are posted: the token rotation as `issue (blocking)`, and the quota loop and the stale display name as `issue (non-blocking)`. The other five appear nowhere in the review. The style preference clears the severity floor but names no defect. The refactor suggestion and the unreachable-path question fail the filter too.
+Four findings are posted: the token rotation as `issue (blocking)`, the quota loop and the stale display name as `issue (non-blocking)`, and the partial-write path as `question (non-blocking)`: "Does the mobile client retry this upload after a timeout?" The retry policy lives in another repository, so the author knows it and the diff does not show it. The other four appear nowhere in the review. The style preference clears the severity floor but names no defect. The refactor suggestion fails the filter too.
 
 Given a test pass that returned: `refresh.ts` at 41% branch coverage (major, 88), no test for the rotation error path (major, 80), a suite that stays green when the expiry comparison flips from `<` to `<=` so an expired token is accepted for one more request (major, 86), and a new test that asserts `mockStore.set` was called rather than what was stored (major, 75):
 
@@ -275,9 +292,10 @@ Follow the voice rules in `~/.claude/rules/outside-pr-review.md`. One rule is sp
   | Coverage finding or coverage gap | `**suggestion (test, non-blocking):**` |
   | Alignment finding, or change-level finding about leftover or duplicated structure | `**suggestion (non-blocking):**` |
   | Change-level finding where the code does something other than its stated purpose | `**issue (non-blocking):**` |
+  | Finding whose trigger depends on one fact only the author knows (see Questions) | `**question (non-blocking):**` |
 
   A `security`, `ux`, `performance`, `a11y`, or `i18n` decoration goes before the blocking decoration when the subject does not already make the topic obvious: `**issue (security, blocking):**`.
-- Hedge each posted finding lightly, so it reads as a likely bug, not a verdict. Write the subject with "may" ("A close that lands during the upgrade may be dropped for good."), and say in one plain clause of the discussion what the claim rests on ("based on reading through the code and tweaking the tests a bit"). The headline line of the body takes the same hedge. A coverage finding is not a bug in today's code. Its subject is the guarantee, with the same light hedge: "Nothing currently pins that typed cards survive a click outside the modal." The hedge sets the tone only. Keep the trigger, the consequence, and any reproduction exact. The filter still decides what gets posted, and the hedge never lets through a finding that failed the filter.
+- Hedge each posted finding lightly, so it reads as a likely bug, not a verdict. Write the subject with "may" ("A close that lands during the upgrade may be dropped for good."), and say in one plain clause of the discussion what the claim rests on ("based on reading through the code and tweaking the tests a bit"). The headline line of the body takes the same hedge. A coverage finding is not a bug in today's code. Its subject is the guarantee, with the same light hedge: "Nothing currently pins that typed cards survive a click outside the modal." A `question` needs no hedge, because the question form already carries the doubt. The hedge sets the tone only. Keep the trigger, the consequence, and any reproduction exact. The filter still decides what gets posted, and the hedge never lets through a finding that failed the filter.
 ## Internals stay out
 
 Follow the internals rule in `~/.claude/rules/outside-pr-review.md`. The review contains findings about the code and nothing about itself. These parts are specific to a code review.
@@ -374,6 +392,7 @@ Any of these means stop and re-apply the filter or the voice rules:
 - A coverage comment that opens on the mutation ("If this line is deleted, all N tests still pass"). The author reads it as "why should I care that you broke it this way?"
 - A full-shape coverage comment with no likely edit a real person would make. It belongs in the short coverage-gap form.
 - A comment that opens with "Possible bug here:" or "Possible coverage gap:" instead of its Conventional Comments label line.
+- A `question` that the code, the tests, or a cheap probe could answer, that asks about purpose or organization, that carries a fix, or that is the fourth question in the review.
 - A label line whose label or decoration does not match the mapping table under Voice: a `blocking` decoration below `blocker` severity, an `issue` label on a coverage finding, or a missing `test` decoration on one.
 - A short coverage-gap comment that invents a future edit, frames the gap as a bug, covers code the pull request does not touch or depend on, or runs past three sentences.
 - Test counts or suite sizes ("all 1384 tests in 43 files") in a posted comment or body.

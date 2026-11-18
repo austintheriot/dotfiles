@@ -70,18 +70,18 @@ Every posted finding follows Conventional Comments (https://conventionalcomments
 | `issue` | A defect: something behaves other than intended, with a named trigger and consequence. |
 | `suggestion` | A concrete change with no defect in today's code: a coverage finding, a coverage gap, an alignment finding, or a change-level finding that names leftover or duplicated structure. |
 | `todo` | A small, necessary, mechanical change with an exact fix: a typo in user-visible text, a wrong string key, a missing entry in a list the change extends. |
+| `question` | A defect that is real only if one fact the author knows and the code does not show holds. The subject asks for that fact. Always `non-blocking`. The skill that posts it defines when a question qualifies. |
 
 Do not use the other labels:
 
 - `praise`: the Voice rules ban praise on another person's pull request. This is a deliberate departure from the Conventional Comments advice to leave one praise per review.
 - `nitpick`, `quibble`, `polish`: the filters drop cosmetic and preference findings.
-- `question`: the filters drop unresolved speculation. Post a finding, or post nothing.
 - `thought`, `note`, `chore`: the filters drop forward-looking notes and process notes.
 
 ### Decorations
 
 - **Every comment carries exactly one of `blocking` or `non-blocking`.** Be explicit, because readers in different repositories assume different defaults.
-- **`blocking` is only for an `issue` at the panel's `blocker` severity, or a Dev QA failure that breaks a listed Test Steps step outright.** Everything else is `non-blocking`. `suggestion` and `todo` are always `non-blocking`.
+- **`blocking` is only for an `issue` at the panel's `blocker` severity, or a Dev QA failure that breaks a listed Test Steps step outright.** Everything else is `non-blocking`. `suggestion`, `todo`, and `question` are always `non-blocking`.
 - **`blocking` is a recommendation to the human reviewer, not a merge decision.** The user reads it before submitting and can change it. The body still never says "before merge", "approve", or "requesting changes".
 - **Add at most one topic decoration, and only when the subject does not already make the topic obvious:** `security`, `test`, `ux`, `performance`, `a11y`, or `i18n`. Every coverage finding and coverage gap carries `test`. Example: `**suggestion (test, non-blocking):**`.
 - **A repository blocking marker goes before the label.** When the repository's `AGENTS.md` or `CLAUDE.md` defines its own marker for a comment that holds the merge, a `blocking` comment starts with that marker. Example, for a marker `Blocker:`: `Blocker: **issue (blocking):** subject`. A `non-blocking` comment never carries the marker.
@@ -324,7 +324,7 @@ Any of these means stop and re-read this file:
 - Any sentence describing how the post was produced.
 - A comment or section whose first clause names a kind of review rather than a result.
 - The words "consider", "might want to", "could be cleaner", "nit:", "worth a ticket" in the posted text.
-- A posted finding whose first line is not a Conventional Comments label line, or that uses a label other than `issue`, `suggestion`, or `todo`.
+- A posted finding whose first line is not a Conventional Comments label line, or that uses a label other than `issue`, `suggestion`, `todo`, or `question`.
 - A comment with no `blocking` or `non-blocking` decoration, or a `blocking` decoration on anything but a `blocker`-severity `issue` or a broken Test Steps step.
 - A contribution body or comment that carries an attribution line or zone headers.
 - A `draft-review create` run before approval, because that run uploads the images.

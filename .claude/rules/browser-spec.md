@@ -1,8 +1,12 @@
 ---
 paths:
-  - "**/*.{ts,tsx,js,jsx,mjs,cjs}"
+  - "**/*.{tsx,jsx}"
   - "**/*.{html,htm}"
   - "**/*.{vue,svelte}"
+  - "**/services/app/**/*.{ts,js,mjs}"
+  - "**/common-frontend/**/*.{ts,js,mjs}"
+  - "**/renderer/**/*.{ts,js,mjs}"
+  - "**/{web,client,frontend,browser,public,static}/**/*.{ts,js,mjs}"
 ---
 
 # Browser Spec / Browser Internals

@@ -68,7 +68,7 @@ Every posted finding follows Conventional Comments (https://conventionalcomments
 | Label | Use it for |
 |---|---|
 | `issue` | A defect: something behaves other than intended, with a named trigger and consequence. |
-| `suggestion` | A concrete change with no defect in today's code: a coverage finding, a coverage gap, an alignment finding, or a change-level finding that names leftover or duplicated structure. |
+| `suggestion` | A concrete change with no defect in today's code: a coverage finding, a coverage gap, an alignment finding, a change-level finding that names leftover or duplicated structure, or a design finding anchored on a precedent in the repository. |
 | `todo` | A small, necessary, mechanical change with an exact fix: a typo in user-visible text, a wrong string key, a missing entry in a list the change extends. |
 | `question` | A defect that is real only if one fact the author knows and the code does not show holds. The subject asks for that fact. Always `non-blocking`. The skill that posts it defines when a question qualifies. |
 

@@ -68,7 +68,9 @@ Follow `/expert-review`'s process for Stage 1 through Stage 6: fetch the change 
 Read `~/.claude/skills/expert-review/SKILL.md` for those stages rather than reimplementing them. Two amendments to the dispatch prompt:
 
 - Mode is always `diff`.
-- Add to each dispatch prompt: *"Findings will be posted publicly to the author of this change. Only findings that name a concrete trigger and a concrete consequence will survive synthesis. Report your full range as the panel contract defines it; the synthesis stage filters."*
+- Add to each dispatch prompt: *"Findings will be posted publicly to the author of this change. Two kinds of finding survive synthesis. A defect names a concrete trigger and a concrete consequence. A design finding names the mechanism the change uses (file:line), an alternative anchored in this repository (a file:line precedent, or a quoted rule from a repository doc or lint config), and a cost that already exists in this diff, such as a test that mocks IO only to reach a decision. Report your full range as the panel contract defines it, including `insight`; the synthesis stage filters."*
+- For `data-flow`, `fp-effects`, `oo-architecture`, `code-simplifier`, and `first-principles`, also add: *"Read each file the diff touches in full, and the direct callers of each changed function, before you judge the design. A design problem shows in how data moves across files, not in one hunk. Search the repository for code that does the same job, and read the repository's rule files and architecture docs."*
+- Dispatch `fp-effects` whenever the diff adds a function that both performs IO (network, storage, store reads, the clock, timers) and makes a decision from the result. Dispatch `data-flow` by the rules in `/expert-review`.
 
 Do not tell the subagents to self-filter for severity. They obey that literally and drop real bugs. The filter below is applied once, at synthesis, where the whole set is visible.
 
@@ -171,7 +173,7 @@ Apply this after synthesis, to the merged finding list.
 2. **A trigger.** The input, state, sequence, or timing that produces the defect, specific enough that the author could reproduce it.
 3. **A consequence.** What a user, an operator, or a downstream system experiences when the trigger fires.
 
-Write all three out for each candidate before deciding. A finding you cannot state in that form does not go in the review.
+Write all three out for each candidate before deciding. A finding you cannot state in that form does not go in the review. Design findings are the exception: they meet these three through their own bar (see design finding below), and are written out against that bar instead.
 
 **Everything else is dropped.** Dropped means absent from the posted artifact: not inline, not in the body, not a question (unless it meets the Questions rule), not a forward-looking note, not an aside, not a parenthetical. A finding removed from the inline set and then mentioned in the body has not been dropped. This is the most common way the filter fails.
 
@@ -219,9 +221,32 @@ Boundary defects from the pass need no convention count.
 - **The code does something other than its stated purpose.** The description or linked issue says one thing, and the lines in the diff do another, or carry an unrelated behavior change with no stated reason. Quote the claim and cite the lines.
 - **The change left structure behind.** Logic now exists in two places that must change together, or the change made a branch, parameter, or abstraction dead or constant. Cite both sides with file:line, and name what the next change in this area pays.
 
-A bare question ("why was this needed?", "could this be organized better?") is dropped. A reorganization the change does not depend on is dropped. A missing description with no other evidence is dropped: that is a process note, not a finding about the code.
+A bare question ("why was this needed?", "could this be organized better?") is dropped. A reorganization the change does not depend on is dropped, unless it meets the design-finding bar below. A missing description with no other evidence is dropped: that is a process note, not a finding about the code.
 
-Severity floor: `minor` (the panel scale's medium level). `blocker`, `major`, and `minor` findings can post. `nit` and `insight` are dropped as a class, whatever their confidence. A 95-confidence nit is still a nit. High confidence that something is cosmetic is not a reason to post it. The floor only admits a finding to the filter. A `minor` finding still needs the defect, the trigger, and the consequence above, so a style preference rated `minor` is still dropped.
+**A design finding meets those three through the shape of the change.** It says that the change uses the wrong mechanism: data moves through the wrong layer, IO is mixed into logic that a pure function could hold, state has the wrong owner or lifetime, or a dependency points the wrong way. The code can work today. The defect is the mechanism, and the cost must already exist in this pull request. A design finding is posted only when it names all three of these:
+
+1. **The mechanism the change uses,** cited at file:line in the diff. Example: "`syncNote` reads the store, calls `fetch`, and decides the merge in one function (`sync.ts:40-88`)."
+2. **The alternative, with an anchor.** The anchor is one of these:
+   - A precedent in this repository that does the same job the other way, cited at file:line. Example: "`importNote` in `import.ts:12` takes the remote payload as input and returns a plan, and its caller does the IO."
+   - A documented rule of the repository: a rule file, an `AGENTS.md` or `CLAUDE.md`, an architecture doc, or an enforced lint rule. Quote the rule and name the file.
+   A general principle with no anchor in this repository is not an anchor. "Functional core, imperative shell is better" is dropped. "The repository's `engineering-values.md` says to push side effects to system edges, and `importNote` does" is posted.
+3. **A cost that exists in this pull request now.** Examples:
+   - A test in the diff mocks `fetch`, a store, or the clock only to reach a decision that a pure function would take as input.
+   - A behavior in the diff has no test, because the mechanism makes the test need that much setup.
+   - The diff creates a second source of truth for one value, and names the two places.
+   - The diff adds a rule that two places must change together.
+   - A consumer reaches into its producer for a decision, and the diff adds a second consumer that copies the reach.
+   A cost that appears only "later", "as this grows", or "if someone adds X" is not a cost now. Drop the finding.
+
+Write the alternative as a sketch of the new call site or signature, a few lines at most. Do not write the full refactor.
+
+A design finding is judged by this bar, not by the severity floor below. The panel often rates design findings `insight`. That rating does not drop a design finding that meets the bar. A design finding still needs confidence 70 or higher and the verify step. A design finding whose anchor is a documented rule, and whose mechanism breaks that rule, is an `issue`. Every other design finding is a `suggestion`. Both are `non-blocking`.
+
+When the codebase itself already uses the mechanism widely, and only a documented rule says otherwise, post the finding only when the change adds a new instance of the mechanism. Say in the comment that the existing code does the same, so the author does not read it as a rule that only they must follow. When no documented rule says otherwise, the harmful-convention rule above applies, and the finding goes to the local summary.
+
+Post at most two design findings per review. Keep the ones with the largest cost in this pull request.
+
+Severity floor: `minor` (the panel scale's medium level). `blocker`, `major`, and `minor` findings can post. `nit` and `insight` are dropped as a class, whatever their confidence, except for design findings that meet the bar above. A 95-confidence nit is still a nit. High confidence that something is cosmetic is not a reason to post it. The floor only admits a finding to the filter. A `minor` finding still needs the defect, the trigger, and the consequence above, so a style preference rated `minor` is still dropped.
 
 Confidence floor for posting as `issue`, `suggestion`, or `todo`: 70. A finding below 70, or one whose reporter could not determine reachability, posts only as a question under the rule below. Otherwise it is dropped. Unresolved speculation posted to another person's pull request costs them time and costs the rest of the review its credibility.
 
@@ -250,7 +275,8 @@ Check these specifically, because they are where confident findings fail:
 
 - **Stated durations and windows.** A claimed lost-update window of "hundreds of milliseconds" that the code shows is one lock release is a different finding, and usually not one.
 - **Stated races between timers.** Two periodic jobs only race when their intervals and phases allow it. Read the actual values before accepting the race.
-- **Maintenance hazards dressed as defects.** "A future field would be dropped here" fails the defect test when every current call site is correct. Drop it.
+- **Maintenance hazards dressed as defects.** "A future field would be dropped here" fails the defect test when every current call site is correct. Drop it. A design finding is not a maintenance hazard when its cost is in the diff now. Check that cost: open the test that it says mocks IO, or the two places it says hold one value. When the cost is not on the lines, drop the finding.
+- **Design anchors.** Open the precedent at the cited file:line and confirm that it does the same job the other way. Open the cited rule and confirm that the quote is exact. A precedent that does a different job, or a rule that says something weaker, drops the finding.
 - **Author claims used as proof.** A finding the panel cleared because a comment or the PR description says the behavior is intended was not verified. Check the behavior against what users and callers need. The reverse also holds: a "does not match the description" finding survives only when the mismatch is on the lines.
 - **Agreement standing in for evidence.** Several agents that flag one line with one pattern label count as one view. When a blocker or major finding turns on behavior you can run cheaply, probe it before posting (call the function on the triggering input, or write a throwaway test), then revert. A probe that contradicts the finding drops it. A finding confirmed by a probe says so in the comment, as "based on running X with Y".
 
@@ -258,9 +284,9 @@ A finding whose trigger does not survive the re-read is dropped, whatever its se
 
 ### Worked example
 
-Given a panel that returned: a non-transactional token rotation (blocker, 91), a quota check inside a per-file loop with load-test numbers attached (major, 84), a cache entry that keeps a stale display name for up to one hour after a rename (minor, 78), a destructuring style preference (minor, 77), a naming inconsistency (nit, 88), trailing whitespace (nit, 95), a module-wide refactor suggestion (insight, 70), and a possible partial-write path that only happens if the mobile client retries the upload after a timeout, which the reporter could not determine (major, 52):
+Given a panel that returned: a non-transactional token rotation (blocker, 91), a quota check inside a per-file loop with load-test numbers attached (major, 84), a cache entry that keeps a stale display name for up to one hour after a rename (minor, 78), a destructuring style preference (minor, 77), a naming inconsistency (nit, 88), trailing whitespace (nit, 95), a module-wide refactor suggestion (insight, 70), a note that `syncNote` fetches, reads the store, and decides the merge in one function, so its new test mocks `fetch` and the store to check the merge rule, while `importNote` already takes the payload as input and returns a plan (insight, 76), a note that the whole sync module "would be cleaner as a functional core" with no precedent and no cost in the diff (insight, 72), and a possible partial-write path that only happens if the mobile client retries the upload after a timeout, which the reporter could not determine (major, 52):
 
-Four findings are posted: the token rotation as `issue (blocking)`, the quota loop and the stale display name as `issue (non-blocking)`, and the partial-write path as `question (non-blocking)`: "Does the mobile client retry this upload after a timeout?" The retry policy lives in another repository, so the author knows it and the diff does not show it. The other four appear nowhere in the review. The style preference clears the severity floor but names no defect. The refactor suggestion fails the filter too.
+Four findings are posted: the token rotation as `issue (blocking)`, the quota loop and the stale display name as `issue (non-blocking)`, and the partial-write path as `question (non-blocking)`: "Does the mobile client retry this upload after a timeout?" The retry policy lives in another repository, so the author knows it and the diff does not show it. The `syncNote` note posts as a design finding, `suggestion (non-blocking)`: it names the mechanism, a precedent at file:line, and a cost in the diff (the mocks in the new test). The other five appear nowhere in the review. The style preference clears the severity floor but names no defect. The refactor suggestion and the "would be cleaner" note are design opinions with no anchor and no cost in the diff.
 
 Given a test pass that returned: `refresh.ts` at 41% branch coverage (major, 88), no test for the rotation error path (major, 80), a suite that stays green when the expiry comparison flips from `<` to `<=` so an expired token is accepted for one more request (major, 86), and a new test that asserts `mockStore.set` was called rather than what was stored (major, 75):
 
@@ -293,6 +319,8 @@ Follow the voice rules in `~/.claude/rules/outside-pr-review.md`. One rule is sp
   | Alignment finding, or change-level finding about leftover or duplicated structure | `**suggestion (non-blocking):**` |
   | Change-level finding where the code does something other than its stated purpose | `**issue (non-blocking):**` |
   | Finding whose trigger depends on one fact only the author knows (see Questions) | `**question (non-blocking):**` |
+  | Design finding whose mechanism breaks a documented repository rule | `**issue (non-blocking):**` |
+  | Design finding anchored on a precedent in the repository | `**suggestion (non-blocking):**` |
 
   A `security`, `ux`, `performance`, `a11y`, or `i18n` decoration goes before the blocking decoration when the subject does not already make the topic obvious: `**issue (security, blocking):**`.
 - Hedge each posted finding lightly, so it reads as a likely bug, not a verdict. Write the subject with "may" ("A close that lands during the upgrade may be dropped for good."), and say in one plain clause of the discussion what the claim rests on ("based on reading through the code and tweaking the tests a bit"). The headline line of the body takes the same hedge. A coverage finding is not a bug in today's code. Its subject is the guarantee, with the same light hedge: "Nothing currently pins that typed cards survive a click outside the modal." A `question` needs no hedge, because the question form already carries the doubt. The hedge sets the tone only. Keep the trigger, the consequence, and any reproduction exact. The filter still decides what gets posted, and the hedge never lets through a finding that failed the filter.
@@ -333,6 +361,15 @@ Comment text is the label line, then the finding itself: what breaks, what trigg
 When the fix fits in a few lines and replaces lines the comment anchors to, write it as a GitHub `suggestion` block, so the author can apply it with one click. Check that the block replaces exactly the anchored lines and keeps their indentation. In a study of 22,326 AI review comments, comments that contained code were acted on 23.2% of the time, against 4.2% for comments without code (Sun et al., arXiv 2508.18771). When the fix spans other lines or files, describe it in one sentence instead.
 
 A change-level comment's subject is its evidence, not a question. Example: "**issue (non-blocking):** This call may now retry nine times on an upload timeout. The description says this adds retry for upload timeouts, and `withRetry` in `net/retry.ts:22` already wraps this call, so the two retry loops multiply."
+
+**A design comment has four parts, in this order:**
+
+1. **The subject:** the mechanism and its cost in this diff, in one sentence. "`syncNote` may be hard to test as written: its new test mocks `fetch` and the store only to check the merge rule."
+2. **The anchor:** the precedent at file:line, or the quoted rule and its file.
+3. **The sketch:** the new call site or signature, a few lines in a fenced code block. Not a `suggestion` block, because the change spans more than the anchored lines.
+4. **What the sketch buys:** one sentence naming the cost that goes away. "The merge rule then gets a plain input-output test with no mocks."
+
+When the existing code already uses the same mechanism, add one clause that says so.
 
 **A coverage comment is ordered by what the author cares about, not by how the gap was found:**
 
@@ -392,6 +429,8 @@ Any of these means stop and re-apply the filter or the voice rules:
 - A coverage comment that opens on the mutation ("If this line is deleted, all N tests still pass"). The author reads it as "why should I care that you broke it this way?"
 - A full-shape coverage comment with no likely edit a real person would make. It belongs in the short coverage-gap form.
 - A comment that opens with "Possible bug here:" or "Possible coverage gap:" instead of its Conventional Comments label line.
+- A design comment with no file:line precedent and no quoted repository rule, one whose cost appears only "later" or "as this grows", one that writes out the full refactor, or a third design comment in one review.
+- A design finding dropped because the panel rated it `insight`, when it met the design-finding bar.
 - A `question` that the code, the tests, or a cheap probe could answer, that asks about purpose or organization, that carries a fix, or that is the fourth question in the review.
 - A label line whose label or decoration does not match the mapping table under Voice: a `blocking` decoration below `blocker` severity, an `issue` label on a coverage finding, or a missing `test` decoration on one.
 - A short coverage-gap comment that invents a future edit, frames the gap as a bug, covers code the pull request does not touch or depend on, or runs past three sentences.

@@ -191,7 +191,7 @@ Coverage findings are not the maintenance hazards the verify step drops: the beh
 - **A feasible test is named,** under the same rule as other coverage findings.
 - **The panel rated the gap `minor` or higher.** A `nit` is still dropped.
 
-A coverage gap does not need the `major` severity floor or a likely edit. When a gap also has a likely edit, it is a full coverage finding and gets the full comment shape described under Inline comments.
+A coverage gap does not need a likely edit. When a gap also has a likely edit, it is a full coverage finding and gets the full comment shape described under Inline comments.
 
 Keep coverage gaps from burying the real findings. When the gaps outnumber the other posted comments, keep the ones a user meets most directly and drop the rest.
 
@@ -205,13 +205,13 @@ Percentages and line-coverage numbers are not findings. Neither is a missing tes
 - **The change departs from it** at a line in the diff.
 - **The cost is concrete.** "Inconsistent" is not a cost. "A `git grep -w userID` now misses this field" is.
 
-Alignment findings that meet those three take the lower floor described under Severity floor. They still need the confidence floor and the verify step. Post the count in the comment. The count is evidence about the code, and it makes the finding something other than a preference.
+Alignment findings that meet those three take the severity floor described below. They still need the confidence floor and the verify step. Post the count in the comment. The count is evidence about the code, and it makes the finding something other than a preference.
 
 A departure toward a better convention is still a departure. Post it as an alignment finding. Do not post it as an endorsement of the new pattern. A pull request that wants to change the project's convention has to change it everywhere, or say in its description that a migration is starting.
 
 Findings in the third class (the existing convention is itself harmful) are never posted on someone else's pull request. They are not about this change. Show them in the local summary under a separate line so the user can raise them elsewhere.
 
-Boundary defects from the pass need no convention count. They take the same lower floor as alignment findings.
+Boundary defects from the pass need no convention count.
 
 **A change-level finding meets those three through evidence about the change itself.** These answer the two questions human reviewers say AI review skips: "why was this needed?" (`first-principles`, necessity check) and "is there a better way to organize this now that the code has changed?" (`code-simplifier`, structure the change made obsolete). A change-level finding is posted only in one of these shapes:
 
@@ -219,11 +219,9 @@ Boundary defects from the pass need no convention count. They take the same lowe
 - **The code does something other than its stated purpose.** The description or linked issue says one thing, and the lines in the diff do another, or carry an unrelated behavior change with no stated reason. Quote the claim and cite the lines.
 - **The change left structure behind.** Logic now exists in two places that must change together, or the change made a branch, parameter, or abstraction dead or constant. Cite both sides with file:line, and name what the next change in this area pays.
 
-A bare question ("why was this needed?", "could this be organized better?") is dropped. A reorganization the change does not depend on is dropped. A missing description with no other evidence is dropped: that is a process note, not a finding about the code. Change-level findings take the same `minor` floor as alignment findings.
+A bare question ("why was this needed?", "could this be organized better?") is dropped. A reorganization the change does not depend on is dropped. A missing description with no other evidence is dropped: that is a process note, not a finding about the code.
 
-Severity floor: `blocker` and `major` only. `minor`, `nit`, and `insight` are dropped as a class, whatever their confidence.
-
-**Exception: findings from the structure and naming pass, and change-level findings, have a floor of `minor`** (the panel scale's medium level). `nit` and `insight` from the pass are still dropped. The lower floor applies only to findings those two agents report. A naming or placement finding from any other lens takes the normal floor. A 95-confidence nit is still a nit. High confidence that something is cosmetic is not a reason to post it.
+Severity floor: `minor` (the panel scale's medium level). `blocker`, `major`, and `minor` findings can post. `nit` and `insight` are dropped as a class, whatever their confidence. A 95-confidence nit is still a nit. High confidence that something is cosmetic is not a reason to post it. The floor only admits a finding to the filter. A `minor` finding still needs the defect, the trigger, and the consequence above, so a style preference rated `minor` is still dropped.
 
 Confidence floor for posting: 70. A finding whose body says the reporter could not determine reachability is dropped rather than posted as a question, at any severity. Unresolved speculation posted to another person's pull request costs them time and costs the rest of the review its credibility.
 
@@ -243,9 +241,9 @@ A finding whose trigger does not survive the re-read is dropped, whatever its se
 
 ### Worked example
 
-Given a panel that returned: a non-transactional token rotation (blocker, 91), a quota check inside a per-file loop with load-test numbers attached (major, 84), a destructuring style preference (minor, 77), a naming inconsistency (nit, 88), trailing whitespace (nit, 95), a module-wide refactor suggestion (insight, 70), and a possible partial-write path the reporter could not determine was reachable (major, 52):
+Given a panel that returned: a non-transactional token rotation (blocker, 91), a quota check inside a per-file loop with load-test numbers attached (major, 84), a cache entry that keeps a stale display name for up to one hour after a rename (minor, 78), a destructuring style preference (minor, 77), a naming inconsistency (nit, 88), trailing whitespace (nit, 95), a module-wide refactor suggestion (insight, 70), and a possible partial-write path the reporter could not determine was reachable (major, 52):
 
-Two findings are posted. The token rotation and the quota loop. The other five appear nowhere in the review, including the refactor suggestion and the unreachable-path question.
+Three findings are posted: the token rotation as `issue (blocking)`, and the quota loop and the stale display name as `issue (non-blocking)`. The other five appear nowhere in the review. The style preference clears the severity floor but names no defect. The refactor suggestion and the unreachable-path question fail the filter too.
 
 Given a test pass that returned: `refresh.ts` at 41% branch coverage (major, 88), no test for the rotation error path (major, 80), a suite that stays green when the expiry comparison flips from `<` to `<=` so an expired token is accepted for one more request (major, 86), and a new test that asserts `mockStore.set` was called rather than what was stored (major, 75):
 
@@ -267,7 +265,19 @@ After `add`, print the output of `draft-review show` in chat. It holds the whole
 
 Follow the voice rules in `~/.claude/rules/outside-pr-review.md`. One rule is specific to findings:
 
-- Hedge each posted finding lightly, so it reads as a likely bug, not a verdict. Open with "Possible bug here:", write the claim with "may" ("a close that lands during the upgrade may be dropped for good"), and say in one plain clause what the claim rests on ("based on reading through the code and tweaking the tests a bit"). The headline line of the body takes the same hedge. A coverage finding is not a bug in today's code, so it does not open with "Possible bug here:". It opens on the guarantee, with the same light hedge: "Nothing currently pins that typed cards survive a click outside the modal." A short coverage-gap comment opens with "Possible coverage gap:" instead. The hedge sets the tone only. Keep the trigger, the consequence, and any reproduction exact. The filter still decides what gets posted, and the hedge never lets through a finding that failed the filter.
+- Every posted finding uses the Conventional Comments format in the posture file. Map each finding to its label line:
+
+  | Finding | Label line |
+  |---|---|
+  | Defect at `blocker` severity | `**issue (blocking):**` |
+  | Defect at `major` or `minor` severity | `**issue (non-blocking):**` |
+  | Small mechanical defect with an exact fix | `**todo (non-blocking):**` |
+  | Coverage finding or coverage gap | `**suggestion (test, non-blocking):**` |
+  | Alignment finding, or change-level finding about leftover or duplicated structure | `**suggestion (non-blocking):**` |
+  | Change-level finding where the code does something other than its stated purpose | `**issue (non-blocking):**` |
+
+  A `security`, `ux`, `performance`, `a11y`, or `i18n` decoration goes before the blocking decoration when the subject does not already make the topic obvious: `**issue (security, blocking):**`.
+- Hedge each posted finding lightly, so it reads as a likely bug, not a verdict. Write the subject with "may" ("A close that lands during the upgrade may be dropped for good."), and say in one plain clause of the discussion what the claim rests on ("based on reading through the code and tweaking the tests a bit"). The headline line of the body takes the same hedge. A coverage finding is not a bug in today's code. Its subject is the guarantee, with the same light hedge: "Nothing currently pins that typed cards survive a click outside the modal." The hedge sets the tone only. Keep the trigger, the consequence, and any reproduction exact. The filter still decides what gets posted, and the hedge never lets through a finding that failed the filter.
 ## Internals stay out
 
 Follow the internals rule in `~/.claude/rules/outside-pr-review.md`. The review contains findings about the code and nothing about itself. These parts are specific to a code review.
@@ -286,7 +296,7 @@ The review body has exactly these parts, in this order. Add no zone headers and 
 
 1. **A headline verdict line.** One short sentence naming what the review found. Declarative, and phrased as an observation rather than a decision about the pull request's fate: "Two correctness problems, both in the token rotation path." Never "Requesting changes", "Approving", "LGTM", "Two things to fix before merge", or any other phrase that reads as a merge decision. The review is a comment; the body must not imply otherwise.
 2. **One paragraph in plain language.** What breaks and what it costs, for a reader who has not read the diff. Walk the mechanism in order: when X happens, Y does Z, so W results. Keep it to one paragraph.
-3. **A `<details>` block per unanchored finding.** Only findings that cleared the filter and have no changed line to attach to. Each block: `<summary>` with a short title, then the finding in the same what-breaks, what-triggers-it, what-it-costs order, then the fix in one sentence.
+3. **A `<details>` block per unanchored finding.** Only findings that cleared the filter and have no changed line to attach to. Each block: `<summary>` with the Conventional Comments label line and the subject (`<summary><b>issue (non-blocking):</b> subject</summary>`), then the finding in the same what-breaks, what-triggers-it, what-it-costs order, then the fix in one sentence.
 
 Nothing else goes in the body on a run that has findings. No coverage inventory, no list of what was examined, no summary of what looked fine, no closing offer, no restatement of the inline comments.
 
@@ -300,24 +310,24 @@ Attach to the closest changed line that relates to the issue. A finding about co
 
 Every inline comment is the comment text only. Add no attribution line, because `draft-review` adds it to every comment.
 
-Comment text is the finding itself: what breaks, what triggers it, what it costs, and the fix if it is short. No severity labels, no confidence numbers, no lens names. For a coverage finding, the fix is the test: name the file, the scenario it drives, and the assertion that fails when the behavior breaks.
+Comment text is the label line, then the finding itself: what breaks, what triggers it, what it costs, and the fix if it is short. The Conventional Comments label and decorations are the only classification in the text. No panel severity names (`major`, `minor`), no confidence numbers, no lens names. For a coverage finding, the fix is the test: name the file, the scenario it drives, and the assertion that fails when the behavior breaks.
 
 When the fix fits in a few lines and replaces lines the comment anchors to, write it as a GitHub `suggestion` block, so the author can apply it with one click. Check that the block replaces exactly the anchored lines and keeps their indentation. In a study of 22,326 AI review comments, comments that contained code were acted on 23.2% of the time, against 4.2% for comments without code (Sun et al., arXiv 2508.18771). When the fix spans other lines or files, describe it in one sentence instead.
 
-A change-level comment opens on its evidence, not on a question, and does not open with "Possible bug here:". Example: "The description says this adds retry for upload timeouts, and `withRetry` in `net/retry.ts:22` already wraps this call, so a timeout now retries nine times."
+A change-level comment's subject is its evidence, not a question. Example: "**issue (non-blocking):** This call may now retry nine times on an upload timeout. The description says this adds retry for upload timeouts, and `withRetry` in `net/retry.ts:22` already wraps this call, so the two retry loops multiply."
 
 **A coverage comment is ordered by what the author cares about, not by how the gap was found:**
 
-1. **The guarantee.** One sentence on what a user or downstream system relies on this line for, in their terms: "Typed cards survive a stray click outside the modal." Not "removing `onInteractOutside` leaves the suite green."
+1. **The guarantee.** The subject after the `**suggestion (test, non-blocking):**` label: one sentence on what a user or downstream system relies on this line for, in their terms: "Typed cards survive a stray click outside the modal." Not "removing `onInteractOutside` leaves the suite green."
 2. **The likely edit.** The plausible refactor, feature, or cleanup that would break the guarantee, and why it would look safe to the person making it: "this prop looks like a duplicate of `onEscapeKeyDown`, and nothing tells the next person why both are there."
 3. **The evidence.** At most one clause, after the first two: "No current test fails with it removed." Leave out test counts, suite sizes, and a list of every mutation you tried.
 4. **The test.** The file, the scenario, and the failing assertion.
 
 Use one guarantee per comment. If several mutants protect one guarantee, merge them into one comment that names the guarantee once. Do not list the mutants.
 
-**A coverage gap with no likely edit gets a short comment:** two or three sentences anchored to the line it covers. It opens with "Possible coverage gap:", names the untested case in user terms, and names the test that would cover it. It has no likely-edit story, no evidence clause, and no bug framing.
+**A coverage gap with no likely edit gets a short comment:** two or three sentences anchored to the line it covers. It opens with the `**suggestion (test, non-blocking):**` label, names the untested case in user terms, and names the test that would cover it. It has no likely-edit story, no evidence clause, and no bug framing.
 
-> Possible coverage gap: no test pastes text into the dialog and then presses Escape, so nothing checks that the pasted text survives it. A case next to the existing "stays open on Escape" test would cover it.
+> **suggestion (test, non-blocking):** No test pastes text into the dialog and then presses Escape, so nothing checks that the pasted text survives it. A case next to the existing "stays open on Escape" test would cover it.
 
 When several gaps anchor to the same line, merge them into one short comment with one sentence per case.
 
@@ -362,8 +372,10 @@ Any of these means stop and re-apply the filter or the voice rules:
 - A posted finding that stops at "this is untested" without naming the behavior that ships wrong.
 - A posted coverage finding that does not name the test to add (file, scenario, failing assertion), or that names a test no harness could realistically run.
 - A coverage comment that opens on the mutation ("If this line is deleted, all N tests still pass"). The author reads it as "why should I care that you broke it this way?"
-- A full-shape coverage comment with no likely edit a real person would make. It belongs in the short "Possible coverage gap:" form.
-- A "Possible coverage gap:" comment that invents a future edit, frames the gap as a bug, covers code the pull request does not touch or depend on, or runs past three sentences.
+- A full-shape coverage comment with no likely edit a real person would make. It belongs in the short coverage-gap form.
+- A comment that opens with "Possible bug here:" or "Possible coverage gap:" instead of its Conventional Comments label line.
+- A label line whose label or decoration does not match the mapping table under Voice: a `blocking` decoration below `blocker` severity, an `issue` label on a coverage finding, or a missing `test` decoration on one.
+- A short coverage-gap comment that invents a future edit, frames the gap as a bug, covers code the pull request does not touch or depend on, or runs past three sentences.
 - Test counts or suite sizes ("all 1384 tests in 43 files") in a posted comment or body.
 - A coverage percentage, a line-coverage number, or a coverage-tool name in the posted text.
 - Test findings grouped together, posted after the others, or surfaced in a second message.

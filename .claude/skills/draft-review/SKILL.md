@@ -147,6 +147,8 @@ A round-two file can be absent, name another head, or fail `add`. An `add` that 
 
 Run `draft-review show --pr <n> --head <head>`. Print the whole output in chat.
 
+Read each inline comment and each finding `<summary>` in the output. Each one opens with a Conventional Comments label line, as the posture file defines it. A trace comment from round two follows the same rule. When one does not, send it back to the agent that wrote the file with SendMessage, then run `add` and `show` again.
+
 The user's instructions or the repository's `CLAUDE.md` can define an attribution line. When one does, and the `show` output has no attribution line, stop. Tell the user to set `attribution` in the `draft-review` config.
 
 Ask one question: "Create the pending review?" Wait for the answer.
@@ -210,3 +212,4 @@ Any of these means stop and re-read the rule it breaks:
 - A pending review by the user that `draft-review` did not create, and the agents start anyway.
 - A contribution for a head other than the head from step 1, and the run continues to `show`.
 - Round one starts before `draft-review clear` runs for the head.
+- The question is asked while a posted finding has no Conventional Comments label line.

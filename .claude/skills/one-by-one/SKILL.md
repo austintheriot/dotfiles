@@ -26,6 +26,13 @@ This skill is the explicit invocation of the user's preference for item-by-item 
    - After the ELI5 line, add at most one short line on the tradeoff or your opinion, when that line changes the decision. Leave out anything else. The user picks `more-info` or `discuss` for depth.
    - Offer decision options: `action-now`, `defer`, `modify`, `drop`, `more-info`, `discuss`. Tailor the option labels and descriptions to the item where it helps -- e.g., for a review finding, `fix`, `defer`, `wontfix`, `discuss` may read more naturally. The user can always type a free-form response instead of picking; flag this implicitly by keeping option count small and option text specific.
    - When one option is clearly the right call, put it first and append ` (Recommended)` to its label. Give the reason in the option description, in one short clause. When the options are a real toss-up, or the choice depends on a preference only the user holds, mark nothing. A false recommendation is worse than none. Never mark `more-info` or `discuss` as recommended. The recommendation is not a mid-walk synthesis: it is about this item only.
+   - **When the item is feedback from someone else** (a PR reviewer, a review bot, a QA tester, a teammate in a thread), the question text has five parts, in this order:
+     1. **Who:** the reviewer's name or login.
+     2. **Their words:** quote the comment verbatim in quotation marks. Trim to the sentences that carry the ask. Never paraphrase in place of the quote.
+     3. **Link:** the bare URL to the comment (`#discussion_r<id>`, `#issuecomment-<id>`, or `#pullrequestreview-<id>`). Leave it out only when no URL exists, and say so.
+     4. **ELI5:** what the item is and why it matters, as above.
+     5. **The ask:** the decision you need, as one question.
+     The opinion line and the `(Recommended)` rules still apply after the ELI5.
    - Record the decision in a running tally (in your head / in a TaskList if it helps).
    - Move to the next item once the current one is resolved, either by their pick or by their free-form answer indicating they're done.
 

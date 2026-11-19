@@ -91,6 +91,25 @@ An effect that must react once to "X finished" reads a marker that stays set aft
 
 ---
 
+## Change tracking that every writer must remember
+
+A value or a "something changed" signal stays correct only if every code path that writes the source data also updates it by hand. The compiler checks none of these call sites. The next writer that forgets one gives a wrong or stale UI with no error.
+
+**Common shapes**:
+- *Derived value kept in step by hand*: a count, total, or flag (`unreadCount`, `hasSelection`, `isDirty`) is stored next to the data it summarizes. Each reducer case, mutation, or handler that touches the data adjusts it. A new action that adds, removes, or edits an item and forgets the adjustment makes the count disagree with the list.
+- *Manual invalidation*: a write must fire a signal so that a cache, a memoized view, or a renderer picks up the change. The signal is a version counter, dirty flag, revision number, `notify()` / `markDirty()` / `invalidate()` call, or "changed" event. One missed call leaves the old pixels or the old cached result on screen until something unrelated forces a refresh. Canvas, tile, layout, and text-measurement caches are common homes for this shape.
+
+**Defenses**:
+- Compute the derived value from the source in one place (a selector, a memo, a getter) instead of storing it. Store it only when a measured cost requires it, and then update it in exactly one function that every write goes through.
+- Let the framework or the data structure see the write. Route every mutation through one function that both writes and invalidates. Or key the cache on the data itself (an immutable reference, a content hash), so a new value is a cache miss.
+- When neither is possible, add a test that applies every write action to a populated state. The test asserts that the derived value or the invalidated output equals a fresh computation from the source.
+
+**Why tests miss it**: tests check the writer they were written for. The defect appears in a writer added later, and that writer's test checks the list, not the count or the pixels.
+
+**Review heuristic**: for each stored value that other state can compute, and for each manual invalidation call, find every writer of the source data. Count how many update the derived value or fire the invalidation. A writer in the diff that does not is a finding: name that writer as the trigger and the stale value as the consequence. A diff can add a new stored derived value or a new manual invalidation scheme where reading the source directly works. That is a design finding.
+
+---
+
 ## Null and optionality bugs
 
 The billion-dollar mistake. `null` / `nil` / `None` / `undefined` represents "absence," and code that doesn't distinguish "this field is meaningfully absent" from "I forgot to set this" produces NullPointerException, segfault, or silent wrong behavior.

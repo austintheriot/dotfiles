@@ -12,7 +12,7 @@ const afterCreate = (requestedBodies: string[], readBack: ReadBack) =>
 describe('movedHeadRefusal', () => {
   test('refuses when the pull request head is not the head of the run, and names the new head', () => {
     expect(movedHeadRefusal(HEAD, 'c'.repeat(40))).toBe(
-      `the pull request head moved to ccccccc, and this run is for head ${HEAD.slice(0, 7)}. draft-review uploaded nothing and changed nothing on GitHub. Start the run again on the new head.`
+      `the pull request head moved to ccccccc, and this run is for head ${HEAD.slice(0, 7)}. draft-review uploaded nothing and changed nothing on GitHub. Re-check the contributions against the new head, write them for that head, and add them again.`
     )
   })
 

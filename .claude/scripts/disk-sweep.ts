@@ -22,6 +22,7 @@ import { join } from "node:path";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const GIB = 1024 ** 3;
+const TOOL_TIMEOUT_MS = 10 * 60 * 1000;
 
 export interface IPolicy {
   worktreeIdleDays: number;
@@ -166,9 +167,9 @@ interface IRun {
   err: string;
 }
 
-function run(cmd: string[], cwd?: string): IRun {
+function run(cmd: string[], cwd?: string, timeoutMs?: number): IRun {
   try {
-    const proc = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
+    const proc = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
     return { code: proc.exitCode ?? 1, out: proc.stdout.toString().trim(), err: proc.stderr.toString().trim() };
   } catch (error) {
     return { code: 127, out: "", err: `${cmd[0]}: ${error instanceof Error ? error.message : String(error)}` };
@@ -376,7 +377,7 @@ function toolPass(report: IReport): void {
       report.lines.push(`tools: would run ${command.join(" ")}`);
       continue;
     }
-    const result = run(command);
+    const result = run(command, undefined, TOOL_TIMEOUT_MS);
     report.lines.push(`tools: ${command.join(" ")} -> exit ${result.code}${result.code === 0 ? "" : `: ${result.err.split("\n")[0]}`}`);
   }
 }

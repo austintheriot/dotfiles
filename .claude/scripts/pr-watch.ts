@@ -162,31 +162,26 @@ function gitPathExists(worktree: string, name: string): boolean {
   return existsSync(path.startsWith("/") ? path : join(worktree, path));
 }
 
-function captureFreshSnapshot(options: {
-  repo: string;
-  pr: string;
+export type GitState = Omit<IFreshSnapshot, "prState" | "dailyDue">;
+
+export function captureGitState(options: {
   worktree: string;
   branch: string;
   remote: string;
   trunk: string;
   layers: string[];
-  dailyDue: boolean;
-}): IFreshSnapshot {
-  const prState = fetchPrState(options.repo, options.pr);
-  const base: IFreshSnapshot = {
-    prState,
+}): GitState {
+  const blocked: GitState = {
     branchOk: false,
     operationInProgress: false,
     dirty: false,
     trunkInBottom: true,
     bottomMerge: "clean",
     layersMissingParent: [],
-    dailyDue: options.dailyDue,
   };
-  if (prState !== "OPEN") return base;
-  if (!existsSync(options.worktree)) return base;
+  if (!existsSync(options.worktree)) return blocked;
   const current = run(["git", "branch", "--show-current"], options.worktree).stdout.trim();
-  if (current !== options.branch) return base;
+  if (current !== options.branch) return blocked;
 
   const operationInProgress = ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD"].some((name) =>
     gitPathExists(options.worktree, name),
@@ -206,10 +201,36 @@ function captureFreshSnapshot(options: {
   const layersMissingParent = options.layers.filter(
     (layer, index) => index > 0 && !isAncestor(options.worktree, layerRefs[index - 1], layerRefs[index]),
   );
-  return { ...base, branchOk: true, operationInProgress, dirty, trunkInBottom, bottomMerge, layersMissingParent };
+  return { branchOk: true, operationInProgress, dirty, trunkInBottom, bottomMerge, layersMissingParent };
 }
 
-const stateDir = join(homedir(), ".cache", "pr-watch");
+function captureFreshSnapshot(options: {
+  repo: string;
+  pr: string;
+  worktree: string;
+  branch: string;
+  remote: string;
+  trunk: string;
+  layers: string[];
+  dailyDue: boolean;
+}): IFreshSnapshot {
+  const prState = fetchPrState(options.repo, options.pr);
+  if (prState !== "OPEN") {
+    return {
+      prState,
+      dailyDue: options.dailyDue,
+      branchOk: false,
+      operationInProgress: false,
+      dirty: false,
+      trunkInBottom: true,
+      bottomMerge: "clean",
+      layersMissingParent: [],
+    };
+  }
+  return { prState, dailyDue: options.dailyDue, ...captureGitState(options) };
+}
+
+const stateDir = process.env.PR_WATCH_STATE_DIR ?? join(homedir(), ".cache", "pr-watch");
 
 function pidfilePath(repo: string, pr: string, kind: string): string {
   return join(stateDir, `${repo.replace("/", "-")}-${pr}-${kind}.json`);

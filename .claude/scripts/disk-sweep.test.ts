@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
+  decideCleanup,
   decideDerivedData,
   decideSchedule,
   decideTurboEntry,
   decideWorktree,
+  needsAttention,
   parseWorktreeList,
   policyFor,
   type IWorktreeFacts,
@@ -191,5 +193,37 @@ describe("parseWorktreeList", () => {
       { path: "/wt/two", head: "def456", branch: null, locked: true, prunable: false },
       { path: "/tmp/gone", head: "999999", branch: null, locked: false, prunable: true },
     ]);
+  });
+});
+
+describe("decideCleanup", () => {
+  test("is ready when the pull request merged at this head and the tree is clean", () => {
+    expect(decideCleanup(worktree({ idleDays: 0, inUse: true }))).toEqual({ ready: true, blockers: [] });
+  });
+
+  test("lists every blocker, not only the first", () => {
+    const facts = worktree({ dirty: true, locked: true, head: "def456", headOnRemote: false });
+    expect(decideCleanup(facts)).toEqual({ ready: false, blockers: ["locked", "dirty", "unpushed"] });
+  });
+
+  test("blocks on an open pull request", () => {
+    expect(decideCleanup(worktree({ pr: { state: "OPEN", headOid: "abc123" } })).blockers).toEqual(["pr-open"]);
+  });
+
+  test("accepts a pushed head with no pull request", () => {
+    expect(decideCleanup(worktree({ pr: undefined, branch: null }))).toEqual({ ready: true, blockers: [] });
+  });
+});
+
+describe("needsAttention", () => {
+  test("flags a merged worktree that the sweep kept for leftover files or unpushed commits", () => {
+    expect(needsAttention(worktree({ dirty: true }), { remove: false, reason: "dirty" })).toBe(true);
+    expect(needsAttention(worktree({ head: "x", headOnRemote: false }), { remove: false, reason: "unpushed" })).toBe(true);
+  });
+
+  test("ignores worktrees with an open or no pull request, and ones the sweep removes", () => {
+    expect(needsAttention(worktree({ dirty: true, pr: undefined }), { remove: false, reason: "dirty" })).toBe(false);
+    expect(needsAttention(worktree(), { remove: true, reason: "pr-merged" })).toBe(false);
+    expect(needsAttention(worktree({ idleDays: 0 }), { remove: false, reason: "recent" })).toBe(false);
   });
 });

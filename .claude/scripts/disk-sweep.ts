@@ -4,6 +4,8 @@
  *
  *   disk-sweep plan [--repo PATH]... [--low-space-gb N] [--low-space]   print every decision, change nothing
  *   disk-sweep run  [--repo PATH]... [--low-space-gb N] [--force]       the launchd entry point
+ *   disk-sweep inspect --worktree PATH    after a merge: blockers, leftover files, unpushed commits
+ *   disk-sweep remove  --worktree PATH    remove it and its DerivedData; exit 1 when blocked
  *
  * Without --repo, the repositories come from ~/.claude/local/disk-sweep.repos, one path per line.
  *
@@ -94,6 +96,26 @@ export function decideWorktree(facts: IWorktreeFacts, policy: IPolicy): IVerdict
   if (!facts.headOnRemote) return { remove: false, reason: "unpushed" };
   if (facts.idleDays < policy.pushedIdleDays) return { remove: false, reason: "recent" };
   return { remove: true, reason: "pushed-stale" };
+}
+
+export interface ICleanupDecision {
+  ready: boolean;
+  blockers: Array<"locked" | "dirty" | "pr-open" | "unpushed">;
+}
+
+export function decideCleanup(facts: IWorktreeFacts): ICleanupDecision {
+  const mergedAtHead = facts.pr !== undefined && facts.pr.state !== "OPEN" && facts.pr.headOid === facts.head;
+  const blockers: ICleanupDecision["blockers"] = [];
+  if (facts.locked) blockers.push("locked");
+  if (facts.dirty) blockers.push("dirty");
+  if (facts.pr?.state === "OPEN") blockers.push("pr-open");
+  if (!mergedAtHead && !facts.headOnRemote) blockers.push("unpushed");
+  return { ready: blockers.length === 0, blockers };
+}
+
+export function needsAttention(facts: IWorktreeFacts, verdict: IVerdict<WorktreeReason>): boolean {
+  const finished = facts.pr?.state === "MERGED" || facts.pr?.state === "CLOSED";
+  return finished && !verdict.remove && (verdict.reason === "dirty" || verdict.reason === "unpushed");
 }
 
 export interface IDerivedDataFacts {
@@ -312,7 +334,7 @@ function act(report: IReport, label: string, verdict: IVerdict<string>, remove: 
   report.lines.push(failure ? `  failed  ${verdict.reason.padEnd(12)} ${label}: ${failure}` : `  removed ${verdict.reason.padEnd(12)} ${label}`);
 }
 
-function worktreePass(repo: string, policy: IPolicy, report: IReport): string[] {
+function worktreePass(repo: string, policy: IPolicy, report: IReport, attention: string[]): string[] {
   const listing = run(["git", "-C", repo, "worktree", "list", "--porcelain"]);
   if (listing.code !== 0) {
     report.lines.push(`worktrees: git worktree list failed: ${listing.err}`);
@@ -325,7 +347,9 @@ function worktreePass(repo: string, policy: IPolicy, report: IReport): string[] 
   report.lines.push(`worktrees in ${repo} (${entries.length}):`);
   for (const entry of entries) {
     const facts = gatherWorktree(entry, cwds, slug, now);
-    act(report, entry.path, decideWorktree(facts, policy), () => {
+    const verdict = decideWorktree(facts, policy);
+    if (needsAttention(facts, verdict)) attention.push(`${entry.path} (pr ${facts.pr?.state.toLowerCase()}, ${verdict.reason})`);
+    act(report, entry.path, verdict, () => {
       const result = run(["git", "-C", repo, "worktree", "remove", entry.path]);
       return result.code === 0 ? undefined : result.err.split("\n")[0];
     });
@@ -405,10 +429,85 @@ function configuredRepos(): string[] {
   }
 }
 
+function inspectWorktree(path: string): { facts: IWorktreeFacts; decision: ICleanupDecision; commonDir: string } | string {
+  if (!existsSync(path)) return `no such worktree: ${path}`;
+  const top = run(["git", "rev-parse", "--show-toplevel"], path).out;
+  const commonDir = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], path).out;
+  if (!top || !commonDir) return `not a git worktree: ${path}`;
+  const entry = parseWorktreeList(run(["git", "-C", commonDir, "worktree", "list", "--porcelain"]).out).find(
+    (candidate) => candidate.path === top,
+  );
+  if (!entry) return `not listed by git worktree list: ${top}`;
+  if (!isManagedWorktree(entry.path)) return `not managed (a reused checkout, nothing to remove): ${entry.path}`;
+  const facts = gatherWorktree(entry, [], repoSlug(commonDir), Date.now());
+  return { facts, decision: decideCleanup(facts), commonDir };
+}
+
+function derivedDataFor(worktree: string): string[] {
+  const root = join(homedir(), "Library", "Developer", "Xcode", "DerivedData");
+  return listDirs(root).filter((dir) => {
+    const workspace = plistValue(join(dir, "info.plist"), "WorkspacePath");
+    return workspace !== undefined && isInside(workspace, worktree);
+  });
+}
+
+function inspectCommand(path: string): number {
+  const inspected = inspectWorktree(path);
+  if (typeof inspected === "string") {
+    console.log(inspected);
+    return 0;
+  }
+  const { facts, decision } = inspected;
+  const lines = [
+    `worktree: ${facts.path}`,
+    `branch: ${facts.branch ?? "(detached)"}  pr: ${facts.pr ? `${facts.pr.state} ${facts.pr.headOid.slice(0, 10)}` : "none"}`,
+    `ready: ${decision.ready ? "yes" : `no (${decision.blockers.join(", ")})`}`,
+  ];
+  const leftovers = run(["git", "--no-optional-locks", "status", "--porcelain"], facts.path).out;
+  if (leftovers) lines.push("leftover files:", ...leftovers.split("\n").map((line) => `  ${line}`));
+  if (decision.blockers.includes("unpushed")) {
+    const commits = run(["git", "log", "--oneline", "HEAD", "--not", "--remotes"], facts.path).out;
+    lines.push("unpushed commits:", ...commits.split("\n").map((line) => `  ${line}`));
+  }
+  for (const dir of derivedDataFor(facts.path)) lines.push(`DerivedData: ${dir}`);
+  if (decision.ready) lines.push(`next: bun ~/.claude/scripts/disk-sweep.ts remove --worktree ${facts.path}`);
+  console.log(lines.join("\n"));
+  return 0;
+}
+
+function removeCommand(path: string): number {
+  const inspected = inspectWorktree(path);
+  if (typeof inspected === "string") {
+    console.log(inspected);
+    return 1;
+  }
+  const { facts, decision, commonDir } = inspected;
+  if (!decision.ready) {
+    console.log(`blocked: ${decision.blockers.join(", ")}: ${facts.path}`);
+    return 1;
+  }
+  const derivedData = derivedDataFor(facts.path);
+  const result = run(["git", "-C", commonDir, "worktree", "remove", facts.path]);
+  if (result.code !== 0) {
+    console.log(`git worktree remove failed: ${result.err.split("\n")[0]}`);
+    return 2;
+  }
+  for (const dir of derivedData) rmSync(dir, { recursive: true, force: true });
+  console.log([`removed ${facts.path}`, ...derivedData.map((dir) => `removed ${dir}`)].join("\n"));
+  return 0;
+}
+
 function main(argv: string[]): number {
   const [command, ...args] = argv;
+  const worktreeFlag = flag(args, "worktree");
+  if ((command === "inspect" || command === "remove") && worktreeFlag) {
+    return command === "inspect" ? inspectCommand(worktreeFlag) : removeCommand(worktreeFlag);
+  }
   if (command !== "plan" && command !== "run") {
-    console.error("usage: disk-sweep plan|run [--repo PATH] [--low-space-gb N] [--low-space] [--force]");
+    console.error(
+      "usage: disk-sweep plan|run [--repo PATH]... [--low-space-gb N] [--low-space] [--force]\n" +
+        "       disk-sweep inspect|remove --worktree PATH",
+    );
     return 4;
   }
   const cliRepos = flags(args, "repo");
@@ -435,9 +534,10 @@ function main(argv: string[]): number {
   report.lines.push(
     `disk-sweep ${command} ${now.toISOString()}: ${(before / GIB).toFixed(1)} GB free, ${schedule.lowSpace ? "low-space" : "normal"} policy`,
   );
+  const attention: string[] = [];
   const worktrees = repos.flatMap((repo) =>
     schedule.worktrees
-      ? worktreePass(repo, policy, report)
+      ? worktreePass(repo, policy, report, attention)
       : parseWorktreeList(run(["git", "-C", repo, "worktree", "list", "--porcelain"]).out).map((entry) => entry.path),
   );
   if (schedule.daily || schedule.worktrees) {
@@ -446,6 +546,7 @@ function main(argv: string[]): number {
   }
   if (schedule.daily) toolPass(report);
 
+  for (const line of attention) report.lines.push(`needs you: ${line}`);
   const after = freeBytes(homedir());
   report.lines.push(`done: ${(after / GIB).toFixed(1)} GB free (${((after - before) / GIB).toFixed(1)} GB reclaimed)`);
   console.log(report.lines.join("\n"));
@@ -455,6 +556,9 @@ function main(argv: string[]): number {
       lastDaily: schedule.daily ? now.toISOString() : state.lastDaily,
       lastWorktrees: schedule.worktrees ? now.toISOString() : state.lastWorktrees,
     });
+    if (attention.length > 0) {
+      notify(`${attention.length} finished worktrees kept for leftover files or unpushed commits. Run: bun ~/.claude/scripts/disk-sweep.ts plan`);
+    }
     if (after < lowSpaceBytes) notify(`Only ${(after / GIB).toFixed(0)} GB free after cleanup. Run: bun ~/.claude/scripts/disk-sweep.ts plan`);
   }
   return 0;

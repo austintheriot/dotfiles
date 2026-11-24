@@ -86,6 +86,8 @@ beforeEach(() => {
   ].join("\n");
   writeFileSync(join(bin, "gh"), fakeGh);
   writeFileSync(join(bin, "xcrun"), "#!/bin/sh\nexit 0\n");
+  writeFileSync(join(bin, "osascript"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(bin, "osascript"), 0o755);
   chmodSync(join(bin, "gh"), 0o755);
   chmodSync(join(bin, "xcrun"), 0o755);
 });
@@ -177,5 +179,62 @@ describe("disk-sweep DerivedData pass", () => {
     expect(existsSync(idle)).toBe(false);
     expect(existsSync(active)).toBe(true);
     expect(existsSync(shared)).toBe(true);
+  });
+});
+
+describe("disk-sweep inspect and remove", () => {
+  function cli(args: string[], prs: Record<string, string>) {
+    return sweep(args, prs);
+  }
+
+  test("removes a merged worktree and the DerivedData that points into it", () => {
+    const merged = addWorktree("done", "at/done");
+    const head = commitAndPush(merged, "at/done");
+    const dd = join(home, "Library", "Developer", "Xcode", "DerivedData", "App-ddd");
+    mkdirSync(dd, { recursive: true });
+    writeFileSync(
+      join(dd, "info.plist"),
+      `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>WorkspacePath</key><string>${merged}/ios/App.xcodeproj</string></dict></plist>`,
+    );
+    const prs = { "at/done": `MERGED ${head}` };
+
+    const inspected = cli(["inspect", "--worktree", merged], prs);
+    expect(inspected.out).toContain("ready: yes");
+    expect(inspected.out).toContain(`DerivedData: ${dd}`);
+
+    const removed = cli(["remove", "--worktree", merged], prs);
+    expect(removed.code).toBe(0);
+    expect(existsSync(merged)).toBe(false);
+    expect(existsSync(dd)).toBe(false);
+  });
+
+  test("refuses a worktree with leftover files and lists them", () => {
+    const merged = addWorktree("leftovers", "at/leftovers");
+    const head = commitAndPush(merged, "at/leftovers");
+    writeFileSync(join(merged, "results.json"), "{}\n");
+    const prs = { "at/leftovers": `MERGED ${head}` };
+
+    expect(cli(["inspect", "--worktree", merged], prs).out).toContain("?? results.json");
+    const removed = cli(["remove", "--worktree", merged], prs);
+    expect(removed.code).toBe(1);
+    expect(removed.out).toContain("blocked: dirty");
+    expect(existsSync(join(merged, "results.json"))).toBe(true);
+  });
+
+  test("never removes a hand-made checkout", () => {
+    const handMade = addWorktree("3", "at/three", false);
+    const head = commitAndPush(handMade, "at/three");
+    const removed = cli(["remove", "--worktree", handMade], { "at/three": `MERGED ${head}` });
+    expect(removed.code).toBe(1);
+    expect(existsSync(handMade)).toBe(true);
+  });
+
+  test("the scheduled run names a merged worktree it kept for leftover files", () => {
+    const merged = addWorktree("stuck", "at/stuck");
+    const head = commitAndPush(merged, "at/stuck");
+    writeFileSync(join(merged, "scratch.txt"), "x\n");
+    ageGitDir(merged, 10);
+    const result = sweep(["run", "--force"], { "at/stuck": `MERGED ${head}` });
+    expect(result.out).toContain(`needs you: ${merged} (pr merged, dirty)`);
   });
 });

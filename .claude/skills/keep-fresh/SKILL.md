@@ -83,7 +83,7 @@ When the watcher exits, read its output. The first line is `pr-watch fresh <repo
 | Reason | Action |
 |---|---|
 | `conflicts`, `daily`, `needs-merge` | Run the `next:` command (a tick), then arm again, unless the tick handed back with "do not arm the watcher again" (3a step 1, 3c step 4, Important). |
-| `closed` | Run the tick. Its 3a step 1 reports and ends. Do not arm again. |
+| `closed` | Run the tick. Its 3a step 1 reports, runs Step 6, and ends. Do not arm again. |
 | `worktree` | Notify `attention` once (3a step 2), then arm again with `--quiet-worktree`. |
 | `expired` | The 7-day cap ran out. Tell the user, and run `/keep-fresh` again to renew. |
 | `error` | A `git merge-tree` error, or three polls in a row that failed. Arm again once. When the next watcher also ends in `error`, report the error lines and stop. |
@@ -123,7 +123,7 @@ Most ticks find no work. The watcher absorbs most of them, so they never reach t
 
 ### 3a: Preconditions
 
-1. **PR state.** `gh pr view <PR> --json state,baseRefName`. When the state is `MERGED` or `CLOSED`, report and end. Do not arm the watcher again. When the base changed (a parent PR of a stack merged and the PR was retargeted), use the new base from now on. In a stack, a merged or closed tip ends the watch. A closed layer, or a merged layer above an open one, breaks the chain: do not arm the watcher again, and notify `attention`.
+1. **PR state.** `gh pr view <PR> --json state,baseRefName`. When the state is `MERGED` or `CLOSED`, report, run Step 6, and end. Do not arm the watcher again. When the base changed (a parent PR of a stack merged and the PR was retargeted), use the new base from now on. In a stack, a merged or closed tip ends the watch. A closed layer, or a merged layer above an open one, breaks the chain: do not arm the watcher again, and notify `attention`.
 2. **Worktree.** The path must exist and `git branch --show-current` must equal the PR's head branch. In a stack, a layer's own worktree must have its branch, and the stack worktree must have its recorded branch when the tick starts. When either fails, skip and notify `attention` once: the user moved or switched the worktree.
 3. **No operation in progress.** When `git rev-parse -q --verify MERGE_HEAD` succeeds, or a rebase or cherry-pick is in progress, skip. Someone else is in the middle of an operation.
 4. **Clean tree.** `git status --porcelain --untracked-files=no` must print nothing. When the user has uncommitted changes, skip. Never stash, reset, or commit the user's changes.
@@ -230,6 +230,33 @@ thumper send --kind info --body "PR 123: merged base, CI green"
 ```
 
 A non-zero exit, including 127, is not an error. Ignore it. A tick that skipped sends nothing, except where 3a says to notify.
+
+## Step 6: After the merge
+
+The watcher is the merge watch: it exits `closed` within one poll of the merge. Then offer to clean up the PR's worktree, so a finished PR leaves nothing on disk. `/fix-issues` runs this step too.
+
+1. **Stop the other watchers of the PR.** `bun ~/.claude/scripts/pr-watch.ts status --repo <repo> --pr <PR>`, then `stop` each one that runs.
+2. **Inspect each worktree of the PR.** In a stack, inspect each layer's worktree and the stack worktree.
+
+   ```bash
+   bun ~/.claude/scripts/disk-sweep.ts inspect --worktree <worktree>
+   ```
+
+   It prints the PR state, `ready: yes` or the blockers, the leftover files, the unpushed commits, and the DerivedData folders that point into the worktree. A `not managed` result is a reused checkout (a numbered worktree). Offer nothing for it.
+3. **Offer the cleanup as one question**, with the inspect output above it. Send `thumper send --kind attention --body "PR <PR> merged: worktree cleanup ready"` first, because the user is often away when the merge lands.
+   - `ready: yes`: offer removal of the worktree and its DerivedData.
+   - `dirty`: list the leftover files. Recommend where each one goes: copy notes and results worth keeping to `~/Notes/`, and drop the rest. Never delete a leftover file without the user's yes. On a yes, give the user one chained command that deletes them, then remove the worktree.
+   - `unpushed`: list the commits. Offer a push to a new branch, or removal after the user confirms that the commits can go.
+   - `locked`: name the lock reason. Do not offer removal.
+4. **On a yes, remove as the last command of the turn:**
+
+   ```bash
+   bun ~/.claude/scripts/disk-sweep.ts remove --worktree <worktree>
+   ```
+
+   The session's working directory is often inside the worktree, so run nothing after it. Exit 1 means a blocker came back. Report it and stop.
+
+Without an answer, nothing is removed. The weekly `disk-sweep` run lists the finished worktree under `needs you:` until someone decides.
 
 ## Important
 

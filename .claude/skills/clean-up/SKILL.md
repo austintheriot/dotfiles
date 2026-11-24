@@ -54,20 +54,27 @@ The user runs the deletes. `rm` is not yours to run. Give one chained command th
 ! mkdir -p ~/Notes/pdf-fonts && cp -R <wt>/Tools/parity/results/run-3 ~/Notes/pdf-fonts/ && rm -rf <wt>/Tools/parity/results/run-3 <wt>/Backend/services/app/zzProbe.test.ts && bun ~/.claude/scripts/disk-sweep.ts remove --worktree <wt>
 ```
 
-When nothing blocks, the question is the removal itself. Ask it with `wrap_up`, with your pick as the first button.
+Ask with `wrap_up`. The two buttons are always these, in this order:
 
-## Step 5: Remove, then offer the archive
+| Case | ask | Buttons |
+|---|---|---|
+| `ready: yes` | "Clean up PR <PR>?" | `Clean up`, `Clean up and archive` |
+| A command to hand over | "Run the command above, then pick one." | `Ran it, clean up`, `Ran it and archive` |
+| `not managed` | "Archive this session?" | `Archive`, `Keep open` |
+| This session has other open work (another PR, an unanswered question) | Same as the rows above | Drop the archive button. Name the open work. |
 
-On a yes (or after the user ran the command), run `disk-sweep remove` when it has not run yet. Exit 1 means a blocker came back: report it and stop. Run nothing in the shell after a successful remove. The session's working directory is often inside the removed worktree.
+## Step 5: Remove, then archive when asked
 
-After the user ran the command, check the result with absolute paths only: `git -C <bare repo> worktree list` must not list the worktree, and `test -e <wt>` must fail. Report a worktree that is still there, and stop.
-
-Then end the turn with `wrap_up`. Ask "Archive this session?" with the `archive` app action as the first button. When this session still has other open work (another PR, an unanswered question), do not offer the archive. Name the open work instead.
+1. Run `disk-sweep remove` when it has not run yet. Exit 1 means a blocker came back: report it and stop.
+2. Check with absolute paths only: `git -C <bare repo> worktree list` must not list the worktree, and `test -e <wt>` must fail. The session's working directory is often inside the removed worktree, so never depend on it. Report a worktree that is still there, and stop.
+3. **`Clean up`:** report what was removed and end the turn.
+4. **`Clean up and archive`:** report what was removed in a short message, then call `mcp__ccd_session_mgmt__archive_session` with `session_id: "self"` and `reason: "PR <PR> merged, cleaned up"`. Load it with ToolSearch when it is deferred. The conversation ends with that call, so make it the last call. When the call is refused or the session is still working, end with `wrap_up` and the `archive` app action as the first button.
 
 ## Common mistakes
 
 - Handing over a command that copies leftovers but does not delete them. `remove` then fails.
 - Running `git worktree remove --force` or deleting leftovers yourself to save the user a step.
 - Running a shell command after the remove, from a working directory that no longer exists.
-- Ending without the archive offer, so the session sits in the sidebar with nothing left to do.
+- Asking about the archive in a second question. The archive is the second button of the one cleanup question.
+- Archiving before the check in Step 5 passed.
 - Treating low disk space as permission to delete files the user has not seen.

@@ -233,4 +233,4 @@ A non-zero exit, including 127, is not an error. Ignore it. A tick that skipped 
 
 ## Step 6: After the merge
 
-The watcher is the merge watch: it exits `closed` within one poll of the merge. Then run `/clean-up <PR>` with the Skill tool. It stops the PR's other watchers, offers to remove the worktree and its DerivedData, and offers to archive the session.
+The watcher is the merge watch: it exits `closed` within one poll of the merge. Then run `/clean-up <PR>` with the Skill tool. It stops the PR's other watchers, and asks one question with two answers: `Clean up` or `Clean up and archive`.

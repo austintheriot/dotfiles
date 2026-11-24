@@ -233,36 +233,4 @@ A non-zero exit, including 127, is not an error. Ignore it. A tick that skipped 
 
 ## Step 6: After the merge
 
-The watcher is the merge watch: it exits `closed` within one poll of the merge. Then offer to clean up the PR's worktree, so a finished PR leaves nothing on disk. `/fix-issues` runs this step too.
-
-1. **Stop the other watchers of the PR.** `bun ~/.claude/scripts/pr-watch.ts status --repo <repo> --pr <PR>`, then `stop` each one that runs.
-2. **Inspect each worktree of the PR.** In a stack, inspect each layer's worktree and the stack worktree.
-
-   ```bash
-   bun ~/.claude/scripts/disk-sweep.ts inspect --worktree <worktree>
-   ```
-
-   It prints the PR state, `ready: yes` or the blockers, the leftover files, the unpushed commits, and the DerivedData folders that point into the worktree. A `not managed` result is a reused checkout (a numbered worktree). Offer nothing for it.
-3. **Offer the cleanup as one question**, with the inspect output above it. Send `thumper send --kind attention --body "PR <PR> merged: worktree cleanup ready"` first, because the user is often away when the merge lands.
-   - `ready: yes`: offer removal of the worktree and its DerivedData.
-   - `dirty`: list the leftover files. Recommend where each one goes: copy notes and results worth keeping to `~/Notes/`, and drop the rest. Never delete a leftover file without the user's yes. On a yes, give the user one chained command that deletes them, then remove the worktree.
-   - `unpushed`: list the commits. Offer a push to a new branch, or removal after the user confirms that the commits can go.
-   - `locked`: name the lock reason. Do not offer removal.
-4. **On a yes, remove as the last command of the turn:**
-
-   ```bash
-   bun ~/.claude/scripts/disk-sweep.ts remove --worktree <worktree>
-   ```
-
-   The session's working directory is often inside the worktree, so run nothing after it. Exit 1 means a blocker came back. Report it and stop.
-
-Without an answer, nothing is removed. The weekly `disk-sweep` run lists the finished worktree under `needs you:` until someone decides.
-
-## Important
-
-- **Project specifics live in `~/.claude/local/keep-fresh.md`, never in this file.** CI specifics live in the `/monitor-ci` config.
-- **Merge, never rebase. Never force-push.** The PR's review threads and the reviewers' local copies depend on history that does not change. The one exception is a sync-managed stack whose project file names a sync tool (Step 3s): the tool rebases and pushes with its own lease, and nothing else does.
-- **In a stack, keep the whole chain fresh.** The bottom layer drifts behind the trunk while the tip reports "up to date". One watcher per stack, keyed by the tip.
-- **Never touch the user's uncommitted work.** A dirty tree skips the tick.
-- **A quiet check never reaches the chat.** The watcher absorbs it. A tick that still finds no work is one Bash call with no text reply. See "Quiet ticks".
-- **Hand back instead of guessing.** Four cases go to the user: a conflict that needs a decision, a verify failure after two attempts, a third same flake, and a failure the merge did not cause. When the next tick will fail the same way, do not arm the watcher again at the hand-off.
+The watcher is the merge watch: it exits `closed` within one poll of the merge. Then run `/clean-up <PR>` with the Skill tool. It stops the PR's other watchers, offers to remove the worktree and its DerivedData, and offers to archive the session.

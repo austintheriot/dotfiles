@@ -64,7 +64,7 @@ When the watcher exits, read its output. The first line is `pr-watch feedback <r
 | Reason | Action |
 |---|---|
 | `feedback` | Run the `next:` command (a tick), then arm again with the new watermark. |
-| `closed` | Report open needs-discussion items. Run `/keep-fresh` Step 6 (After the merge) unless a `/keep-fresh` watcher for the PR runs, then end. Do not arm again. |
+| `closed` | Report open needs-discussion items. Run `/clean-up <PR>` unless a `/keep-fresh` watcher for the PR runs, then end. Do not arm again. |
 | `expired` | The 7-day cap (`--max-hours 168`) ran out. Tell Austin, and run `/fix-issues` again to renew. |
 | `error` | Three polls in a row failed. Arm again once. When the next watcher also ends in `error`, report the error lines and stop. |
 | `stopped` | Stop mode ran. Do nothing. |
@@ -78,7 +78,7 @@ Tell Austin the limits: the watcher lives only in this session, it gives up afte
 
 Do these in one Bash call that prints one word. A tick with no new feedback prints `skip-no-feedback` and writes no text reply, the same as a quiet `/keep-fresh` tick.
 
-1. PR state is `OPEN`. When it is `MERGED` or `CLOSED`, stop the watcher, report open needs-discussion items, run `/keep-fresh` Step 6 (After the merge) unless a `/keep-fresh` watcher for the PR runs, and end.
+1. PR state is `OPEN`. When it is `MERGED` or `CLOSED`, stop the watcher, report open needs-discussion items, run `/clean-up <PR>` unless a `/keep-fresh` watcher for the PR runs, and end.
 2. The worktree exists and has the PR's head branch checked out.
 3. No merge, rebase, or cherry-pick is in progress. A `/keep-fresh` merge can be mid-flight.
 4. `git status --porcelain --untracked-files=no` is empty. Never stash, reset, or commit Austin's uncommitted work. Skip the tick instead.

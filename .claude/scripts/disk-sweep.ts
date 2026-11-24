@@ -557,7 +557,7 @@ function main(argv: string[]): number {
       lastWorktrees: schedule.worktrees ? now.toISOString() : state.lastWorktrees,
     });
     if (attention.length > 0) {
-      notify(`${attention.length} finished worktrees kept for leftover files or unpushed commits. Run: bun ~/.claude/scripts/disk-sweep.ts plan`);
+      notify(`${attention.length} finished worktrees need a decision. See ~/Library/Logs/disk-sweep.log, then run /clean-up <path> in Claude.`);
     }
     if (after < lowSpaceBytes) notify(`Only ${(after / GIB).toFixed(0)} GB free after cleanup. Run: bun ~/.claude/scripts/disk-sweep.ts plan`);
   }

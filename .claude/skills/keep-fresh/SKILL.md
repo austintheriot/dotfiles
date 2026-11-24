@@ -58,7 +58,7 @@ The trunk is the project file's base branch, else the repository default branch 
 3. **Record the chain** bottom to top: PR number, head branch, and parent branch for each layer. Report it in the start report.
 4. **Record a worktree per layer.** `git worktree list --porcelain` names the worktree that has a branch checked out. Each layer with no worktree of its own uses the stack worktree, which is the worktree recorded above. Record the branch that the stack worktree has now, so that each tick can switch it back.
 
-A stack that a rebase tool keeps fresh is out of scope, because a merge-up on it duplicates history at the next rebase. The project file names that case. Hand back at Start.
+A stack that a rebase tool keeps fresh (a sync-managed stack) never gets a merge-up, because a merge-up duplicates history at the next rebase. When the project file names a **Sync tool** for that case, run the stack in sync mode (Step 3s). When it names none, hand back at Start.
 
 ## Step 2: Arm the heartbeat
 
@@ -173,6 +173,17 @@ A tick that pushes while a watch is still running starts a new pipeline. Stop th
 
 In a stack, run one `/monitor-ci <PR>` for each layer that got a push this tick, bottom first. Name the layers you watched in the report. A fix commit on a lower layer is a new push: walk the layers above it again before you watch them.
 
+## Step 3s: Sync-mode tick
+
+A sync-managed stack replaces 3b to 3d with the project file's sync tool. The tool rebases every layer onto its parent and pushes the stack with its own lease. 3a still applies to the stack worktree, except step 5: the tool fetches and reconciles the remote itself. The same quiet-tick rules apply.
+
+1. **Decide.** Fetch the trunk. When `<remote>/<trunk>` is already in the bottom layer and each layer contains its parent's tip, skip. On a `conflicts` tick, run `git merge-tree --write-tree --quiet <bottom> <remote>/<trunk>` and skip on exit 0. A `daily` tick syncs whenever the trunk moved.
+2. **Sync.** Run the tool's sync command. On success, go to 3e.
+3. **Conflicts.** When the sync stops on a rebase conflict, run the tool's rebase command. Resolve each stop with the 3c rules (keep both intents, regenerate generated files, run verify commands), stage, and run its continue command. Then run its push command. When a conflict needs a decision, run its abort command and hand back as in 3c step 4.
+4. **Lease failure.** When the push lease fails because the remote moved, run the sync again once. When it fails a second time, skip and notify `attention`. Never fall back to a hand-typed force-push.
+
+A sync rewrites the layers, so a fix commit after a CI failure (3e) goes on the lowest layer it belongs to, followed by another sync. Step 4's fresh merge becomes a fresh sync.
+
 ## Step 4: Retry a flaky failure
 
 Prefer a fresh merge to a plain rerun. A new base commit can carry the fix for the flake, and the new pipeline tests the code that will actually merge.
@@ -206,7 +217,7 @@ A non-zero exit, including 127, is not an error. Ignore it. A tick that skipped 
 ## Important
 
 - **Project specifics live in `~/.claude/local/keep-fresh.md`, never in this file.** CI specifics live in the `/monitor-ci` config.
-- **Merge, never rebase. Never force-push.** The PR's review threads and the reviewers' local copies depend on history that does not change.
+- **Merge, never rebase. Never force-push.** The PR's review threads and the reviewers' local copies depend on history that does not change. The one exception is a sync-managed stack whose project file names a sync tool (Step 3s): the tool rebases and pushes with its own lease, and nothing else does.
 - **In a stack, keep the whole chain fresh.** The bottom layer drifts behind the trunk while the tip reports "up to date". One set of jobs per stack, keyed by the tip.
 - **Never touch the user's uncommitted work.** A dirty tree skips the tick.
 - **A tick with no work is silent.** One Bash call, no text reply. See "Quiet ticks".

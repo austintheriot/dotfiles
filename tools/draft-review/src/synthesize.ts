@@ -4,9 +4,8 @@ import {qualifiedFindings} from './contribution-set'
 import {isDefined, unique} from './lists'
 import type {InlineComment, ReviewPayload} from './payload'
 import {citedPaths} from './uploads'
+import {ZONE_HEADERS} from './zones'
 
-
-const ZONE_HEADERS = '# Pre-Claude zone\n\n# Claude zone'
 const PARAGRAPH = '\n\n'
 
 const platformSuffix = (platforms: readonly (string | undefined)[]) => {

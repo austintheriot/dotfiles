@@ -1,21 +1,21 @@
 ---
 name: keep-fresh
-description: Keep a finished pull request mergeable and green while it waits for review. Arms a session heartbeat that checks the branch every hour for merge conflicts with its base. On a conflict, it merges the latest base and resolves the conflicts. Also merges the latest base every morning at 5am, even with no conflicts. After each merge it pushes and runs /monitor-ci until CI passes. It retries a flaky failure with a fresh merge of the base, or with the CI retry command as a last resort. Project specifics load from an optional machine-local file. Triggers -- "keep this fresh", "keep the PR up to date", "babysit this branch", "keep merging staging", "/keep-fresh".
+description: Keep a finished pull request mergeable and green while it waits for review. Arms a quiet background watcher that checks the branch every hour for merge conflicts with its base and wakes the session only when there is work. On a conflict, it merges the latest base and resolves the conflicts. Also merges the latest base every morning at 5am, even with no conflicts. After each merge it pushes and runs /monitor-ci until CI passes. It retries a flaky failure with a fresh merge of the base, or with the CI retry command as a last resort. Project specifics load from an optional machine-local file. Triggers -- "keep this fresh", "keep the PR up to date", "babysit this branch", "keep merging staging", "/keep-fresh".
 argument-hint: "[<PR number | PR URL>] | --stop [<PR>] | --tick <conflicts|daily> <PR> <worktree path>"
 ---
 
 # Keep Fresh
 
-Keep one pull request (PR) up to date with its base branch until it merges. Run this skill after the work on a PR is done. Two session cron jobs do the work:
+Keep one pull request (PR) up to date with its base branch until it merges. Run this skill after the work on a PR is done. A quiet background watcher (Step 2) checks the branch and wakes the session only for these two tick types:
 
-| Job | Default schedule | What it does |
+| Tick | Default timing | What it does |
 |---|---|---|
-| Conflict check | hourly, `23 * * * *` | Fetch the base. When a merge of the base into the branch conflicts, merge it now and resolve the conflicts. |
-| Daily merge | 5am local, `57 4 * * *` | Merge the latest base, conflicts or not. |
+| `conflicts` | checked hourly | Fetch the base. When a merge of the base into the branch conflicts, merge it now and resolve the conflicts. |
+| `daily` | first check after 4:57am local | Merge the latest base, conflicts or not. |
 
 After each merge that changes the branch, push and run `/monitor-ci` until CI passes.
 
-When the PR is one layer of a stack of PRs kept fresh by merging, the jobs work on the whole stack, from the trunk up to the tip. A tick on the tip alone never sees the bottom layer drift behind the trunk.
+When the PR is one layer of a stack of PRs, the watcher and each tick cover the whole stack, from the trunk up to the tip. A tick on the tip alone never sees the bottom layer drift behind the trunk.
 
 ## Step 0: Load the optional project file
 
@@ -25,7 +25,7 @@ A section can set:
 
 - **Base branch**: the trunk. Overrides the PR's `baseRefName`. In a stack, it applies to the bottom layer only.
 - **Remote**: default `origin`.
-- **Schedules**: cron expressions for the two jobs.
+- **Schedules**: the conflict-check interval in minutes and the daily merge time (`HH:MM`).
 - **Conflict rules**: files to regenerate instead of hand-merging (lockfiles, codegen output), and the command that regenerates each.
 - **Verify commands**: what to run after a conflict resolution, before the merge commit.
 - **Push rules**: extra limits on push. Force-push is forbidden here whether or not the file says so.
@@ -36,8 +36,8 @@ A section can set:
 ## Modes
 
 - **Start** (`/keep-fresh [PR]`): Step 1, then one tick of type `conflicts` at once, then Step 2.
-- **Tick** (`/keep-fresh --tick <conflicts|daily> <PR> <worktree>`): the cron jobs send this prompt. Run Step 3. In a stack, `<PR>` is the tip.
-- **Stop** (`/keep-fresh --stop [PR]`): run `CronList`, delete each job whose prompt names this PR with `CronDelete`, and report the IDs you deleted. In a stack, any layer's PR stops the jobs keyed by the tip.
+- **Tick** (`/keep-fresh --tick <conflicts|daily|needs-merge> <PR> <worktree>`): the watcher's exit output names this command (Step 2). Run Step 3, then arm the watcher again. `needs-merge` (a stack layer lacks its parent's tip) runs as `conflicts`. In a stack, `<PR>` is the tip.
+- **Stop** (`/keep-fresh --stop [PR]`): `bun ~/.claude/scripts/pr-watch.ts stop --repo <repo> --pr <PR> --kind fresh`, and report the result. In a stack, stop the watcher keyed by the tip.
 
 ## Step 1: Resolve the PR
 
@@ -47,7 +47,7 @@ gh pr view <PR> --json number,url,state,headRefName,baseRefName,isDraft
 
 With no argument, use the PR for the current branch. When no PR exists, stop and say so.
 
-Record the absolute path of the worktree (`git rev-parse --show-toplevel`). Every tick runs in that path, because a cron prompt fires in whatever directory the session is in at that time.
+Record the absolute path of the worktree (`git rev-parse --show-toplevel`). Every tick runs in that path, because a wake runs in whatever directory the session is in at that time.
 
 ### Stacks
 
@@ -60,26 +60,43 @@ The trunk is the project file's base branch, else the repository default branch 
 
 A stack that a rebase tool keeps fresh (a sync-managed stack) never gets a merge-up, because a merge-up duplicates history at the next rebase. When the project file names a **Sync tool** for that case, run the stack in sync mode (Step 3s). When it names none, hand back at Start.
 
-## Step 2: Arm the heartbeat
+## Step 2: Arm the watcher
 
-Load `CronCreate`, `CronList`, and `CronDelete` with `ToolSearch` when they are deferred. Run `CronList` first. When jobs for this PR already exist, do not add a second set. Report the existing job IDs.
+The watcher is `~/.claude/scripts/pr-watch.ts`, a Bun script run as a background task. Every hour it runs the cheap part of 3a and 3b itself: PR state, worktree branch, operation in progress, dirty tree, `git fetch` of the trunk, the ancestor check, and `git merge-tree`. It prints nothing while every check is a silent skip, and exits when a tick has work. The harness then wakes the session. A quiet hour adds nothing to the chat. Never use `CronCreate` for this skill: every cron fire puts its prompt in the chat.
 
-Otherwise create two recurring jobs:
+1. **Check for a running watcher.** `bun ~/.claude/scripts/pr-watch.ts status --repo <repo> --pr <PR>`. When it lists a `fresh` watcher, report its pid and add nothing. In a stack, a watcher keyed by a lower layer races the tip's: stop it, then arm the tip's.
+2. **Test one poll in the foreground.** Run the arm command below with `--once` added. It must print `quiet`, or a reason from the table below. When it prints `error`, fix the cause before you arm.
+3. **Arm** with the Bash tool's `run_in_background: true`:
 
-```
-CronCreate(cron: "23 * * * *", prompt: "/keep-fresh --tick conflicts <PR> <worktree>")
-CronCreate(cron: "57 4 * * *", prompt: "/keep-fresh --tick daily <PR> <worktree>")
-```
+   ```bash
+   bun ~/.claude/scripts/pr-watch.ts fresh --repo <repo> --pr <PR> --worktree <worktree> --branch <worktree branch> \
+     --trunk <base> --layers <head> --remote <remote> --on-wake "/keep-fresh --tick {reason} <PR> <worktree>"
+   ```
 
-Use the project file's schedules when it sets them. Report both job IDs and the next run times that the tool returns.
+   - Single PR: `--trunk` is the base, and `--layers` is the head branch.
+   - Stack: `--trunk` is the trunk, `--layers` is every layer's branch bottom to top, comma-separated, and `--branch` is the stack worktree's recorded branch. Key the watcher by the tip PR.
+   - Add `--interval-min <N>` and `--daily <HH:MM>` when the project file sets schedules.
+   - After a `worktree` wake, arm with `--quiet-worktree`, so the watcher waits silently until the branch is back.
 
-In a stack, arm one set of jobs for the whole stack, keyed by the tip PR and the stack worktree. When `CronList` shows the tip's set, report it and do not add a second set. When a job names a lower layer of the same stack, delete it and arm the tip's set. Two sets on one stack race on the same branches.
+When the watcher exits, read its output. The first line is `pr-watch fresh <repo>#<PR>: <reason>`:
+
+| Reason | Action |
+|---|---|
+| `conflicts`, `daily`, `needs-merge` | Run the `next:` command (a tick), then arm again, unless the tick handed back with "do not arm the watcher again" (3a step 1, 3c step 4, Important). |
+| `closed` | Run the tick. Its 3a step 1 reports and ends. Do not arm again. |
+| `worktree` | Notify `attention` once (3a step 2), then arm again with `--quiet-worktree`. |
+| `expired` | The 7-day cap ran out. Tell the user, and run `/keep-fresh` again to renew. |
+| `error` | A `git merge-tree` error, or three polls in a row that failed. Arm again once. When the next watcher also ends in `error`, report the error lines and stop. |
+| `stopped` | Stop mode ran. Do nothing. |
+| `already-running` | Another watcher has the PR. Report its pid. |
+
+The watcher reads local branch refs and does not fast-forward them (3a step 5 stays in the tick). In a stack it checks only the stack worktree for a dirty tree or an operation in progress. A layer worktree that blocks the tick makes the next poll wake again.
 
 Tell the user three limits in the start report:
 
-- The jobs live in this session only. When the session ends, the jobs end. Run `/keep-fresh` again in a new session.
-- Recurring jobs expire after 7 days. Run `/keep-fresh` again to renew them.
-- A job fires only while the session is idle. A long turn delays the tick.
+- The watcher lives in this session only. Run `/keep-fresh` again in a new session.
+- It gives up after 7 days (`--max-hours 168`). Run `/keep-fresh` again to renew it.
+- A wake waits while a turn runs. When the harness drops an exit notification, no watcher runs and nothing re-arms it. `status` then prints `none`.
 
 ## Step 3: Tick
 
@@ -96,7 +113,7 @@ In a stack, run 3a to 3d once per layer, bottom to top, then 3e once. In those s
 
 ### Quiet ticks
 
-Most ticks find no work. A tick with no work must leave nothing in the chat but the cron prompt itself.
+Most ticks find no work. The watcher absorbs most of them, so they never reach the chat. A tick that still finds no work (the state changed between the poll and the wake) must leave nothing in the chat but the wake itself.
 
 - Run all of 3a and 3b in one Bash call. Chain the commands so that the call prints one word: the outcome (`skip-up-to-date`, `skip-clean`, `skip-dirty`, `skip-in-progress`, `merge`, or the name of the failed check). Use a short description such as "Check PR for base changes".
 - In a stack, the same one call checks every layer and prints one word for the chain. Print the outcome of the layer that stopped the walk. Otherwise print `merge` when any layer needs a merge, else `skip-up-to-date`.
@@ -106,7 +123,7 @@ Most ticks find no work. A tick with no work must leave nothing in the chat but 
 
 ### 3a: Preconditions
 
-1. **PR state.** `gh pr view <PR> --json state,baseRefName`. When the state is `MERGED` or `CLOSED`, delete this PR's jobs (as in Stop mode), report, and end. When the base changed (a parent PR of a stack merged and the PR was retargeted), use the new base from now on. In a stack, a merged or closed tip ends the jobs. A closed layer, or a merged layer above an open one, breaks the chain: delete the jobs and notify `attention`.
+1. **PR state.** `gh pr view <PR> --json state,baseRefName`. When the state is `MERGED` or `CLOSED`, report and end. Do not arm the watcher again. When the base changed (a parent PR of a stack merged and the PR was retargeted), use the new base from now on. In a stack, a merged or closed tip ends the watch. A closed layer, or a merged layer above an open one, breaks the chain: do not arm the watcher again, and notify `attention`.
 2. **Worktree.** The path must exist and `git branch --show-current` must equal the PR's head branch. In a stack, a layer's own worktree must have its branch, and the stack worktree must have its recorded branch when the tick starts. When either fails, skip and notify `attention` once: the user moved or switched the worktree.
 3. **No operation in progress.** When `git rev-parse -q --verify MERGE_HEAD` succeeds, or a rebase or cherry-pick is in progress, skip. Someone else is in the middle of an operation.
 4. **Clean tree.** `git status --porcelain --untracked-files=no` must print nothing. When the user has uncommitted changes, skip. Never stash, reset, or commit the user's changes.
@@ -142,7 +159,7 @@ For each conflicted file:
 1. Read both sides and the history behind each side (`git log --oneline <merge-base>..<remote>/<base> -- <file>`, and the same for `HEAD`). Find what each side meant to do.
 2. Keep both intents. Do not take one side wholesale unless the other side's change is already present or is obsolete. State which case it is.
 3. For a file the project file lists as generated, take the base version, run its regenerate command, and stage the result.
-4. A resolution can need a product or design decision that the code does not answer. In that case, run `git merge --abort` and delete this PR's jobs. Then notify `attention` with the file and the two intents. A guessed resolution in a merge commit is hard for a reviewer to find.
+4. A resolution can need a product or design decision that the code does not answer. In that case, run `git merge --abort` and do not arm the watcher again. Then notify `attention` with the file and the two intents. A guessed resolution in a merge commit is hard for a reviewer to find.
 
 After all conflicts are resolved, run the project file's verify commands. Without a project file, run the checks the repository documents for the areas the conflicted files touch (type-check, lint, the tests next to the changed code). When a check fails because of the resolution, fix the resolution. When you cannot get the checks to pass in two attempts, abort the merge and hand back as in step 4.
 
@@ -202,7 +219,7 @@ At the end of each tick that did something, print:
 - PR URL, the tick type, and the merged base commit (short SHA).
 - The conflicted files and how each was resolved, or "clean merge".
 - CI outcome, retries used, and any manual gate by name.
-- The next run time of each job.
+- The watcher's state: re-armed, or stopped and why.
 
 In a stack, print these lines for each layer that did something, bottom to top, and name the layer that stopped the walk.
 
@@ -218,7 +235,7 @@ A non-zero exit, including 127, is not an error. Ignore it. A tick that skipped 
 
 - **Project specifics live in `~/.claude/local/keep-fresh.md`, never in this file.** CI specifics live in the `/monitor-ci` config.
 - **Merge, never rebase. Never force-push.** The PR's review threads and the reviewers' local copies depend on history that does not change. The one exception is a sync-managed stack whose project file names a sync tool (Step 3s): the tool rebases and pushes with its own lease, and nothing else does.
-- **In a stack, keep the whole chain fresh.** The bottom layer drifts behind the trunk while the tip reports "up to date". One set of jobs per stack, keyed by the tip.
+- **In a stack, keep the whole chain fresh.** The bottom layer drifts behind the trunk while the tip reports "up to date". One watcher per stack, keyed by the tip.
 - **Never touch the user's uncommitted work.** A dirty tree skips the tick.
-- **A tick with no work is silent.** One Bash call, no text reply. See "Quiet ticks".
-- **Hand back instead of guessing.** Four cases go to the user: a conflict that needs a decision, a verify failure after two attempts, a third same flake, and a failure the merge did not cause. When the next tick will fail the same way, delete the jobs at the hand-off.
+- **A quiet check never reaches the chat.** The watcher absorbs it. A tick that still finds no work is one Bash call with no text reply. See "Quiet ticks".
+- **Hand back instead of guessing.** Four cases go to the user: a conflict that needs a decision, a verify failure after two attempts, a third same flake, and a failure the merge did not cause. When the next tick will fail the same way, do not arm the watcher again at the hand-off.

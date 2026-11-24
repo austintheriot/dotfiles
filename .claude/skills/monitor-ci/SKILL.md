@@ -131,10 +131,10 @@ Run **two** wake mechanisms at once. They are belt-and-suspenders, not alternati
 **2. Fallback heartbeat (`ScheduleWakeup`, always alongside).** Immediately after arming the wait, schedule one long fallback so a dropped notification cannot strand the skill:
 
 ```
-ScheduleWakeup(delaySeconds: 1200, reason: "monitor-ci fallback heartbeat, PR <PR>", prompt: "<the original /monitor-ci invocation, verbatim>")
+ScheduleWakeup(delaySeconds: 3600, reason: "monitor-ci fallback heartbeat, PR <PR>", prompt: "<the original /monitor-ci invocation, verbatim>")
 ```
 
-Use 1200 to 1800 seconds. The harness wakes you when a background command exits or a Monitor prints, so a short poll adds turns and catches nothing. Pass the same `/monitor-ci` input each time so the next firing re-enters this skill.
+Use 3600 seconds, the maximum. Each heartbeat puts its prompt in the chat, so a shorter one adds visible turns and catches nothing the event wait does not. Give the event wait its own bound (a capped wait, or a Monitor that exits at a deadline), so the harness always gets an exit to report even when nothing changes. Pass the same `/monitor-ci` input each time so the next firing re-enters this skill.
 
 **Do not poll by hand while a wait is armed.** No `sleep N` followed by a read of the output file, and no "quick check" of the Monitor output. The notification is the wake signal. After arming, end the turn with a status line and let the user work. Read the output only when a notification or the heartbeat wakes you.
 
@@ -142,7 +142,7 @@ Use 1200 to 1800 seconds. The harness wakes you when a background command exits 
 
 Why a background wait rather than a Bash foreground timeout: real workflows routinely run longer than the foreground Bash limit (10 minutes). Backgrounding sidesteps that and lets the user keep talking to you while CI runs, and the harness pings you the moment the process exits -- a precise wake-up the foreground path can't give.
 
-Once both are armed, hand back to the user with a short status line ("backend workflow running, waiting in background with a 20-minute fallback -- you can keep working").
+Once both are armed, hand back to the user with a short status line ("backend workflow running, waiting in background with a 60-minute fallback -- you can keep working").
 
 **If backgrounding is unavailable** (the user declines, or you're in a context where it's inappropriate), `ScheduleWakeup` becomes the only wake mechanism. Match the delay to what you're waiting on:
 
@@ -192,7 +192,7 @@ Summarize the new comments: total count and an actionable-vs-question breakdown 
 
 Offer next steps (e.g. "address these now," "defer," "discuss with reviewer"). Do NOT auto-edit files.
 
-When a `/fix-issues` cron job exists for this PR (`CronList`), do not offer next steps. Run one `/fix-issues --tick <PR> <worktree>` instead: that skill holds the authorization to edit.
+When `bun ~/.claude/scripts/pr-watch.ts status --repo <repo> --pr <PR>` lists a `feedback` watcher, /fix-issues is active for this PR. Do not offer next steps. Run one `/fix-issues --tick <PR> <worktree>` instead: that skill holds the authorization to edit.
 
 ## Step 5: Final Report
 
@@ -219,7 +219,7 @@ Send it only at a terminal state, never on an intermediate wake-up. A non-zero e
 ## Important
 
 - **Project specifics live in the config files, never in this file.** A private project goes in `~/.claude/local/ci-config.md`, which is machine-local and untracked. A public project goes in `~/.claude/ci-config.md`, which is tracked in the public dotfiles repo. Never put a private repo name, internal workflow, or internal job in the tracked file. Repo names, internal workflow and job names, deploy gates, and tool install paths belong in the config. If you learn a new gate or workflow name while monitoring, offer to add it to the config — do not write it here.
-- **The event wait and the fallback heartbeat run together.** The event wait gives the precise wake-up. The 1200-1800s `ScheduleWakeup` heartbeat only catches a dropped notification. Run both whenever CI is in flight, and never poll by hand between them. Only when backgrounding is unavailable does `ScheduleWakeup` become the sole mechanism (with the interval table in Step 2d). Once the user has invoked the skill, keep re-scheduling the heartbeat each cycle without re-asking -- stop only at a terminal state or on the user's say-so.
+- **The event wait and the fallback heartbeat run together.** The event wait gives the precise wake-up. The 3600s `ScheduleWakeup` heartbeat only catches a dropped notification, and every heartbeat shows in the chat, so keep it at the maximum. Run both whenever CI is in flight, and never poll by hand between them. Only when backgrounding is unavailable does `ScheduleWakeup` become the sole mechanism (with the interval table in Step 2d). Once the user has invoked the skill, keep re-scheduling the heartbeat each cycle without re-asking -- stop only at a terminal state or on the user's say-so.
 - **A gated workflow is never waited out and never auto-approved.** It needs a human, so it is terminal-pending: report the gate (Step 3b), name it in the final report, and stop polling once it's the only thing left. Approving a manual gate is outside this skill's default the same way editing files is (see "Observe vs implement") -- and unlike a fix, an explicit "approve it" ask has no command behind it in most configs, so point the user at the CI UI rather than improvising one.
 - **Background processes don't survive session close.** The wait process is tied to the Claude Code session. If the developer exits Claude Code, they must re-invoke `/monitor-ci` to resume — same constraint as the polling path.
 - **Observe vs implement.** Default to observe-and-plan: surface the failure with a fix plan, let the developer apply it. The developer can opt into implementation by saying so ("fix it", "apply the fix", "and then continue monitoring") — in auto mode, treat the explicit ask as authorization to edit, build/lint locally, commit, push, and resume the wait.

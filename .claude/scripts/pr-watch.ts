@@ -195,7 +195,7 @@ export function captureGitState(options: {
   const trunkInBottom = isAncestor(options.worktree, trunkRef, bottom);
   let bottomMerge: IFreshSnapshot["bottomMerge"] = "clean";
   if (!trunkInBottom) {
-    const mergeTree = run(["git", "merge-tree", "--write-tree", "--quiet", bottom, trunkRef], options.worktree);
+    const mergeTree = run(["git", "merge-tree", "--write-tree", "--name-only", bottom, trunkRef], options.worktree);
     bottomMerge = mergeTree.code === 0 ? "clean" : mergeTree.code === 1 ? "conflicts" : "error";
   }
   const layersMissingParent = options.layers.filter(

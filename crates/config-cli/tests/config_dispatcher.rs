@@ -34,51 +34,28 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
-/// Guards the installed `config-cli` binary against concurrent rebuilds.
+/// Serializes the two build-bearing doctor tests.
 ///
-/// Two hazards, and the second was found by running this port.
-///
-/// 1. The two build-bearing tests share one tree: one makes
-///    `crates/config-cli/src/doctor.rs` stale on purpose while the other
-///    asserts every binary is current. Run together, whichever loses the race
-///    reports the other's edit.
-/// 2. **`config-build` reinstalls `~/.local/bin/config-cli` while other tests
-///    are executing it.** Every `config help`, `config test` and
-///    `config install` shim execs that binary, so a rebuild mid-run hands
-///    them a half-written file and they produce no output at all. Measured:
-///    `config help` returned an empty string in a full run and the correct
-///    listing when run alone.
-///
-/// The second hazard has a sharper form on macOS, measured while converting
-/// this suite. Overwriting the binary in place invalidates the running
-/// image's code signature, and the kernel then SIGKILLs it: the binary exits
-/// **137** producing no output, and keeps doing so on every later run until
-/// it is re-signed (`codesign -f -s -`) or replaced by a rename rather than
-/// an in-place write. `codesign -v` still reports the file as valid, so the
-/// symptom reads as "the binary silently prints nothing" rather than as a
-/// signing problem. Reported as a finding against `config-build`, which
-/// installs over the live path; fixing it is out of this conversion's scope.
-///
-/// So the build-bearing tests take this as a writer and every test that execs
-/// a `config-cli`-backed subcommand takes it as a reader. The shell suite got
-/// both for free by being sequential; cargo's harness is not.
-static CONFIG_CLI_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+/// They share one tree: one makes `crates/config-cli/src/doctor.rs` stale on
+/// purpose while the other asserts every binary is current, so run together
+/// whichever loses the race reports the other's edit. They install into
+/// [`fixture_bin_dir`], never `~/.local/bin`, so no other test waits on them:
+/// on macOS an in-place overwrite of a running binary gets it SIGKILLed (137,
+/// no output), which is what a process-wide reader lock used to guard.
+static BUILD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Exclusive access, for a test that rebuilds and reinstalls the binary.
-fn build_lock() -> std::sync::RwLockWriteGuard<'static, ()> {
-    CONFIG_CLI_LOCK
-        .write()
+/// A panic in one build test must not turn the other into a second failure
+/// with an unrelated message, so a poisoned lock is taken anyway.
+fn build_lock() -> std::sync::MutexGuard<'static, ()> {
+    BUILD_LOCK
+        .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Shared access, for a test that only runs the installed binary.
-///
-/// A panic in a build-bearing test must not turn every reader into a second
-/// failure with an unrelated message, so a poisoned lock is taken anyway.
-fn config_cli_lock() -> std::sync::RwLockReadGuard<'static, ()> {
-    CONFIG_CLI_LOCK
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+/// Where the build-bearing tests install, under cargo's per-target scratch
+/// directory so it persists between runs instead of leaking a temp dir.
+fn fixture_bin_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("config-dispatcher-bin")
 }
 
 /// The subcommands the dispatcher is expected to carry.
@@ -892,7 +869,6 @@ impl WrapperFixture {
 
 #[test]
 fn config_install_delegates_to_config_cli_and_passes_flags_through() {
-    let _cli = config_cli_lock();
     let fixture = WrapperFixture::new();
     let run = fixture.run_against_stub_cli(&["install", "--yes", "--dry-run"]);
     assert_eq!(
@@ -908,7 +884,6 @@ fn config_install_delegates_to_config_cli_and_passes_flags_through() {
 /// `-q` and a suite name through to whichever runner it picked.
 #[test]
 fn config_test_selects_the_host_suite_or_the_docker_one() {
-    let _cli = config_cli_lock();
     let fixture = WrapperFixture::new();
 
     assert_eq!(
@@ -953,7 +928,6 @@ fn config_test_selects_the_host_suite_or_the_docker_one() {
 /// `usage:` the retired shell script's hand-written line used.
 #[test]
 fn config_test_rejects_bad_argument_combinations_with_exit_two() {
-    let _cli = config_cli_lock();
     let fixture = WrapperFixture::new();
 
     let run = fixture.run_against_real_cli(&["test", "--bogus"]);
@@ -1003,7 +977,6 @@ fn config_test_rejects_bad_argument_combinations_with_exit_two() {
 /// that survives its parent is a process leak in every developer's session.
 #[test]
 fn config_test_watch_reruns_on_a_tracked_change_and_stops_when_killed() {
-    let _cli = config_cli_lock();
     let home = Home::new();
     let home_path = home.path();
     let runs = home_path.join("runs");
@@ -1115,7 +1088,6 @@ fn child_is_running(child: &mut std::process::Child) -> bool {
 /// is no second list to update, and no way for the two to drift.
 #[test]
 fn every_help_spelling_lists_every_subcommand() {
-    let _cli = config_cli_lock();
     let home = Home::new();
 
     for spelling in ["help", "--help", "-h"] {
@@ -1151,7 +1123,6 @@ fn names_subcommand(listing: &str, sub: &str) -> bool {
 
 #[test]
 fn help_says_unknown_verbs_go_to_git_and_does_not_fall_through_to_it() {
-    let _cli = config_cli_lock();
     let home = Home::new();
     let run = home.run(&["help"]);
     run.assert_contains("git", "help says unknown verbs go to git");
@@ -1164,7 +1135,6 @@ fn help_says_unknown_verbs_go_to_git_and_does_not_fall_through_to_it() {
 /// printed is the drift this generated listing exists to prevent.
 #[test]
 fn every_subcommand_carries_a_help_description_and_help_prints_it() {
-    let _cli = config_cli_lock();
     let home = Home::new();
     let listing = home.run(&["help"]).text;
 
@@ -1210,7 +1180,6 @@ fn help_description(sub: &str) -> Option<String> {
 /// not a target.
 #[test]
 fn the_help_listing_stays_under_thirty_lines() {
-    let _cli = config_cli_lock();
     let home = Home::new();
     let listing = home.run(&["help"]).text;
 
@@ -1323,7 +1292,6 @@ fn the_separator_does_not_dispatch_to_a_sibling_script() {
 /// `config-cli`'s own contract, asserted in `reload_behavior.rs`.
 #[test]
 fn config_reload_delegates_to_config_cli_and_passes_arguments_through() {
-    let _cli = config_cli_lock();
     let fixture = WrapperFixture::new();
     let run = fixture.run_against_stub_cli(&["reload", "extra-arg"]);
     assert_eq!(
@@ -1359,7 +1327,6 @@ fn doctor() -> PathBuf {
 
 #[test]
 fn config_doctor_exists_and_does_not_shadow_a_git_verb() {
-    let _cli = config_cli_lock();
     assert!(
         is_executable(&doctor()),
         "config doctor exists and is executable"
@@ -1380,27 +1347,10 @@ fn has_repository() -> bool {
     repo_root().join(".cfg").is_dir() || repo_root().join(".git").is_dir()
 }
 
-fn config_bin_dir() -> PathBuf {
-    std::env::var_os("CONFIG_BIN_DIR").map_or_else(
-        || PathBuf::from(std::env::var_os("HOME").expect("HOME is set")).join(".local/bin"),
-        PathBuf::from,
-    )
-}
-
-/// `PATH` with the directory `config-build` installs into placed first.
-///
-/// Doctor reads the binary `PATH` resolves, so the freshly installed one has
-/// to be the one it finds. Without this the test asserts against whichever
-/// copy the environment happened to put first, which on CI is the workflow's
-/// own unstamped build.
-fn doctor_path() -> String {
-    let path = std::env::var("PATH").unwrap_or_default();
-    format!("{}:{path}", config_bin_dir().display())
-}
-
 fn run_build() -> Output {
     Command::new(config_dir().join("config-build"))
         .current_dir(repo_root())
+        .env("CONFIG_BIN_DIR", fixture_bin_dir())
         .output()
         .expect("config-build runs")
 }
@@ -1445,11 +1395,18 @@ fn build_with_tools_runs_each_install_script() {
 /// It fails closed (exit 1, with the git error printed), so this is a
 /// misleading diagnosis rather than a fail-open hole. Reported as a finding;
 /// fixing `config-doctor` is out of this conversion's scope.
-fn run_doctor(configure: impl FnOnce(&mut Command)) -> Run {
+///
+/// `bin_dir` goes first on `PATH` as well as into `CONFIG_BIN_DIR`: doctor
+/// reads the binary `PATH` resolves, and without the prefix it would compare
+/// whichever copy the environment put first, which on CI is the workflow's
+/// own unstamped build.
+fn run_doctor(bin_dir: &Path, configure: impl FnOnce(&mut Command)) -> Run {
+    let path = std::env::var("PATH").unwrap_or_default();
     let mut command = Command::new(doctor());
     command
         .current_dir(repo_root())
-        .env("PATH", doctor_path())
+        .env("CONFIG_BIN_DIR", bin_dir)
+        .env("PATH", format!("{}:{path}", bin_dir.display()))
         .stdin(Stdio::null());
     configure(&mut command);
     let output = command.output().expect("config-doctor runs");
@@ -1496,7 +1453,7 @@ fn doctor_is_silent_and_exits_zero_when_every_binary_is_current() {
         String::from_utf8_lossy(&build.stderr)
     );
 
-    let run = run_doctor(|_| {});
+    let run = run_doctor(&fixture_bin_dir(), |_| {});
     run.assert_status(0, "doctor exits 0 when every binary is current");
     assert_eq!(
         run.text, "",
@@ -1545,8 +1502,6 @@ fn doctor_does_not_report_not_installed_when_dotfiles_root_is_not_home() {
         return;
     }
 
-    let _cli = config_cli_lock();
-
     let scratch = tempfile::tempdir().expect("a temporary directory");
     let split_root = scratch.path().join("split-root");
     fs::create_dir_all(split_root.join(".scripts/config")).expect("creatable");
@@ -1590,7 +1545,12 @@ fn doctor_does_not_report_not_installed_when_dotfiles_root_is_not_home() {
         );
     }
 
-    let run = run_doctor(|command| {
+    // The shim execs `config-cli` from `PATH`, so `PATH` gets this crate's own
+    // build, and the stubs above are reached only through `HOME`.
+    let built_cli = Path::new(env!("CARGO_BIN_EXE_config-cli"))
+        .parent()
+        .expect("the built binary has a directory");
+    let run = run_doctor(built_cli, |command| {
         command
             .env("DOTFILES_ROOT", &split_root)
             .env("HOME", &home)
@@ -1614,9 +1574,8 @@ fn doctor_does_not_report_not_installed_when_dotfiles_root_is_not_home() {
 /// `config-manifest`, this block asserted "stale" against a crate doctor was
 /// correct to ignore, which is a silent pass rather than a real check.
 ///
-/// **This test builds six crates twice**, once to make the probe stale and
-/// once to restore. That is the rest of this file's runtime, and converting
-/// the suite does not change it.
+/// **This test builds six crates**, into [`fixture_bin_dir`]. That is the rest
+/// of this file's runtime.
 #[test]
 fn doctor_reports_a_stale_binary_and_names_the_fix() {
     if !has_repository() {
@@ -1647,7 +1606,7 @@ fn doctor_reports_a_stale_binary_and_names_the_fix() {
 
     fs::write(&probe, format!("{original}\n// staleness probe\n")).expect("writable");
 
-    let run = run_doctor(|_| {});
+    let run = run_doctor(&fixture_bin_dir(), |_| {});
     run.assert_status(1, "doctor exits 1 when a binary is stale");
     run.assert_contains("config-cli", "doctor names the stale crate");
     run.assert_contains("config build", "doctor names the fix");
@@ -1655,9 +1614,9 @@ fn doctor_reports_a_stale_binary_and_names_the_fix() {
     drop(restore);
 }
 
-/// Restores the probe file and rebuilds, even if the test panics first.
+/// Restores the probe file, even if the test panics first.
 ///
-/// Without this, a failing assertion leaves the tree edited and every later
+/// Without this, a failing assertion leaves the source edited and every later
 /// run of this suite (and the developer's next `config doctor`) reports a
 /// stale binary the test created.
 struct ProbeGuard {
@@ -1668,21 +1627,30 @@ struct ProbeGuard {
 impl Drop for ProbeGuard {
     fn drop(&mut self) {
         let _ = fs::write(&self.path, &self.original);
-        let _ = run_build();
     }
 }
 
+/// Copies `source` to `destination`, leaving out a top-level `target/`: an
+/// untracked build directory can be many gigabytes, and a test that copied
+/// one held a push for ten minutes.
 fn copy_tree(source: &Path, destination: &Path) {
-    let output = Command::new("cp")
-        .arg("-R")
-        .arg(source)
-        .arg(destination)
-        .output()
-        .expect("cp runs");
-    assert!(
-        output.status.success(),
-        "copying {} failed: {}",
-        source.display(),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    fs::create_dir_all(destination).expect("the destination is creatable");
+    for entry in fs::read_dir(source).expect("the source is readable") {
+        let entry = entry.expect("a readable entry");
+        if entry.file_name() == "target" {
+            continue;
+        }
+        let output = Command::new("cp")
+            .arg("-R")
+            .arg(entry.path())
+            .arg(destination)
+            .output()
+            .expect("cp runs");
+        assert!(
+            output.status.success(),
+            "copying {} failed: {}",
+            entry.path().display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

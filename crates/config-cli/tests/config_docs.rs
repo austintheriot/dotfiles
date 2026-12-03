@@ -13,9 +13,8 @@ use std::path::{Path, PathBuf};
 /// The repository root, at run time.
 ///
 /// `DOTFILES_ROOT` first, then `HOME`, matching `nvim_lua_units.rs` and
-/// `nvim_config_load.rs`. The manifest walk-up is the last resort and exists
-/// for the `rust-checks.sh` snapshot, where neither variable points at the
-/// archived tree.
+/// `nvim_config_load.rs`. The manifest walk-up is the last resort, for a run
+/// where neither variable holds the manifest.
 ///
 /// Not `CARGO_MANIFEST_DIR` alone: that is a compile-time constant, so a
 /// binary built in one tree and run against another reads the wrong root,

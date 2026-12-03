@@ -93,6 +93,7 @@ impl Stub {
 /// It substitutes the two fields it tracks into whatever `-F` format it was
 /// given and blanks the rest, which is what an unset tmux option expands to.
 const STUB_SCRIPT: &str = r#"#!/bin/sh
+if [ "${1:-}" = -u ]; then shift; else printf 'missing -u: ' >> "$TMUX_CALL_LOG"; fi
 printf '%s\n' "$*" >> "$TMUX_CALL_LOG"
 
 format=''
@@ -178,6 +179,28 @@ fn the_reads_are_batched() {
     assert_eq!(
         lists_few, lists,
         "the read count is the same for two windows as for twenty"
+    );
+}
+
+/// Every call passes `-u`, because without a UTF-8 locale tmux prints the
+/// format's tab separators as `_` and no window line parses.
+#[test]
+fn every_call_forces_utf8() {
+    let stub = Stub::new();
+    let plain = tempfile::Builder::new()
+        .prefix("not-a-repo-")
+        .tempdir_in("/tmp")
+        .expect("a plain directory");
+
+    let calls = stub.calls_for(2, plain.path(), "");
+    assert!(!calls.is_empty(), "the run must have called tmux at all");
+    let missing: Vec<&String> = calls
+        .iter()
+        .filter(|call| call.starts_with("missing -u"))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "every tmux call passes -u, these did not: {missing:?}"
     );
 }
 

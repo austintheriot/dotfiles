@@ -80,6 +80,9 @@ snapshot=$(mktemp -d "${TMPDIR:-/tmp}/rust-checks.XXXXXX") || {
 # Trapped on EXIT rather than removed at the end, so an early exit or a
 # failing check still cleans up.
 trap 'rm -rf "$snapshot"' EXIT
+# Resolved, because macOS TMPDIR sits under the /var symlink and tests that
+# compare against a resolved link target would see /private/var instead.
+snapshot=$(cd "$snapshot" && pwd -P) || exit 1
 
 # The whole ref, not a path list. A list of what crates read at compile time
 # and at run time drifted: tests read tests/, .zshrc, .config/ and setup.sh

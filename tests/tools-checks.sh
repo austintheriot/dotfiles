@@ -54,16 +54,10 @@ snapshot=$(mktemp -d "${TMPDIR:-/tmp}/tools-checks.XXXXXX") || {
 }
 trap 'rm -rf "$snapshot"' EXIT
 
-# crates/ because the workspace takes thumper-core and
-# dotfiles-test-support as path dependencies, and the installer tests read it.
-archive_paths='tools/thumper'
-if git_cmd rev-parse --verify --quiet "$ref:crates" >/dev/null 2>&1; then
-    archive_paths="$archive_paths crates"
-fi
-
-# shellcheck disable=SC2086 # archive_paths is a space-separated pathspec list.
-if ! git_cmd archive "$ref" $archive_paths | tar -x -C "$snapshot"; then
-    printf 'tools-checks: cannot archive %s from %s\n' "$archive_paths" "$ref" >&2
+# The whole ref, not a path list: the tests read files outside tools/thumper
+# (crates/, tests/leak-binary-allow), and a hand-kept list drifted from them.
+if ! git_cmd archive "$ref" | tar -x -C "$snapshot"; then
+    printf 'tools-checks: cannot archive %s\n' "$ref" >&2
     exit 1
 fi
 

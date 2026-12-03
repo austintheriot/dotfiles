@@ -48,6 +48,44 @@ The posted text is Claude's own writing, and reads that way.
 - Write no attribution line and no zone headers in a contribution. `draft-review` adds both. It puts the zone headers at the top of the body. It puts the `attribution` line from its config at the top of the body and of each inline comment. The `Pre-Claude zone` heading stays empty so the user can write above Claude's text before submitting. Never add the headers to a body someone else wrote.
 - When the user's instructions or the repository's `CLAUDE.md` define an attribution line, and the `show` output has none, stop. Tell the user to set `attribution` in the `draft-review` config.
 
+## Comment format: Conventional Comments
+
+Every posted finding follows Conventional Comments (https://conventionalcomments.org/). That covers each inline comment, each unanchored finding in a review body, and each finding in the Dev QA `Other observations` block. The shape:
+
+```
+**<label> (<decorations>):** <subject>
+
+<discussion>
+```
+
+- **The label line comes first.** Nothing precedes it except a repository blocking marker (see Decorations). `draft-review` puts the attribution line above the comment. That is the only other text above the label line.
+- **The subject is one sentence: the finding itself.** For a defect, the subject states what breaks. The discussion holds the trigger, the consequence, the evidence, and the fix or a `suggestion` block.
+- **In a `<details>` block, the label line is the `<summary>`:** `<summary><b>issue (non-blocking):</b> subject</summary>`.
+- **Cross-check lines stay below.** `draft-review` appends "Reproduced in Dev QA" and "Seen in Dev QA" lines after the discussion. They never move the label line.
+
+### Labels
+
+| Label | Use it for |
+|---|---|
+| `issue` | A defect: something behaves other than intended, with a named trigger and consequence. |
+| `suggestion` | A concrete change with no defect in today's code: a coverage finding, a coverage gap, an alignment finding, a change-level finding that names leftover or duplicated structure, or a design finding anchored on a precedent in the repository. |
+| `todo` | A small, necessary, mechanical change with an exact fix: a typo in user-visible text, a wrong string key, a missing entry in a list the change extends. |
+| `question` | A defect that is real only if one fact the author knows and the code does not show holds. The subject asks for that fact. Always `non-blocking`. The skill that posts it defines when a question qualifies. |
+
+Do not use the other labels:
+
+- `praise`: the Voice rules ban praise on another person's pull request. This is a deliberate departure from the Conventional Comments advice to leave one praise per review.
+- `nitpick`, `quibble`, `polish`: the filters drop cosmetic and preference findings.
+- `thought`, `note`, `chore`: the filters drop forward-looking notes and process notes.
+
+### Decorations
+
+- **Every comment carries exactly one of `blocking` or `non-blocking`.** Be explicit, because readers in different repositories assume different defaults.
+- **`blocking` is only for an `issue` at the panel's `blocker` severity, or a Dev QA failure that breaks a listed Test Steps step outright.** Everything else is `non-blocking`. `suggestion`, `todo`, and `question` are always `non-blocking`.
+- **`blocking` is a recommendation to the human reviewer, not a merge decision.** The user reads it before submitting and can change it. The body still never says "before merge", "approve", or "requesting changes".
+- **Add at most one topic decoration, and only when the subject does not already make the topic obvious:** `security`, `test`, `ux`, `performance`, `a11y`, or `i18n`. Every coverage finding and coverage gap carries `test`. Example: `**suggestion (test, non-blocking):**`.
+- **A repository blocking marker goes before the label.** When the repository's `AGENTS.md` or `CLAUDE.md` defines its own marker for a comment that holds the merge, a `blocking` comment starts with that marker. Example, for a marker `Blocker:`: `Blocker: **issue (blocking):** subject`. A `non-blocking` comment never carries the marker.
+
 ## Internals stay out
 
 The posted text says nothing about how it was produced. No mention of a panel, experts, lenses, agents, subagents, skills, severities, confidence scores, dispatch, synthesis, confirm stages, or plans. No mention that the post is one of several passes, or that a local tool ran.
@@ -260,7 +298,7 @@ When `create` exits with a code other than 0, act as follows. The README exit co
 
 - Code 3 with no review URL on stdout: another pending review exists, or someone edited the draft. `create` wrote nothing to GitHub. Tell the user the path of `synthesized.md`, which holds the merged review. Do not touch the other review. When the other review is the user's own hand-written draft, the user can copy text from `synthesized.md` into it. After the user submits or discards it, run `show` and ask again.
 - Code 3 with a review URL on stdout: the new pending review exists, and it has no record. The read-back found different comments. Tell the user to check it on GitHub and delete it. Run `show` again and ask again before the next `create`.
-- Code 65: a contribution is invalid, breaks a merge rule, has an inline comment outside the diff, or holds a local path that `uploads` does not list. `create` uploaded nothing and deleted nothing. Fix the contribution and run `add` again. Then run `show` again, and ask the question again before `create`. When the message says that the pull request head moved, start the run again on the new head.
+- Code 65: a contribution is invalid, breaks a merge rule, has an inline comment outside the diff, or holds a local path that `uploads` does not list. `create` uploaded nothing and deleted nothing. Fix the contribution and run `add` again. Then run `show` again, and ask the question again before `create`. When the message says that the pull request head moved, do not start the run again. Re-check each contribution against the new head: drop each finding that a newer commit fixed, move each anchor that shifted, set `head` to the new head, and add the files again. `/draft-review` describes the steps in its Head moved section.
 - Code 66: a cited file does not exist or was edited after `add`. Write the file again and run `add` again. Then run `show` again, and ask the question again before `create`.
 - Code 75: a contribution changed while `create` ran. Run `show` again, ask again, and on approval run `create`.
 - Code 69 with a review URL on stdout: the new pending review exists, and it has no record. Tell the user to check it on GitHub and delete it. Run `show` again and ask again before the next `create`.
@@ -286,6 +324,8 @@ Any of these means stop and re-read this file:
 - Any sentence describing how the post was produced.
 - A comment or section whose first clause names a kind of review rather than a result.
 - The words "consider", "might want to", "could be cleaner", "nit:", "worth a ticket" in the posted text.
+- A posted finding whose first line is not a Conventional Comments label line, or that uses a label other than `issue`, `suggestion`, `todo`, or `question`.
+- A comment with no `blocking` or `non-blocking` decoration, or a `blocking` decoration on anything but a `blocker`-severity `issue` or a broken Test Steps step.
 - A contribution body or comment that carries an attribution line or zone headers.
 - A `draft-review create` run before approval, because that run uploads the images.
 

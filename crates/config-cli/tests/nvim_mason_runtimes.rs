@@ -970,9 +970,10 @@ fn mason_lspconfig_still_gates_ensure_installed_on_an_attached_ui() {
 /// Separate from the test so the absent-tree path is one `None` rather than
 /// a branch inside the assertion.
 fn mason_lspconfig_init() -> Option<PathBuf> {
-    let data_home = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root().join(".local/share"));
+    let data_home = match std::env::var_os("XDG_DATA_HOME") {
+        Some(data_home) => PathBuf::from(data_home),
+        None => PathBuf::from(std::env::var_os("HOME")?).join(".local/share"),
+    };
     let path = data_home.join("nvim/lazy/mason-lspconfig.nvim/lua/mason-lspconfig/init.lua");
     path.is_file().then_some(path)
 }

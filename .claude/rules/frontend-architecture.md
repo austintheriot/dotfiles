@@ -41,7 +41,8 @@ When you evaluate a library, score it on all five. Example: a library with no si
 
 - **One store is the single source of truth for shared state.** The URL, a cache, and component state are projections of the store or are local. They are never a second source of truth.
 - **Model actions as events, not setters.** `queueItemResolved`, not `setQueueItems`. An event names what happened. A setter names an implementation and lets several callers fight over one field.
-- **Derive, do not store.** A value that a selector can compute from other state is not state. Memoize the selector when the computation is expensive or returns a new reference.
+- **Derive, do not store.** A value that a selector can compute from other state is not state. Memoize the selector when the computation is expensive or returns a new reference. A stored derived value must be updated in every reducer case that touches its source, and the next new action will forget one.
+- **Let the data carry the change.** A view or cache refreshes because the data it reads changed. It must not depend on a writer that remembers to bump a version, set a dirty flag, or fire a "changed" event. Key caches on the data. When a manual invalidation signal is unavoidable (an imperative renderer, a canvas, a measurement cache), one function owns both the write and the signal.
 - **Local UI state is a named exception, not a leak.** An open dropdown, a hover, and an unsent text field can live in the component. Write the exception into the project rules so a reviewer can tell "allowed local state" from "shared state that escaped the store". The test: if another component, the URL, a test, or a log ever needs the value, it belongs in the store.
 - **Keep the store serializable.** Class instances, `File` objects, promises, timer handles, and unsubscribe functions do not go in the store. See section 3 for where they go.
 - **Model optional values as a plain data `Maybe` or a discriminated union**, not as a class. A class instance fails serializability checks and fails structural equality in tests.
@@ -300,6 +301,8 @@ Each one is cheap to prevent and expensive to find later:
 - One effect union and one interpreter file shared by every feature, past a few dozen variants.
 - A data load started from a render or update hook with a local "already requested" guard.
 - A route field that the type carries and the URL does not.
+- A stored value that a selector can derive (a count, a total, a flag), updated by hand in more than one reducer case. Check every case that writes the source, and flag the ones that skip it.
+- A manual invalidation signal (version counter, dirty flag, `notify()`, "changed" event) that a write must fire for a view or cache to refresh. Check every writer in the diff for the call.
 - A fire-and-forget effect with no rejection handler.
 - A rule stated in a README with no lint rule or test behind it.
 - A feature that imports another feature's slice, thunks, or fixtures directly, or `shared/` importing from `app/` or `features/`.

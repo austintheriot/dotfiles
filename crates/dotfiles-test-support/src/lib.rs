@@ -67,8 +67,7 @@ pub mod repo {
     ///
     /// `DOTFILES_ROOT` first, then `HOME`, accepting either only when
     /// `crates/Cargo.toml` is under it. The manifest walk-up is the last
-    /// resort and exists for the `rust-checks.sh` snapshot, where neither
-    /// variable points at the archived tree.
+    /// resort, for a run where neither variable holds the manifest.
     ///
     /// Not `CARGO_MANIFEST_DIR` alone: that is a compile-time constant, so a
     /// binary built in one tree and run against another reads the wrong root,

@@ -144,6 +144,14 @@ The dependency points the wrong way. Domain code imports from infrastructure cod
 
 **Fix shape** (hexagonal / clean / onion architectures): domain owns the interfaces it needs; infrastructure implements them. Domain knows nothing about HTTP / DB / queues. Code-level: `import` graph points inward; never outward. (See `~/.claude/rules/oo-patterns.md` § Hexagonal Architecture.)
 
+### 11. Change propagation owned by every writer
+
+Ask a fifth question of each piece of derived state: when the source changes, who makes the consumers see it? The healthy answer is "the source itself": consumers read or derive from the source, so a write cannot skip them. The broken answer is "each writer": a stored copy (a count, a summary, a flag) or a manual signal (a version bump, a dirty flag, `notify()`, a "changed" event) that every write path must remember. Ownership of correctness is then spread across all present and future writers, and nothing enforces it. The cost of a miss is a silent stale value.
+
+**Fix shape**: move the decision to the source. Derive the value where it is read (a selector, a memo, a computed getter), or give the source one write function that also invalidates. When a cache must stay, key it on the source data so a new value cannot hit an old entry. The defect catalog entry, with the review count, is in `~/.claude/rules/bug-patterns.md` § Change tracking that every writer must remember.
+
+**Related cost (performance, not correctness)**: a coarse signal ("this whole entity changed") forces every consumer to re-run on any write, even an equal one. Shape state like the reads: give consumers the narrowest projection they need. Treat this as a design finding only with a measurement, per `~/.claude/rules/performance.md`.
+
 ---
 
 ## The review heuristic

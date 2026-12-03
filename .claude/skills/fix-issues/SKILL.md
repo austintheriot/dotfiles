@@ -16,7 +16,7 @@ Three skills share one PR and one worktree:
 | `/monitor-ci` | CI status and the AI review bot run. Called after every push this skill makes. |
 | `/keep-fresh` | Merges of the base branch. Arm it when the PR is otherwise done, as CLAUDE.md says. |
 
-Run all three in the same session. Session cron jobs fire only while the session is idle, so their ticks never overlap. Two sessions on one worktree can race.
+Run all three in the same session. Each watcher wakes the session only when it exits, and the session runs one wake at a time, so ticks never overlap. Two sessions on one worktree can race.
 
 ## Authorization
 
@@ -31,10 +31,10 @@ It is **not** authorization to speak for Austin. Do not reply to a thread, resol
 ## Modes
 
 - **Start** (`/fix-issues [PR]`): Step 1, one tick at once, then Step 2.
-- **Tick** (`/fix-issues --tick <PR> <worktree>`): the cron job sends this prompt. Run Step 3 in `<worktree>`.
-- **Stop** (`/fix-issues --stop [PR]`): `CronList`, then `CronDelete` each job whose prompt names this PR. Report the deleted IDs and the open needs-discussion items.
+- **Tick** (`/fix-issues --tick <PR> <worktree>`): the watcher's exit output names this command (Step 2). Run Step 3 in `<worktree>`, then arm the watcher again.
+- **Stop** (`/fix-issues --stop [PR]`): `bun ~/.claude/scripts/pr-watch.ts stop --repo <repo> --pr <PR> --kind feedback`. Report the result and the open needs-discussion items.
 
-`/monitor-ci` can also hand off to this skill. When its Step 4 finds new AI review comments and this skill's job exists for the PR, run one tick at once instead of waiting for the cron.
+`/monitor-ci` can also hand off to this skill. When its Step 4 finds new AI review comments and `pr-watch.ts status --repo <repo> --pr <PR>` lists a `feedback` watcher, run one tick at once instead of waiting for the watcher.
 
 ## Step 1: Resolve the PR
 
@@ -47,13 +47,30 @@ With no argument, use the PR for the current branch. When no PR exists, stop and
 
 ## Step 2: Arm the watch
 
-Load `CronCreate`, `CronList`, and `CronDelete` with `ToolSearch` when they are deferred. When `CronList` already shows a job for this PR, report its ID and add nothing. Otherwise:
+The watcher is `~/.claude/scripts/pr-watch.ts`, a Bun script run as a background task. It polls the PR every 20 minutes and prints nothing while there is no new feedback. It exits when there is, and the harness wakes the session. A quiet poll adds nothing to the chat. Never use `CronCreate` for this skill: every cron fire puts its prompt in the chat.
 
-```
-CronCreate(cron: "9,29,49 * * * *", prompt: "/fix-issues --tick <PR> <worktree>")
-```
+1. **Check for a running watcher.** `bun ~/.claude/scripts/pr-watch.ts status --repo <repo> --pr <PR>`. When it lists a `feedback` watcher, report its pid and add nothing.
+2. **Test one poll in the foreground.** Run the arm command below with `--once` added. It must print `quiet` or `feedback`. When it prints `error`, fix the cause before you arm.
+3. **Arm** with the Bash tool's `run_in_background: true`:
 
-Tell Austin the limits: the job lives only in this session, recurring jobs expire after 7 days, and a long turn delays a tick.
+   ```bash
+   bun ~/.claude/scripts/pr-watch.ts feedback --repo <repo> --pr <PR> --since <watermark> --on-wake "/fix-issues --tick <PR> <worktree>"
+   ```
+
+   `<watermark>` is the UTC ISO-8601 time at which the last tick started 3b. Items after it wake the watcher. The ledger drops any item a tick already handled. Add `--ignore-author <login>` for each CI status bot that posts comments.
+
+When the watcher exits, read its output. The first line is `pr-watch feedback <repo>#<PR>: <reason>`:
+
+| Reason | Action |
+|---|---|
+| `feedback` | Run the `next:` command (a tick), then arm again with the new watermark. |
+| `closed` | Report open needs-discussion items. Run `/clean-up <PR>` unless a `/keep-fresh` watcher for the PR runs, then end. Do not arm again. |
+| `expired` | The 7-day cap (`--max-hours 168`) ran out. Tell Austin, and run `/fix-issues` again to renew. |
+| `error` | Three polls in a row failed. Arm again once. When the next watcher also ends in `error`, report the error lines and stop. |
+| `stopped` | Stop mode ran. Do nothing. |
+| `already-running` | Another watcher has the PR. Report its pid. |
+
+Tell Austin the limits: the watcher lives only in this session, it gives up after 7 days, and a wake waits while a turn runs. When the harness drops an exit notification, no watcher runs and nothing re-arms it. `status` then prints `none`.
 
 ## Step 3: Tick
 
@@ -61,7 +78,7 @@ Tell Austin the limits: the job lives only in this session, recurring jobs expir
 
 Do these in one Bash call that prints one word. A tick with no new feedback prints `skip-no-feedback` and writes no text reply, the same as a quiet `/keep-fresh` tick.
 
-1. PR state is `OPEN`. When it is `MERGED` or `CLOSED`, delete the job, report open needs-discussion items, and end.
+1. PR state is `OPEN`. When it is `MERGED` or `CLOSED`, stop the watcher, report open needs-discussion items, run `/clean-up <PR>` unless a `/keep-fresh` watcher for the PR runs, and end.
 2. The worktree exists and has the PR's head branch checked out.
 3. No merge, rebase, or cherry-pick is in progress. A `/keep-fresh` merge can be mid-flight.
 4. `git status --porcelain --untracked-files=no` is empty. Never stash, reset, or commit Austin's uncommitted work. Skip the tick instead.
@@ -139,7 +156,7 @@ After a tick that did something, print:
 - **Needs your call**: each Discuss item with the trade and your recommendation. Put these first when any exist.
 - Each Answer item with its draft reply.
 - CI result from `/monitor-ci`.
-- Next tick time.
+- The watcher's state: re-armed with its watermark, or stopped and why.
 
 Re-list open Discuss items in every report until Austin decides them. Never let one drop silently.
 

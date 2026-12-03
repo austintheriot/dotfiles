@@ -22,10 +22,18 @@ This skill is the explicit invocation of the user's preference for item-by-item 
 2. **Do not re-present the list.** Go straight to the first `AskUserQuestion`. No numbered recap, no overview, no preamble. The user already has the list on screen.
 
 3. **Walk one item at a time, using `AskUserQuestion` per item.** For each item:
-   - Open the question text with a very brief ELI5-style summary: one or two sentences, plain words, no jargon, saying what the item is and why it matters. Explain it as if to someone who has not read the code or the list.
+   - **Required position marker, every question:** set the `header` chip to `N of M`, and start the question text with `N of M:`. `N` is this item's number and `M` is the total in the batch. When an item is added or dropped mid-walk, update `M` from that question on. No question goes out without the marker, including follow-ups on the same item (`3 of 7 (follow-up):`).
+   - After the marker, open the question text with a very brief ELI5-style summary: one or two sentences, plain words, no jargon, saying what the item is and why it matters. Explain it as if to someone who has not read the code or the list.
    - After the ELI5 line, add at most one short line on the tradeoff or your opinion, when that line changes the decision. Leave out anything else. The user picks `more-info` or `discuss` for depth.
    - Offer decision options: `action-now`, `defer`, `modify`, `drop`, `more-info`, `discuss`. Tailor the option labels and descriptions to the item where it helps -- e.g., for a review finding, `fix`, `defer`, `wontfix`, `discuss` may read more naturally. The user can always type a free-form response instead of picking; flag this implicitly by keeping option count small and option text specific.
    - When one option is clearly the right call, put it first and append ` (Recommended)` to its label. Give the reason in the option description, in one short clause. When the options are a real toss-up, or the choice depends on a preference only the user holds, mark nothing. A false recommendation is worse than none. Never mark `more-info` or `discuss` as recommended. The recommendation is not a mid-walk synthesis: it is about this item only.
+   - **When the item is feedback from someone else** (a PR reviewer, a review bot, a QA tester, a teammate in a thread), the question text has five parts, in this order:
+     1. **Who:** the reviewer's name or login.
+     2. **Their words:** quote the comment verbatim in quotation marks. Trim to the sentences that carry the ask. Never paraphrase in place of the quote.
+     3. **Link:** the bare URL to the comment (`#discussion_r<id>`, `#issuecomment-<id>`, or `#pullrequestreview-<id>`). Leave it out only when no URL exists, and say so.
+     4. **ELI5:** what the item is and why it matters, as above.
+     5. **The ask:** the decision you need, as one question.
+     The opinion line and the `(Recommended)` rules still apply after the ELI5.
    - Record the decision in a running tally (in your head / in a TaskList if it helps).
    - Move to the next item once the current one is resolved, either by their pick or by their free-form answer indicating they're done.
 
@@ -51,7 +59,7 @@ This skill is the explicit invocation of the user's preference for item-by-item 
 The most common entry is mid-conversation: you produced a list with a synthesis at the bottom, the user pushed back. Behavior:
 
 - Acknowledge briefly. ("Got it -- backing up.")
-- Open the first `AskUserQuestion` with #1's ELI5 summary and decision options. Do not restate the list.
+- Open the first `AskUserQuestion` with `1 of M:`, then #1's ELI5 summary and decision options. Do not restate the list.
 
 Do not re-apologize on every subsequent item. The user wants the pattern, not the meta-conversation about it.
 
@@ -64,6 +72,7 @@ Do not re-apologize on every subsequent item. The user wants the pattern, not th
 
 ## Anti-patterns
 
+- A question with no `N of M` marker. The user cannot see how far along the walk is.
 - Re-listing all items before the first question. The recap costs the user a scroll and adds nothing. If the user wants #3 first, they will say so in a free-form answer.
 - Long per-item summaries. The ELI5 line is the summary. Jargon, file paths, and multi-paragraph context belong in the `more-info` follow-up, not in the first question.
 - Producing the per-item discussion *and* a running synthesis ("so far it looks like..."). The synthesis comes only at the end.

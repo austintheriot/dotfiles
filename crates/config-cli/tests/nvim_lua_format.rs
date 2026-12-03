@@ -67,7 +67,7 @@ fn tool_path(name: &str) -> Option<PathBuf> {
         }
     }
 
-    let mason = repo_root()
+    let mason = PathBuf::from(std::env::var_os("HOME")?)
         .join(".local/share/nvim/mason/bin")
         .join(name);
     is_executable(&mason).then_some(mason)

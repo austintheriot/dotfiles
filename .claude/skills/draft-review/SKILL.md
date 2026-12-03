@@ -115,7 +115,7 @@ When `add` prints a process-term warning (the warning names each phrase and its 
 
 When `add` exits with a code other than 0 for an agent's file, keep that file. Write the `not-run` contribution to a new path in `<dir>`, and run `add` on it. Put the `add` error and the path of the kept file in `handback`. Report both to the user in step 6.
 
-Each contribution names a `head`. When a `head` is not the head from step 1, the pull request changed during the run. Stop, and tell the user. Do not run `show` or `create`.
+Each contribution names a `head`. Before `add`, compare that `head` and the current pull-request head with the head from step 1. When the pull request moved, follow [Head moved](#head-moved) before you continue.
 
 ### 4. Round two
 
@@ -138,14 +138,16 @@ The command writes `<dir>/to-verify.json` and `<dir>/to-trace.json`. Each file h
 
 Use the same agent type, model rule, and prompt as in step 2. Handle a user action from the Dev QA agent as step 2 says. Wait for every agent that you dispatched. Then check each round-two file that exists:
 
-1. Read its `head`. When the `head` is not the head from step 1, do not add the file.
+1. Read its `head`. When the pull request moved, follow [Head moved](#head-moved) for every contribution, this file included.
 2. Otherwise, run `draft-review add` on it.
 
-A round-two file can be absent, name another head, or fail `add`. An `add` that exits 65 because the set breaks a merge rule stores nothing. In each case, that cross-check did not run. The contract has no `not-run` status for a round-two kind, so do not write a replacement. Step 1 cleared the store for this head. So a round-two contribution that is not in the store leaves the draft unchanged. Report the cross-check that did not run to the user in step 6.
+A round-two file can be absent or fail `add`. An `add` that exits 65 because the set breaks a merge rule stores nothing. In each case, that cross-check did not run. The contract has no `not-run` status for a round-two kind, so do not write a replacement. Step 1 cleared the store for this head. So a round-two contribution that is not in the store leaves the draft unchanged. Report the cross-check that did not run to the user in step 6.
 
 ### 5. Show, ask, create
 
 Run `draft-review show --pr <n> --head <head>`. Print the whole output in chat.
+
+Read each inline comment and each finding `<summary>` in the output. Each one opens with a Conventional Comments label line, as the posture file defines it. A trace comment from round two follows the same rule. When one does not, send it back to the agent that wrote the file with SendMessage, then run `add` and `show` again.
 
 The user's instructions or the repository's `CLAUDE.md` can define an attribution line. When one does, and the `show` output has no attribution line, stop. Tell the user to set `attribution` in the `draft-review` config.
 
@@ -153,6 +155,25 @@ Ask one question: "Create the pending review?" Wait for the answer.
 
 - **The answer approves.** Run `draft-review create --pr <n> --head <head>`.
 - **The answer declines, or asks for a change.** Do not run `create`. The store keeps the contributions for this head. A changed contribution needs `add`, then `show`, then the question again.
+
+### Head moved
+
+A push to the pull request during the run is normal, most often a merge of the base branch. Do not throw the results away, and do not start the run again. Carry them to the new head.
+
+`draft-review create` still refuses a run whose head is not the pull-request head (exit 65, "the pull request head moved"). The refusal guards the inline anchors: a comment posts against the new head, so a line number from the old diff can point at other code. The carry below is how the run gets past it.
+
+1. Read the new head: `gh pr view <n> --json headRefOid`.
+2. Dispatch one `general-purpose` agent for a light re-check. Give it the old head, the new head, and the path of each contribution in the store for the old head. The agent:
+   - Lists the commits in `<old>..<new>`. A merge of the base branch that changes no file in the pull-request diff needs no further check.
+   - For each finding and inline comment, decides one of: still present, fixed, or moved. Fixed means a commit in the range changes the anchored code so that the defect is gone, or a Dev QA symptom has a fix that clearly targets it. It does not re-review the new code and does not look for new findings.
+   - Writes each contribution again to a new path in `<dir>`, with `head` set to the new head. It removes each fixed finding and its comments, updates each moved anchor to a line it verified in the new diff (the posture file's Verify inline anchors check), and edits any body sentence that names a removed finding. It leaves all other text as it is. The Dev QA body keeps the commit it tested.
+   - Puts one hand-back line per retracted or moved finding, with the commit that fixed or moved it.
+   - Follows the step 2 prompt rules: no question, no `draft-review`, no GitHub writes. It replies with the new paths only.
+3. Run `draft-review clear` for the new head, then `add` on each new path.
+4. Run `show` for the new head.
+   - **Nothing retracted or moved, and the user already approved `create` for the old head.** The approval carries. Run `create` for the new head. Tell the user in one line that the head moved and that the text did not change.
+   - **Anything retracted or moved, or no approval yet.** Print the `show` output, list the retracted and moved findings, and ask the question in step 5.
+5. When the head moves again during this re-check, repeat from step 1.
 
 ### 6. Report
 
@@ -187,7 +208,7 @@ When `create` exits with a code other than 0, tell the user what happened and wh
 | 3, no URL on stdout | `create` changed nothing on GitHub. Another pending review exists, someone edited the draft, the user submitted the first draft for this head, or a submitted review already holds this content. | Print the message from stderr. Give the path of `synthesized.md`, which holds the merged review. Do not touch the other review. To add new findings to a submitted review, the user copies them from `synthesized.md` by hand. |
 | 3, URL on stdout | A new pending review exists, and `draft-review` kept no record of it. Its comments did not match the request. | Give the URL. Tell the user to check the review on GitHub and to delete it before the next `create`. |
 | 64 | The command line was wrong. | Print the message. The command in this skill is wrong. Do not run `create` again. |
-| 65 | A contribution is invalid, the contributions break a merge rule, an inline comment is outside the pull-request diff, or `draft.json` is invalid. `create` uploaded nothing and deleted nothing. | Print the message. For an invalid `draft.json`, the message names the file and the pending review. Give the user the steps that the message names. For a comment outside the diff, the fix is a changed contribution: `add`, then `show`, then the question again. |
+| 65 | A contribution is invalid, the contributions break a merge rule, the pull request head moved, an inline comment is outside the pull-request diff, or `draft.json` is invalid. `create` uploaded nothing and deleted nothing. | When the head moved, follow [Head moved](#head-moved). Otherwise, print the message. For an invalid `draft.json`, the message names the file and the pending review. Give the user the steps that the message names. For a comment outside the diff, the fix is a changed contribution: `add`, then `show`, then the question again. |
 | 66 | A cited file is missing or changed, two contributions recorded different content for one file, or the store holds nothing for the head. | Print the message. When a file changed after `add`, run `add` again on its contribution. Then run `show` again, and ask the question again. |
 | 69, no URL on stdout | `gh` is missing or not signed in, or a GitHub call or an upload failed. | Print the message. When the message says that the old draft was deleted, the old draft is gone. Running `create` again needs a new approval. |
 | 69, URL on stdout | A new pending review exists, and `draft-review` kept no record of it. The read-back of its comments failed. | Give the URL. Tell the user to check the review on GitHub and to delete it before the next `create`. |
@@ -208,5 +229,7 @@ Any of these means stop and re-read the rule it breaks:
 - Any submit, review event, review re-request, or change to the pull request state.
 - A `not-run` reason that names an agent, a skill, or a tool.
 - A pending review by the user that `draft-review` did not create, and the agents start anyway.
-- A contribution for a head other than the head from step 1, and the run continues to `show`.
+- A contribution for a head other than the head from step 1 reaches `add` without the Head moved re-check.
+- The run starts again from step 1 because the head moved.
 - Round one starts before `draft-review clear` runs for the head.
+- The question is asked while a posted finding has no Conventional Comments label line.

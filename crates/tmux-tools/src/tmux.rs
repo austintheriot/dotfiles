@@ -66,8 +66,13 @@ impl Server {
 
     /// Builds a `tmux` command, prefixed with `-L <socket>` when the test
     /// seam is set.
+    ///
+    /// `-u`: without a UTF-8 locale, tmux prints the tab separators in
+    /// `STATE_FORMAT` as `_`, every line then fails to parse, and the run
+    /// renames nothing while exiting 0.
     fn command(&self) -> Command {
         let mut command = Command::new("tmux");
+        command.arg("-u");
         if let Some(socket) = &self.socket {
             command.args(["-L", socket]);
         }

@@ -333,6 +333,14 @@ fn repo_with_a_workspace(parent: &Path) -> PathBuf {
 /// under test here is only the branch that reads the status cargo returns, so
 /// the stub decides that status and the real toolchain never runs.
 fn rust_checks_with_stub_cargo(body: &str) -> (Option<i32>, String) {
+    rust_checks_with_stub_cargo_and_env(body, &[])
+}
+
+/// [`rust_checks_with_stub_cargo`] with extra environment for the script.
+fn rust_checks_with_stub_cargo_and_env(
+    body: &str,
+    extra_env: &[(&str, &str)],
+) -> (Option<i32>, String) {
     let sandbox = tempfile::Builder::new()
         .prefix("rust-checks-signal")
         .tempdir_in("/tmp")
@@ -359,6 +367,7 @@ fn rust_checks_with_stub_cargo(body: &str) -> (Option<i32>, String) {
         // trap is documented in ~/.claude/rules/dotfiles-tests.md.
         .env("GIT_DIR", repo.join(".git"))
         .env("GIT_WORK_TREE", &repo)
+        .envs(extra_env.iter().copied())
         .output()
         .expect("rust-checks.sh runs");
 
@@ -438,5 +447,47 @@ fn a_failing_test_still_runs_clippy() {
         code,
         Some(1),
         "a failing test did not block the push: {output}"
+    );
+}
+
+/// The suite resolves the repository root to the snapshot, not the live home.
+///
+/// `dotfiles_test_support::repo::root()` prefers `DOTFILES_ROOT`, then
+/// `HOME`. On a developer machine `HOME` holds a real `crates/Cargo.toml`, so
+/// without this export every root-relative test read the live working tree
+/// while the gate claimed to check `$ref`. One such test copied a 9.7 GB
+/// untracked `crates/target` and held the push for ten minutes.
+#[test]
+fn cargo_test_sees_the_snapshot_as_the_repository_root() {
+    let (code, output) = rust_checks_with_stub_cargo_and_env(
+        "if [ \"$1\" = test ]; then echo \"ROOT=$(cd \"$DOTFILES_ROOT\" && pwd -P)\"; echo \"CWD=$(pwd -P)\"; echo \"LOCALE=$LC_ALL\"; fi\nexit 0",
+        &[("DOTFILES_ROOT", "/nonexistent-live-root"), ("LC_ALL", "C")],
+    );
+    assert_eq!(code, Some(0), "the stubbed gate did not pass: {output}");
+
+    let field = |name: &str| {
+        output
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .map(str::to_owned)
+            .unwrap_or_else(|| panic!("the stub cargo printed no {name} line: {output}"))
+    };
+    let root = field("ROOT=");
+    let cwd = field("CWD=");
+    assert!(
+        !root.is_empty(),
+        "DOTFILES_ROOT did not name an existing directory: {output}"
+    );
+    assert_eq!(
+        PathBuf::from(&root).join("crates"),
+        PathBuf::from(&cwd),
+        "cargo test ran in {cwd} but DOTFILES_ROOT named {root}, so root-relative \
+         tests read somewhere other than the snapshot"
+    );
+    assert_eq!(
+        field("LOCALE="),
+        "C.UTF-8",
+        "cargo test ran without a pinned UTF-8 locale, so tmux and nvim tests \
+         pass or fail depending on the shell that started the push"
     );
 }

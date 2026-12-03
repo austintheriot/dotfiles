@@ -1,5 +1,5 @@
 ---
-last-verified: 2026-10-17
+last-verified: 2026-11-19
 sources:
   - bug-patterns.md
   - data-flow-and-ownership.md
@@ -33,6 +33,7 @@ Source: `bug-patterns.md`. Agent: `bug-hunter`.
 - **Sync inside async**: blocking IO or `block_on` inside an async runtime stalls every task on that worker.
 - **Cache triad**: every `get / compute / set` needs an answer for invalidation, stampede, size bound, negative caching, and key completeness. A key that omits a parameter leaks data across users.
 - **Sticky marker**: an effect that must run once per event reads a flag that stays set. The effect fires again on the next mount. Key the effect on the event id, not on flag presence. A regression test must set the marker before mount.
+- **Writer-maintained change tracking**: a stored derived value (a count, a total, a flag) or a manual invalidation signal (version bump, dirty flag, `notify()`) that every write path must update by hand. The next writer that forgets gives a silent stale value. Derive from the source, or route every write through one function that also invalidates.
 - **Optionality**: every `?.`, `!`, `as`, `unwrap`, `?? 0`, and "never null" comment can hide a real absent case. `?? 0` turns "no data" into a valid zero.
 - **Numbers**: allocation sizes multiplied without overflow checks, truncating casts, money in floats, signed and unsigned compared, off-by-one bounds.
 - **Leaks**: every acquire, open, connect, subscribe, and spawn needs a release on every exit path, including error, panic, and cancellation.

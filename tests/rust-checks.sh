@@ -80,47 +80,16 @@ snapshot=$(mktemp -d "${TMPDIR:-/tmp}/rust-checks.XXXXXX") || {
 # Trapped on EXIT rather than removed at the end, so an early exit or a
 # failing check still cleans up.
 trap 'rm -rf "$snapshot"' EXIT
+# Resolved, because macOS TMPDIR sits under the /var symlink and tests that
+# compare against a resolved link target would see /private/var instead.
+snapshot=$(cd "$snapshot" && pwd -P) || exit 1
 
-# crates/ plus every tracked path a crate reads at COMPILE time.
-#
-# config-cli's catalog embeds the dependency manifests with
-# `include_str!("../../../../deps/*.conf")` and `.../*.toml`, which escapes
-# crates/. Whole-directory entries rather than per-file ones, which is why
-# adding the TOML form needed no change here.
-# Archiving crates/ alone left those paths absent and the crate could not
-# compile, while a developer-machine build succeeded because the real files
-# were simply there. That is this repo's dominant bug class, the environment
-# compensating for a gap the engine has, and this gate exists to catch it.
-#
-# A path that no longer exists at $ref is skipped rather than fatal, so an
-# older ref that predates a directory still checks the rest.
-# One entry today. Kept as a list because the next crate that embeds a
-# tracked file will add to it, and a list makes that a one-word change
-# rather than a restructure.
-# `deps` is embedded at compile time. `README.md`, `.scripts` and
-# `.github` are read at RUN time by the converted suites (config_docs reads
-# the README and the config-* scripts, workflow_labels reads the workflows).
-#
-# Widening the snapshot rather than pointing those tests at $HOME is
-# deliberate, and it is this gate's own argument: the comment above says the
-# dominant bug class here is "the environment compensating for a gap the
-# engine has, and this gate exists to catch it." A test that reads the live
-# tree while the gate checks a ref cannot catch that. A test that skips when
-# the file is absent checks nothing at all.
-COMPILE_TIME_PATHS='deps README.md .scripts .github'
-
-archive_paths='crates'
-for compile_time_path in $COMPILE_TIME_PATHS; do
-    if git_cmd rev-parse --verify --quiet "$ref:$compile_time_path" >/dev/null 2>&1; then
-        archive_paths="$archive_paths $compile_time_path"
-    fi
-done
-
-# Word splitting is intended: archive_paths is a space-separated pathspec
-# list built above, not a single path.
-# shellcheck disable=SC2086
-if ! git_cmd archive "$ref" $archive_paths | tar -x -C "$snapshot"; then
-    printf 'rust-checks: cannot archive %s from %s\n' "$archive_paths" "$ref" >&2
+# The whole ref, not a path list. A list of what crates read at compile time
+# and at run time drifted: tests read tests/, .zshrc, .config/ and setup.sh
+# too, and every omission sent a test to the live home folder instead (see
+# DOTFILES_ROOT below). The archive is about 14 MB and takes under a second.
+if ! git_cmd archive "$ref" | tar -x -C "$snapshot"; then
+    printf 'rust-checks: cannot archive %s\n' "$ref" >&2
     exit 1
 fi
 
@@ -145,10 +114,22 @@ status=0
 # fixture took ~/.cfg/index.lock and blocked every `config` command until the
 # process was killed. tests/pre-push guards its Docker call the same way and
 # says the same thing.
+#
+# DOTFILES_ROOT names the snapshot, overriding any value the caller exports.
+# dotfiles_test_support::repo::root() tries DOTFILES_ROOT before HOME, and on
+# a developer machine HOME holds a real crates/Cargo.toml. Without this, every
+# root-relative test read the live working tree, not $ref, and one copied a
+# 9.7 GB untracked crates/target.
+#
+# A UTF-8 locale, pinned as the Docker image pins it. A hook started from
+# launchd, cron or an agent shell has no LANG, and then tmux prints format tab
+# separators as `_` and nvim's formatter tests fail, so the verdict depended
+# on which shell ran the push.
 run_in_snapshot() {
     (
         cd "$snapshot/crates" || exit 1
-        env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_PREFIX "$@"
+        env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_PREFIX \
+            DOTFILES_ROOT="$snapshot" LANG=C.UTF-8 LC_ALL=C.UTF-8 "$@"
     )
 }
 

@@ -77,6 +77,8 @@ Every agent listed here knows how to operate in consult mode (either because it 
 - **`app-privacy-compliance`** -- GDPR / US state patchwork / COPPA, consent ordering, data minimization, deletion propagation, privacy manifests and store declarations. Engineering guidance, not legal advice.
 - **`native-bridge`** -- Electron / Tauri / React Native / Flutter / KMP / Capacitor bridges, IPC contract design, the renderer trust boundary, WebView-in-native, serialization and version skew.
 - **`input-and-peripherals`** -- pointer / stylus / touch / keyboard / gamepad input fidelity, and camera / mic / Bluetooth / location / file / USB access with their permission models.
+- **`pkm-methods`** -- note-making method and learning: Zettelkasten, evergreen notes, PARA, MOCs, the loci communes and commonplace tradition (Erasmus, Melanchthon, Gerhard, Quenstedt), what builds expertise, vault organization and review habits.
+- **`obsidian`** -- Obsidian vault mechanics: Obsidian-flavored Markdown, typed properties, Bases, Canvas, plugins and their status, CLI / REST / MCP access, and on-disk edits that keep links resolving.
 - **`citation-and-bibliography`** -- citation styles and what they require, CSL / BibTeX / BibLaTeX substrate choice, identifier contracts (DOI, ORCID, arXiv, ISBN), bibliographies as build artifacts in docs-as-code pipelines, retraction checking.
 - **`scholarly-publishing`** -- venue choice and what it obligates, peer review and deanonymization, preprints and version identity, OA routes and funder mandates, retraction detection, scholarly metadata and indexing, preservation, reproducibility artifacts, white-paper credibility.
 - **`copyright-and-permissions`** -- copyright notice form, term and public domain, fair use vs fair dealing, permissions clearance for quotations / images / fonts, Creative Commons attribution, generated notice and attribution pipelines. Engineering guidance, not legal advice.
@@ -193,6 +195,8 @@ When the agent isn't named, infer from question keywords. The strongest signals:
 | "Do we need consent for this / how do I handle deletion requests / what goes in the privacy label" | `app-privacy-compliance` |
 | "How should I design this IPC / expose native code to JS / secure my Electron or Tauri app" | `native-bridge` |
 | "How do I handle stylus input / request this permission / access this device" | `input-and-peripherals` |
+| "How should I organize my notes / is this note any good / Zettelkasten or loci communes / how do I review what I read" | `pkm-methods` |
+| "Why did my links break / how do I write this property or Base / is this plugin maintained / how should a script edit my vault" | `obsidian` |
 | "How should I cite this / which style / why is my bibliography wrong / should I use CSL or BibLaTeX" | `citation-and-bibliography` |
 | "Where should I publish this / does this satisfy my funder's OA mandate / how do I make this white paper citable" | `scholarly-publishing` |
 | "Do I need permission to quote or reproduce this / what goes in the copyright notice / is our attribution list complete" | `copyright-and-permissions` |

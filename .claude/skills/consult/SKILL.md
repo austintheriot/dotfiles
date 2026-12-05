@@ -62,6 +62,7 @@ Every agent listed here knows how to operate in consult mode (either because it 
 - **`graphics-programming`** -- WebGL / WebGPU, 2D vector graphics, text shaping (HarfBuzz / SDF / MSDF), shaders, GPU best practices.
 - **`interaction-design`** -- Norman's gulfs and slips-vs-mistakes, Nielsen's heuristics, the Laws of UX with their misapplications corrected, state completeness (empty / loading / partial / error / unauthorized), undo versus confirm, response-time thresholds, validation timing, motion duration and easing, deceptive design and its current enforcement.
 - **`visual-hierarchy`** -- typography (measure, scale, leading, tabular figures), Gestalt grouping, spacing and grid, OKLCH and perceptually uniform colour, APCA versus WCAG 2.x, data-table craft, and the density argument for professional tools.
+- **`ai-ui-slop`** -- whether a UI reads as generated and undecided: default palettes and fonts, the hero formula, template card grids, scroll-reveal everywhere, any-product copy. Scores tell clusters with a reason test, tracks second-generation defaults.
 - **`design-systems`** -- three-tier token architecture, DTCG format, token naming, component API design (variants over boolean piles, escape hatches, ref forwarding), theming, governance, component versioning, and design-to-code drift.
 - **`ai-interface-design`** -- calibrated trust, the HAX eighteen guidelines, PAIR's chapters, automation bias and anchoring, what to show instead of a confidence number, citation granularity, streaming and cancellation semantics, agent approval gates.
 - **`information-architecture`** -- organization schemes, labeling and information scent, navigation and wayfinding, search versus browse, faceted classification, URLs as architecture, card sorting and tree testing.
@@ -173,6 +174,7 @@ When the agent isn't named, infer from question keywords. The strongest signals:
 | "How do I make this accessible / WCAG / focus management" | `accessibility` |
 | "What should this screen do when it is empty / loading / failed" or "undo or confirm here" | `interaction-design` |
 | "Why does this screen feel flat / what type scale / what spacing / how do I do colour" | `visual-hierarchy` |
+| "Does this site look AI-generated / generic / like a template?" | `ai-ui-slop` |
 | "How should I name and layer my tokens / design this component API / stop the system drifting" | `design-systems` |
 | "How do I show model confidence / cite sources / gate an agent action / avoid over-trust" | `ai-interface-design` |
 | "How should I organize and name these sections / why can nobody find this" | `information-architecture` |

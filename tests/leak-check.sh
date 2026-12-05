@@ -145,7 +145,7 @@ changed_paths() {
     fi
     grep -v '^$' "$TMP_OUT" | sort -u
   else
-    git diff --cached --name-only --diff-filter=ACMR
+    git diff --cached --name-only --diff-filter=ACMR --no-renames
   fi
 }
 
@@ -166,7 +166,7 @@ scan_diff() {
     fi
     cat "$TMP_OUT"
   else
-    tr '\n' '\0' | xargs -0 git diff --cached --no-color -U0 -- 2>/dev/null
+    tr '\n' '\0' | xargs -0 git diff --cached --no-color -U0 --no-renames -- 2>/dev/null
   fi
 }
 

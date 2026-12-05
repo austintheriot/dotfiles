@@ -886,6 +886,62 @@ fn a_renamed_path_does_not_read_as_unscannable() {
         .assert_status(0, "a renamed path does not read as unscannable");
 }
 
+/// A staged move must not read as unscannable when a symlink replaces it.
+///
+/// The commit hook passes its path list back to `git diff --cached` as
+/// pathspecs. When a directory moves and a symlink takes its old name, the
+/// symlink's path is a prefix of the deleted file, so the deleted file joins
+/// the diff and git pairs it with the new file as a 100% rename. A pure rename
+/// has no `+++ b/<path>` header, and the hook blocked a commit that moved
+/// twelve skill directories and linked each one back.
+#[test]
+fn staged_a_move_behind_a_symlink_does_not_read_as_unscannable() {
+    let fixture = Fixture::new();
+    fixture.commit(
+        "olddir/moved.txt",
+        "a line\nb line\nc line\nd line\ne line\n",
+        "add the file at its old path",
+    );
+
+    move_and_link_back(&fixture.repo());
+
+    fixture
+        .run(&[])
+        .assert_status(0, "a move behind a symlink does not read as unscannable");
+}
+
+/// A moved file is still scanned in full, so a move cannot hide a secret.
+///
+/// The positive control for the test above: the fix must make the guard read
+/// the moved content, not skip it.
+#[test]
+fn staged_a_secret_in_a_move_behind_a_symlink_is_blocked() {
+    let fixture = Fixture::new();
+    fixture.commit(
+        "olddir/moved.txt",
+        &format!("a line\nb line\n{}\n", plant_key('A')),
+        "add the file at its old path",
+    );
+
+    move_and_link_back(&fixture.repo());
+
+    fixture
+        .run(&[])
+        .assert_status(1, "a secret inside a moved file is still blocked");
+}
+
+/// Moves `olddir/moved.txt` to `newdir/moved.txt` and stages a symlink named
+/// `olddir` that points at the new directory.
+fn move_and_link_back(repo: &Path) {
+    fs::create_dir_all(repo.join("newdir")).expect("creatable");
+    git(repo, &["mv", "olddir/moved.txt", "newdir/moved.txt"]);
+    if repo.join("olddir").is_dir() {
+        fs::remove_dir(repo.join("olddir")).expect("the emptied old directory is removable");
+    }
+    std::os::unix::fs::symlink("newdir", repo.join("olddir")).expect("linkable");
+    git(repo, &["add", "--", "olddir"]);
+}
+
 /// An empty file counts as scanned, not as unscannable.
 ///
 /// Git emits a `diff --git` line for a zero-byte file and no hunk, so it never

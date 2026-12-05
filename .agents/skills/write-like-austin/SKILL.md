@@ -1,6 +1,6 @@
 ---
 name: write-like-austin
-description: Use when drafting or revising any teammate-facing prose on Austin's behalf -- a pull-request description, a PR / GitHub-issue / code-review comment, a GitHub issue, a Slack message or thread reply, a Linear ticket, a design-doc comment. Also use when asked to "make this sound like me", "write like Austin", "draft a Slack message / PR / comment", or to match Austin's voice on something already drafted. Not for code, commit messages, or personal notes-to-self.
+description: "Use when drafting or revising teammate-facing prose for Austin: PR descriptions, PR or issue comments, GitHub issues, Slack messages, Linear tickets, design-doc comments. Triggers -- \"write like Austin\", \"make this sound like me\", \"draft a Slack message\". Not for code or commit messages."
 ---
 
 # Write like Austin

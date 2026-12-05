@@ -1,6 +1,6 @@
 ---
 name: system-design
-description: System design brainstorm and critique. Walk through the design space for a new service, API, or data flow with options + tradeoffs, OR critique a proposed design from a distributed-systems and DDIA lens. Routes on the first turn -- "designing from scratch" enters brainstorm mode, "review this design" enters critique mode. Pulls in `~/.claude/rules/distributed-systems.md` (principles) and `~/.claude/rules/system-design-patterns.md` (patterns/decisions) as references. Does NOT write code -- produces a design doc or a critique. Use when starting something new, picking a storage strategy, designing an API surface, or wanting an opinionated second pass on a proposal.
+description: "Brainstorm or critique a system design: a new service, API, data flow, or storage choice, with options and tradeoffs from a distributed-systems lens. No code. Produces a design doc or critique. Triggers -- \"help me design X\", \"review this design\", \"which database should we use\"."
 ---
 
 # System Design

@@ -1,6 +1,6 @@
 ---
 name: fp-design
-description: Functional-programming design brainstorm and critique. Walk through what the more "functional" approach to a problem would look like (brainstorm mode), OR critique a proposed design from a functional lens (critique mode). Routes on first turn. Cross-language and cross-domain -- meets the user's language and team where they are. Pulls in `~/.claude/rules/functional-programming.md` (principles) and `~/.claude/rules/functional-patterns.md` (patterns/decisions). Does NOT write code -- produces a design doc or critique with both the "elegant FP" answer AND the pragmatic recommendation, naming the tradeoff. Use when looking for outside-the-box functional solutions, modeling a domain with ADTs, structuring effects, designing concurrent code from an FP angle, or wanting an expert FP opinion on a proposed design.
+description: "Design or critique an approach from a functional-programming lens: ADTs, effects, purity, composition. Gives the elegant FP answer and the pragmatic one, with the tradeoff named. No code. Triggers -- \"what is the functional way to do X\", \"critique this design from an FP view\"."
 ---
 
 # FP Design

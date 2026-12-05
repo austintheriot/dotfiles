@@ -1,6 +1,6 @@
 ---
 name: oo-design
-description: Object-oriented design brainstorm and critique with a pedagogical bias. Walk through what the OO approach to a problem would look like (brainstorm), OR critique a proposed OO design (critique). Routes on the first turn. Multi-paradigm -- often presents both the OO design and the FP/hybrid alternative with tradeoffs named. Pulls in `~/.claude/rules/object-oriented-programming.md` (principles, five lineages, SOLID/CUPID) and `~/.claude/rules/oo-patterns.md` (Gang of Four + DDD + hexagonal/clean/onion). Does NOT write code -- produces a design doc or critique. Use when designing OO code in unfamiliar territory, evaluating someone's proposed OO design, modeling a domain with entities and aggregates (DDD), or wanting an expert OO opinion even though you'd default to FP.
+description: "Design or critique object-oriented code with a teaching bias: patterns, SOLID, DDD aggregates, hexagonal and clean architecture, often with the FP alternative beside it. No code. Triggers -- \"what is the OO way to do X\", \"critique this class design\", \"model this domain with DDD\"."
 ---
 
 # OO Design

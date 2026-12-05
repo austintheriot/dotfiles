@@ -1,6 +1,6 @@
 ---
 name: proofread
-description: Adversarial proofreading panel for any finished document (a book, a report, a paper, a manual; a PDF, or HTML / Markdown rendered to pages). Gives text lenses the extracted text and visual lenses the PDF pages, splits the document across lens agents that each assume defects exist (typography and visual hierarchy, structure and cohesion, spelling and orthography, the intended reader's confusion, front and back matter, notes and references, fidelity to the original document, plus document-specific lenses from the project file), then verifies every finding against the page, sweeps each confirmed finding for its whole class, and writes one ranked report. Runs at least two adversarial rounds by default. Use after a final build and before the document goes to its reader. Read-only; never edits the document or its source.
+description: Adversarial proofreading panel for a finished document (book, report, paper, manual; PDF or rendered HTML or Markdown). Lens agents hunt defects, each finding is checked against the page, and one ranked report results. Read-only. Use after a final build, before readers see it.
 argument-hint: "<document path> [--witness <path>] [--rounds N] [--pages A-B | --pages 1,2,20-22 | --sample N] [--lens <name>...] [--known <file>] [--rulings <file>] [--against <earlier report>]"
 ---
 

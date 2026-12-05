@@ -1,6 +1,6 @@
 ---
 name: distsys-review
-description: Expert review pass for distributed-systems footguns in changed code -- retries without idempotency, unbounded queues, fire-and-forget calls without dedup, missing fencing tokens, cache stampedes, replication-lag races, and other patterns that pass `tsc`/`rustc`/`pytest` but produce 3am pages. Reviews the current branch diff against main by default, a specific file/PR with `/distsys-review <path>` or `/distsys-review <PR#>`, or a git range. Auto-routes deep questions to `distsys-data` or `distsys-runtime` subagents. Produces severity-labeled findings with file:line references. Does NOT post comments. Use when reviewing changes that touch persistence, messaging, retries, caching, or anything that crosses a process boundary.
+description: "Review changed code for distributed-systems defects: retries without idempotency, unbounded queues, missing dedup or fencing, cache stampedes, replication-lag races. Diff, path, PR, or range. Read-only. Use for code that touches persistence, messaging, retries, or caching."
 ---
 
 # Distributed Systems Review

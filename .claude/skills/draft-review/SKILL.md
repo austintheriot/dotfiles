@@ -1,6 +1,6 @@
 ---
 name: draft-review
-description: Use when one pull request needs a code review and Dev QA on its deployed build, combined into one pending GitHub review. Runs /expert-review-pr and /dev-qa in parallel agents, and sends each finding to the other skill for a cross-check. Shows the merged review, asks one question, and on approval creates the pending review through draft-review. The user submits the review. Not for one skill alone. Run /expert-review-pr or /dev-qa for that.
+description: Use when one PR needs both a code review and Dev QA on its deployed build, merged into one pending GitHub review. Runs /expert-review-pr and /dev-qa in parallel with cross-checks. The user submits the review.
 argument-hint: "<PR number | PR URL> [--no-cross-check]"
 ---
 

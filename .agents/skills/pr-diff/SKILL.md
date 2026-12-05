@@ -1,6 +1,6 @@
 ---
 name: pr-diff
-description: Produce a clean "only what this PR / branch adds" diff, excluding noise from merges with the base branch. Resolves base branch, computes merge-base, runs three-dot diff, fetches PR metadata when applicable, returns a structured summary plus the full diff when it fits. Use when about to review a PR or branch and you want the change set without 24 merge commits' worth of staging in the diff. Invoked directly (cheap, dirties main context) or via the `pr-diff` agent (isolated context, recommended for review workflows).
+description: "Produce a clean diff of only what a PR or branch adds, without merge noise from the base: finds the merge-base, runs a three-dot diff, adds PR metadata and a summary. Use before a review. Triggers -- \"show me just this PR's changes\", \"clean diff of this branch\"."
 ---
 
 # PR Diff

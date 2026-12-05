@@ -1,6 +1,6 @@
 ---
 name: fix-issues
-description: Use when Austin asks to watch a pull request for review feedback and fix it autonomously -- "/fix-issues", "watch for feedback and fix it", "address the review comments as they come in", "handle the feedback on this PR". Covers human reviewers and AI review bots. Not for a round where Austin wants to review each fix before it is pushed. Use /collaborative-pr-feedback for that.
+description: Use when Austin asks to watch a PR for review feedback and fix it on its own -- "/fix-issues", "watch for feedback and fix it", "address review comments as they come in". Covers humans and review bots. For fixes he reviews first, use /collaborative-pr-feedback.
 argument-hint: "[<PR number | PR URL>] | --stop [<PR>] | --tick <PR> <worktree path>"
 ---
 

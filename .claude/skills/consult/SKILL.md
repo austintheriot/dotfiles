@@ -1,6 +1,6 @@
 ---
 name: consult
-description: Low-overhead consultation with a single expert subagent on a specific question. Routes the user's question to the named agent in consult mode -- no code review, no spec critique, just expert advice in that lens. Use when the user types `/consult <agent> <question>` or asks for a specialist's opinion on a topic without wanting a full panel review. Sibling to `/expert-review` (multi-agent panel on code) and `/expert-plan` (multi-agent critique of a spec). Read-only; the agent answers and the conversation continues.
+description: Ask one named expert subagent a question, with no code review or panel -- `/consult <agent> <question>`, or "what would a specialist say about X". Read-only. For several lenses use /expert-consult.
 ---
 
 # Consult

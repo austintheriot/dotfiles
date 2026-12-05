@@ -1,6 +1,6 @@
 ---
 name: iterate
-description: Long, unattended hill-climb on one measured number. Builds or finds a harness, pins it, records a baseline and a noise floor, then runs rounds of 3-5 parallel experimenter subagents (one hypothesis each, own worktree), serial re-measurement by the orchestrator, a separate skeptic that strikes every claim the harness did not measure, and a living artifact that records what helped, what did not, and what is not worth the cost. Handles continuous metrics (time, bytes) and count metrics (failing tests, lint errors, target 0). Raises the target or stops on fixed rules. Does not ask permission between rounds. Never pushes, opens a PR, or posts. Not for goals with no harness: the skill stops at the gate and says so. Triggers -- "/iterate", "hill-climb this", "make X N times faster", "keep going until X is under Y", "get these failures to zero", "explore every idea to improve X".
+description: "Long, unattended hill-climb on one measured number: pins a harness and baseline, runs rounds of parallel experimenter subagents, re-measures, and strikes unmeasured claims. Never pushes or posts. Triggers -- \"/iterate\", \"hill-climb this\", \"make X N times faster\", \"get these failures to zero\"."
 argument-hint: "<goal with metric and target> [--stretch <target>] [--rounds <n> | --unbounded] | --present <ledger path>"
 ---
 

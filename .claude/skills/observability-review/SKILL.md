@@ -1,6 +1,6 @@
 ---
 name: observability-review
-description: Expert review pass for observability quality in changed code -- span design (kinds, attributes, lifecycle), context propagation, cardinality discipline, structured logging patterns, trace/log correlation, sampling configuration, metric instrument choice, SLI/SLO coverage, and the OpenTelemetry semantic conventions. Reviews the current branch diff against main by default, a specific file/PR with `/observability-review <path>` or `/observability-review <PR#>`, or a git range. Auto-routes deep questions to `otel-instrumentation`, `otel-pipeline`, or `observability-practice` subagents. Produces severity-labeled findings with file:line references. Does NOT post comments. Use when reviewing changes that add or modify telemetry: spans, metrics, logs, collector config, alert definitions, SLO config.
+description: "Review changed code that adds or changes telemetry: span design, context propagation, cardinality, structured logs, sampling, metric instruments, SLO coverage, OpenTelemetry conventions. Diff, path, PR, or range. Read-only. Triggers -- \"/observability-review\"."
 ---
 
 # Observability Review

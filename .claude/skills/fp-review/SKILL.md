@@ -1,6 +1,6 @@
 ---
 name: fp-review
-description: Expert review pass for functional-programming opportunities in changed code -- ADT design, exhaustiveness, mutability discipline, composition over inheritance, effect tracking, async-as-monad, error handling, pure-core/imperative-shell separation, parametricity, and pattern recognition for "where would a functional move help here?" Meets the language at hand (Rust, TypeScript, Java/Kotlin, Python, Swift, etc.) and suggests FP moves that work in that language rather than wholesale rewrites. Reviews the current branch diff against main by default, a specific file/PR with `/fp-review <path>` or `/fp-review <PR#>`, or a git range. Auto-routes deep questions to `fp-types`, `fp-effects`, or `type-theory-foundations` subagents. Produces severity-labeled findings with file:line references. Does NOT post comments. Use when reviewing code from an FP lens, looking for outside-the-box functional solutions, or wanting a multi-paradigm reviewer's perspective.
+description: "Review changed code for functional-programming opportunities: ADT design, exhaustiveness, mutation, effect tracking, error handling, pure core and imperative shell. Suggests moves that fit the language. Diff, path, PR, or range. Read-only. Triggers -- \"/fp-review\", \"review this from an FP lens\"."
 ---
 
 # FP Review

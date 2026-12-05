@@ -1,6 +1,6 @@
 ---
 name: oo-review
-description: Expert review pass for object-oriented code with a pedagogical bias. Identifies what OO patterns are being applied (Gang of Four, DDD, hexagonal/clean/onion, modern hybrid), explains them when unfamiliar, evaluates whether they're well-applied, and surfaces alternatives (often functional or hybrid). Reviews the current branch diff against main by default, a specific file/PR with `/oo-review <path>` or `/oo-review <PR#>`, or a git range. Auto-routes deep questions to `oo-patterns`, `oo-architecture`, or `oo-domain-modeling` subagents. Produces severity-labeled findings with file:line references plus pedagogical notes that explain unfamiliar patterns. Does NOT post comments. Use when reviewing OO code you find unfamiliar, want a second opinion on, or want a multi-paradigm reviewer's perspective.
+description: "Review object-oriented code with a teaching bias: names the patterns in use, explains unfamiliar ones, judges the fit, and offers functional or hybrid alternatives. Diff, path, PR, or range. Read-only. Triggers -- \"/oo-review\", \"explain the patterns in this code\"."
 ---
 
 # OO Review

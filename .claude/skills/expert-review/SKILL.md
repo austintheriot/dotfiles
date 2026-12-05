@@ -1,6 +1,6 @@
 ---
 name: expert-review
-description: Deep multi-expert code review. Classifies code regions, spawns the relevant specialist subagents in parallel (typescript-types, react-components/server, rust-async/backend/unsafe/wasm/ffi, distsys-data/distsys-runtime, fp-*, oo-*, otel-*, observability-practice, bug-hunter, code-simplifier, test-coverage, readability, debuggability, documentation, security, performance, accessibility, api-design, concurrency, i18n, ci-pipeline, web-analytics, graphics-programming, audio-programming, webassembly, browser-spec, mobile-native, sync-and-offline, platform-payments, platform-release, desktop-native, native-bridge, input-and-peripherals, app-privacy-compliance, licensing-and-oss, build-systems, crash-and-release-health, llm-app, devops-infrastructure, first-principles), then synthesizes into one severity-and-confidence-ranked report. Always invokes `bug-hunter`, at least one FP agent, and `first-principles` (the wildcard reviewer that asks "is the answer already in scope?"). Two modes: diff (current branch / PR / range) and survey (a path or feature). Burns more tokens than per-language review skills -- use for genuine panel passes. Read-only; does NOT apply fixes or post to GitHub.
+description: "Deep multi-expert review of your own code: classifies regions, runs the matching specialist agents in parallel (always bug-hunter, an FP lens, and first-principles), and ranks findings. Diff or survey mode. Read-only, token-heavy. Triggers -- \"/expert-review\", \"full panel review\"."
 ---
 
 # Expert Review

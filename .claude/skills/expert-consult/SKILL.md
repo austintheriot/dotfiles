@@ -1,6 +1,6 @@
 ---
 name: expert-consult
-description: Multi-expert panel consultation on an open-ended question. Classifies which expert lenses pertain, dispatches 2-4 consult-capable agents in parallel, then synthesizes their answers while preserving genuine disagreement. No code, no spec -- just a question that benefits from multiple expert perspectives. Sibling to `/expert-review` (panel on code), `/expert-plan` (panel on a spec), and `/consult` (single agent on a question). Soft cap of 4 agents; confirms before exceeding. Read-only; the user reviews and decides.
+description: Ask an expert panel an open-ended question with no code or spec. Picks 2-4 relevant expert agents, runs them in parallel, and keeps real disagreement in the synthesis. Read-only. Triggers -- "get a few expert views on X".
 ---
 
 # Expert Consult

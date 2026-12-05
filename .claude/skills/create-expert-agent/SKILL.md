@@ -1,6 +1,6 @@
 ---
 name: create-expert-agent
-description: Build one or more new deep subject-matter-expert subagents (or refresh existing ones) that integrate with `/expert-review`, `/expert-plan`, `/expert-consult`, and `/consult`. Researches the domain online for best practices, thought-leader positions, canonical references, and major pitfalls; splits over-broad subjects into focused sub-agents; captures competing schools of thought as-is without reconciling them; marks volatile facts for later refresh; and wires the new lenses into every consuming skill. Triggers -- "create an expert agent for X", "add a subagent for X", "make X an expert lens", "refresh the X agent", "update these agents".
+description: Create or refresh deep expert subagents and wire them into /expert-review, /expert-plan, /expert-consult, and /consult. Researches the domain online first. Triggers -- "create an expert agent for X", "add a subagent for X", "refresh the X agent".
 ---
 
 # Create expert agent

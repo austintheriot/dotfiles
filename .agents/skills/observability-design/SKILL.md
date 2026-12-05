@@ -1,6 +1,6 @@
 ---
 name: observability-design
-description: Observability design brainstorm and critique. Walk through the telemetry story for a new service, feature, or API with options + tradeoffs, OR critique a proposed instrumentation/SLO/alerting plan from an OpenTelemetry, SRE, and Honeycomb-aware lens. Routes on the first turn -- "designing instrumentation" enters brainstorm mode, "review this plan" enters critique mode. Pulls in `~/.claude/rules/observability.md` (principles) and `~/.claude/rules/observability-patterns.md` (Collector, sampling, cardinality). Does NOT write code -- produces a design doc or a critique. Use when starting instrumentation on a new service, designing SLOs/alerts, picking a telemetry backend strategy, or wanting an opinionated second pass on an instrumentation plan.
+description: "Design or critique a telemetry plan for a service, feature, or API: spans, metrics, logs, SLOs, alerting, sampling, backend choice. OpenTelemetry and Honeycomb aware. No code. Triggers -- \"how should we instrument this\", \"review this SLO or alert plan\"."
 ---
 
 # Observability Design

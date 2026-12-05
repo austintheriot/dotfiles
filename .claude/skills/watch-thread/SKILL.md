@@ -1,6 +1,6 @@
 ---
 name: watch-thread
-description: Use when Austin asks to watch, follow, or wait on a Slack thread and come back when someone replies -- "/watch-thread", "watch this thread", "tell me when they answer", "let me know when X replies in Slack", "keep an eye on this Slack thread". Not for pull-request feedback (use /fix-issues) or CI (use /monitor-ci).
+description: Use when Austin asks to watch or wait on a Slack thread and come back when someone replies -- "/watch-thread", "watch this thread", "tell me when they answer". Not for PR feedback (/fix-issues) or CI (/monitor-ci).
 argument-hint: "<Slack permalink> [what to do on a reply] | --tick <channel> <thread ts> <latest ts> [-- <purpose>] | --stop <Slack permalink>"
 ---
 

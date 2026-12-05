@@ -1,6 +1,6 @@
 ---
 name: one-by-one
-description: Walk through a list of items (review findings, design options, PR triage, candidate approaches, etc.) one at a time, accumulating decisions silently, and only synthesize at the end. Use when the user wants to deliberate each item before any cross-item recommendation. Invokable mid-conversation to pivot from "here's a synthesized recommendation" back into deliberation mode. Domain-general; works on any list that has already been produced or that you're about to produce.
+description: Go through a list (review findings, design options, PR triage) one item at a time, record each decision, and synthesize only at the end. Use when the user wants to decide each item first, or to stop a premature synthesis. Triggers -- "one by one", "go through these one at a time".
 ---
 
 # One-by-One Discussion

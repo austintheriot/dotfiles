@@ -1,6 +1,6 @@
 ---
 name: ste
-description: Use when asked to write, rewrite, or check prose in Simplified Technical English (STE / ASD-STE100) -- "rewrite this in STE", "STE-ify this", "check STE compliance", "simplify this doc", "make this unambiguous". Also the optional second pass for /write-like-austin when Austin asks for a clarity filter on a draft. Applies to documentation, runbooks, error messages, release notes, migration guides, API reference, alert text, and agent-facing prose (tool descriptions, system prompts). Not for marketing copy or anything where persuasion is the point.
+description: Use when asked to write, rewrite, or check prose in Simplified Technical English (STE, ASD-STE100) -- "rewrite this in STE", "check STE compliance", "make this unambiguous". Also the optional clarity pass for /write-like-austin. Not for marketing copy.
 ---
 
 # Simplified Technical English

@@ -1,6 +1,6 @@
 ---
 name: product-design
-description: Product strategy, ideation, and critique. Walk through a product idea / feature / strategy / roadmap with options + tradeoffs, OR critique a proposed product plan from a Cagan / Perri / Torres / Rumelt-aware lens. Routes on the first turn -- "brainstorming a feature / strategy / roadmap" enters brainstorm mode, "review this plan / spec / PRD" enters critique mode. NOT a code-design skill; this is for product-leadership questions (what to build, why, for whom, how to validate, how to prioritize, how to price, how to launch, how to measure). Pulls in `~/.claude/rules/product-leadership.md`. Does NOT write code -- produces a product brief, strategy doc, opportunity-solution analysis, or critique. Use when starting a new feature / product / strategy, picking an MVP, defining an OKR / NSM, designing an experiment, planning a launch, deciding a roadmap, considering build-vs-buy, working through pricing, or wanting an opinionated second pass on a product plan.
+description: "Brainstorm or critique product decisions: what to build and why, MVP scope, roadmap, pricing, launch, OKRs and North Star Metric, experiments, build vs buy. Not code design. Produces a brief or critique. Triggers -- \"should we build X\", \"review this PRD\", \"help me plan the roadmap\"."
 ---
 
 # Product Design

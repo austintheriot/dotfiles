@@ -1,6 +1,6 @@
 ---
 name: analytics-design
-description: Web / product analytics design brainstorm and critique. Walk through the analytics plan for a new feature, flow, or product (event taxonomy, property schema, identity strategy, funnel definition, retention model, A/B test instrumentation, NSM inputs, privacy boundary) with options + tradeoffs, OR critique a proposed analytics plan from a Mixpanel-aware product-analytics lens. Routes on the first turn -- "designing instrumentation" enters brainstorm mode, "review this plan" enters critique mode. Mixpanel-focused (the user's primary tool) with Amplitude / Segment / PostHog / Heap awareness. Pulls in `~/.claude/rules/web-analytics.md`. Does NOT write code -- produces a tracking plan or a critique. Use when starting analytics on a new feature, designing a funnel / retention model / A/B test, defining a North Star Metric, picking events to track, or wanting an opinionated second pass on an instrumentation plan.
+description: "Design or critique a product analytics plan: event taxonomy, properties, identity, funnels, retention, A/B test instrumentation, North Star Metric. Mixpanel-first. Produces a tracking plan or critique, not code. Triggers -- \"what should we track\", \"design the funnel\", \"review this tracking plan\"."
 ---
 
 # Analytics Design

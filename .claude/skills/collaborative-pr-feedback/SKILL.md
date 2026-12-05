@@ -1,6 +1,6 @@
 ---
 name: collaborative-pr-feedback
-description: Address human reviewer feedback across one or more PRs collaboratively -- fix locally with one commit per finding, walk Austin through each commit against its feedback link, push + reply per thread only after his review, then monitor CI. Use when Austin says reviewers have left feedback and asks to start addressing it.
+description: "Use when Austin says reviewers left feedback on one or more PRs and asks to address it together: one local commit per finding, a walkthrough of each, push and reply only after his review, then monitor CI."
 ---
 
 # Collaborative PR Feedback

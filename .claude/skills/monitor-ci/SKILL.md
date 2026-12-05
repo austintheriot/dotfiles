@@ -1,6 +1,6 @@
 ---
 name: monitor-ci
-description: Watch CI and any AI review bot on the current branch's PR until the build completes and review feedback is in. Diagnoses failures, plans fixes, offers to rerun flaky workflows, and never waits out or approves a manual gate. Provider-agnostic -- reads the concrete CI CLI, workflow names, and known gates from a config file (machine-local `~/.claude/local/ci-config.md`, then tracked `~/.claude/ci-config.md`), so it works across projects and CI providers. Triggers -- "monitor CI", "watch CI", "is the build green", "check my PR build", "wait for CI", "babysit the PR", "is CI passing".
+description: Watch CI and review bots on the current branch's PR until the build finishes and feedback is in. Diagnoses failures and offers reruns of flaky jobs. Never approves a manual gate. Triggers -- "monitor CI", "watch CI", "is the build green", "wait for CI".
 argument-hint: "[PR number or URL -- defaults to PR for current branch]"
 ---
 

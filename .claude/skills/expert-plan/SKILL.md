@@ -1,6 +1,6 @@
 ---
 name: expert-plan
-description: Iterative spec-development skill. Combines a relentless Socratic interview (grill-me style) with optional expert-agent consultation during questioning and full expert-panel critique of the resulting spec. Always runs `first-principles` (the wildcard "is the answer already in scope?" lens) so we never spec a thing the codebase already has. Loops: grill -> draft/update spec file -> expert critique + synthesis -> convergence check -> repeat. Re-surfaces previously-decided questions only on high-confidence major-or-blocker findings; otherwise grills new/unresolved ambiguities. Soft cap of 3 cycles, warns at cycle 4+, no hard shutoff. Use to firm up a feature spec before any code is written. Read-only on the codebase; writes a spec markdown file the user owns.
+description: "Develop a feature spec before code: a Socratic grilling interview, then expert-panel critique of the spec file, looped until it converges. Always includes first-principles. Writes a spec file. Triggers -- \"/expert-plan\", \"grill me on this spec\"."
 ---
 
 # Expert Plan

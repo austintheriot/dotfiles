@@ -1,6 +1,6 @@
 ---
 name: clean-up
-description: Use when a pull request merged or closed and its worktree, DerivedData, watchers, or session are still around -- "/clean-up", "clean up after the merge", "the PR merged, tidy up", "remove this worktree", or a /keep-fresh or /fix-issues watcher that exited `closed`. Also use when disk-sweep lists a worktree under "needs you:". Not for general disk cleanup. The scheduled disk-sweep run covers that.
+description: Use when a PR merged or closed and its worktree, DerivedData, watchers, or session remain -- "/clean-up", "the PR merged, tidy up", "remove this worktree", or a watcher that exited `closed`. Not for general disk cleanup.
 argument-hint: "[<PR number> | <worktree path>]"
 ---
 

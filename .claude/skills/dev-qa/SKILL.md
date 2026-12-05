@@ -1,6 +1,6 @@
 ---
 name: dev-qa
-description: Use when asked to dev QA, smoke test, or verify a pull request on a build of its head (a per-commit preview URL, a review environment, a staging deploy, a CI installer, or a local build when the project file allows one). The check runs the pull request's Test Steps in the test environments the project file names. It drafts the result as a pending review on the pull request. Also runs under an orchestrator that merges its contribution with other work. Not for QA of a local branch with no pull request. The repository's own local QA skills cover that.
+description: Use when asked to dev QA, smoke test, or verify a PR on a build of its head (preview URL, review environment, staging, CI installer). Runs the PR's Test Steps and drafts a pending review. Not for a local branch with no PR.
 argument-hint: "[<PR number | PR URL>] [--contribution <path>] [--verify <findings.json>] [--interactive] [--no-confirm]"
 ---
 

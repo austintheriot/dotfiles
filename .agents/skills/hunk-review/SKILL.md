@@ -1,6 +1,6 @@
 ---
 name: hunk-review
-description: Interacts with live Hunk diff review sessions via CLI. Inspects review focus, navigates files and hunks, reloads session contents, and adds inline review comments. Use when the user has a Hunk session running or wants to review diffs interactively.
+description: "Drive a live Hunk diff review session through its CLI: read the review focus, move between files and hunks, reload contents, add inline comments. Use when the user has a Hunk session open or wants to review a diff in Hunk."
 ---
 
 # Hunk Review

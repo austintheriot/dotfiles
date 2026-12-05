@@ -1,6 +1,6 @@
 ---
 name: keep-fresh
-description: Keep a finished pull request mergeable and green while it waits for review. Arms a quiet background watcher that checks the branch every hour for merge conflicts with its base and wakes the session only when there is work. On a conflict, it merges the latest base and resolves the conflicts. Also merges the latest base every morning at 5am, even with no conflicts. After each merge it pushes and runs /monitor-ci until CI passes. It retries a flaky failure with a fresh merge of the base, or with the CI retry command as a last resort. Project specifics load from an optional machine-local file. Triggers -- "keep this fresh", "keep the PR up to date", "babysit this branch", "keep merging staging", "/keep-fresh".
+description: "Keep a finished PR mergeable and green while it waits for review: an hourly conflict check, a 5am merge of the base, a push, then /monitor-ci. Triggers -- \"/keep-fresh\", \"keep this fresh\", \"keep the PR up to date\", \"babysit this branch\"."
 argument-hint: "[<PR number | PR URL>] | --stop [<PR>] | --tick <conflicts|daily> <PR> <worktree path>"
 ---
 

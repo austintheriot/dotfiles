@@ -1,6 +1,6 @@
 ---
 name: agent-modes
-description: Mode contract for multi-mode expert agents. Preloaded into agents that participate in /expert-review (review mode), /expert-plan (plan mode), and /consult (consult mode). Documents what shape of output each mode expects so the agent can adapt without restating the contract in every dispatch prompt. Not invoked directly by the user; preloaded via the `skills:` frontmatter field on participating agents.
+description: Output contract for expert agents in review, plan, and consult modes. Preloaded through the `skills:` frontmatter of agents used by /expert-review, /expert-plan, and /consult. Not for direct use.
 ---
 
 # Agent modes

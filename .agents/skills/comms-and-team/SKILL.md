@@ -1,6 +1,6 @@
 ---
 name: comms-and-team
-description: Draft and critique management / team / comms artifacts -- 1:1 prep, performance feedback, design-doc reviews, RFC critique, hard conversations (with reports / managers / peers), async memos, decision docs, Slack-message drafts, all-hands talks, exit messages, hiring debriefs, postmortem narratives, promotion packets, reorg announcements. Routes on the first turn -- "draft this for me" enters draft mode, "review / critique this" enters critique mode. NOT a code-review skill; this is for people / management / org / comms work. Pulls in `~/.claude/rules/people-and-org.md`. Produces a draft or a critique, not code. Use when preparing a hard conversation, writing a piece of internal comms, reviewing a design doc / RFC from a team-comms angle, drafting feedback, or wanting an opinionated second pass on a management / org communication.
+description: "Draft or critique people and comms work: 1:1 prep, feedback, hard conversations, memos, decision docs, Slack drafts, RFC or design-doc review for team impact, promotion packets, reorg notes. Not code review. Triggers -- \"draft this for me\", \"critique this message\"."
 ---
 
 # Comms and Team

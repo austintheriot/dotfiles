@@ -1,6 +1,6 @@
 ---
 name: re-dev-qa
-description: Use when the user asks to re-check, re-verify, or re-run Dev QA on a pull request after its author pushed fixes. The user already submitted a review on an earlier head. Not for a first review of a pull request. Run /draft-review for that.
+description: Use when the user asks to re-check or re-run Dev QA on a PR after its author pushed fixes, and a review on an earlier head was already submitted. Not for a first review; use /draft-review.
 argument-hint: "<PR number | PR URL> [--earlier-head <sha>]"
 ---
 

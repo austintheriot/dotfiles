@@ -1,6 +1,6 @@
 ---
 name: rust-review
-description: Expert-level Rust review pass focused on idiomatic design, safety, and the language-specific footguns that `rustc` and `clippy` don't catch. Reviews the current branch diff against main by default, a specific file/PR with `/rust-review <path>` or `/rust-review <PR#>`, or a git range. Auto-routes hunks to specialist subagents (rust-async / rust-unsafe / rust-wasm / rust-ffi / rust-backend) based on what changed. Produces severity-labeled findings with file:line references. Does NOT post comments. Use when asked for a Rust review, soundness audit, type/API critique, or expert Rust opinion on changed code.
+description: "Expert Rust review of changed code: idiomatic design, soundness, and footguns that rustc and clippy miss. Routes async, unsafe, wasm, FFI, and backend hunks to specialist agents. Diff, path, PR, or range. Read-only. Triggers -- \"/rust-review\", \"review this Rust\"."
 ---
 
 # Rust Review

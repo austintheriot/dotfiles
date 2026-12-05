@@ -1,6 +1,6 @@
 ---
 name: ts-review
-description: Expert-level TypeScript review pass focused on type design, inference, generics, and the language-specific footguns that tsc and ESLint don't catch. Reviews the current branch diff against main by default, or a specific file/PR with `/ts-review <path>` or `/ts-review <PR#>`. Produces severity-labeled findings with file:line references. Does NOT post comments. Use when asked for a TypeScript review, type-safety audit, or expert TS opinion on changed code.
+description: "Expert TypeScript review of changed code: type design, inference, generics, and footguns that tsc and ESLint miss. Diff, path, or PR. Read-only. Triggers -- \"/ts-review\", \"review this TypeScript\", \"type-safety audit\"."
 ---
 
 # TypeScript Review

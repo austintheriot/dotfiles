@@ -1,6 +1,6 @@
 ---
 name: expert-review-pr
-description: Use when reviewing someone else's pull request and drafting the result as a pending GitHub review as an outside reviewer. Runs the expert panel over the PR diff plus a second independent pass over the tests (untested paths, uncovered edge cases, surviving mutants) and, when the change adds files, modules, or public names, a pass checking that they match the project's existing structure and naming, holds both to the same bar of a named defect with a concrete trigger and a real consequence, summarizes locally, and on approval creates one pending review with inline comments through draft-review. The user submits the review. Not for reviewing your own work -- use /expert-review for that.
+description: Use when reviewing someone else's PR and drafting a pending GitHub review as an outside reviewer. Runs the expert panel plus a test-gap pass, keeps only concrete defects, and creates the pending review on approval. Not for your own work; use /expert-review.
 ---
 
 # Expert Review PR

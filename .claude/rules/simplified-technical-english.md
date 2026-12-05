@@ -299,7 +299,7 @@ The rules divide cleanly by how well they travel.
 - Banning all `-ing` forms. English gerunds are load-bearing in software prose (`logging`, `caching`, `rate limiting`, `polling`).
 Two items that a generic STE treatment would put here, but Austin has explicitly adopted: the **semicolon ban** and the **word caps** apply to his prose too, including argumentative and explanatory writing. Treat the caps as a discipline that forces a split, not as a hard linter gate.
 
-`~/.claude/CLAUDE.md` makes STE the **default register for everything**, chat replies included. Enforce the banned modals and vague qualifiers there, and convert uncertainty rather than deleting it (see "Uncertainty is not a casualty of this" above).
+`~/.agents/AGENTS.md` makes STE the **default register for everything**, chat replies included. Enforce the banned modals and vague qualifiers there, and convert uncertainty rather than deleting it (see "Uncertainty is not a casualty of this" above).
 
 `~/.claude/rules/write-like-austin.md` **outranks** this file for teammate-facing prose only -- PR descriptions, issue and review comments, Slack, Linear, design-doc comments. There, the hedges and pressure-lowering phrases are doing social work that STE cannot see, so keep them. STE contributes only sentence-level discipline (short, active, unambiguous, one idea, one term per concept) and the voice spec governs tone, structure, and register. `ste_lint.py --mode voice` implements that split. The em-dash and emoji prohibitions bind regardless of mode.
 

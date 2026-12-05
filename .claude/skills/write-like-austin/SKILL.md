@@ -31,7 +31,7 @@ Does **not** apply to: code, code comments, commit messages, PR-body *git* metad
    - Flat literal verbs, not marketing verbs.
 4. **Set the register by surface** (see "Calibrate to the surface" in the rule): Slack/DM allows light emoji + "haha"; PR descriptions, GitHub issues, and anywhere the global no-emoji rule binds get the no-emoji register but keep everything else.
 5. **Check mechanics:** `--` never `—`; slash-joined alternatives; no manufactured certainty; no headline-and-bold of a simple message.
-6. **For teammate-facing Notability posts**, also apply the posting-disclaimer convention from `~/.claude/CLAUDE.md` (the "Posted by Claude on behalf of @austintheriotgl" line for GitHub, the platform-appropriate handle elsewhere). Voice and disclaimer compose; the disclaimer sits on top.
+6. **For teammate-facing Notability posts**, also apply the posting-disclaimer convention from `~/.agents/AGENTS.md` (the "Posted by <agent> on behalf of @austintheriotgl" line for GitHub, the platform-appropriate handle elsewhere). Voice and disclaimer compose; the disclaimer sits on top.
 
 ## Optional second pass: STE clarity filter
 

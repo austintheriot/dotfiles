@@ -129,7 +129,7 @@ REWRITE = {
 }
 # Deliberately absent: check, review, test, log, monitor. STE would force
 # "do a check of" over "check", which trades fluency for one-part-of-speech
-# purity and is banned by ~/.claude/CLAUDE.md.
+# purity and is banned by ~/.agents/AGENTS.md.
 
 # Rule 1.5 category 19 and rule 1.12 category 2 approve this vocabulary as
 # technical nouns and technical verbs. The aerospace dictionary restricts these

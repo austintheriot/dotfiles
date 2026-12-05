@@ -127,7 +127,7 @@ Also check for any **skill whose description enumerates agent names** -- `expert
 
 If the lens is cross-cutting (it applies to most code, not to one domain or platform), add or update its section in `~/.claude/rules/core-practices.md`: the source file, the agent, and three to eight one-line defect shapes. Add the source file to the digest's `sources:` list and update `last-verified`. In refresh mode, check the digest section against the refreshed rules file. That digest is the only part of the research that loads when no agent runs, so a stale digest line misleads every session.
 
-Then update `~/.claude/CLAUDE.md` if the new lens introduces a capability the user would not guess exists. Keep it to the minimum. See below.
+Then update `~/.agents/AGENTS.md` if the new lens introduces a capability the user would not guess exists. Keep it to the minimum. See below.
 
 ### Step 6 -- Verify
 
@@ -188,7 +188,7 @@ It must carry: what the agent reviews or advises on, the two or three highest-si
 
 It must NOT carry: the full topic list, the methodology, the canon, example findings ("Catches ..."), or "Works in its own context" (every subagent does, so it routes nothing). All of that belongs in the agent body or the rules file, where it is loaded only on dispatch.
 
-The same restraint applies to `~/.claude/CLAUDE.md`. Add a new agent there only when its existence is genuinely unguessable, and then in a handful of words. The specialist-delegation instruction already tells the model to prefer specialists; it does not need each one enumerated.
+The same restraint applies to `~/.agents/AGENTS.md`. Add a new agent there only when its existence is genuinely unguessable, and then in a handful of words. The specialist-delegation instruction already tells the model to prefer specialists; it does not need each one enumerated.
 
 ## Capture disagreement, do not resolve it
 

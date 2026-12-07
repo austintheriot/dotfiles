@@ -207,6 +207,8 @@ Exactly these parts, in this order:
 
 **Leave the test environment out of the post.** The reader needs the result, not the rig. Do not name the machine, virtual machine, or simulator, the audio device, the browser profile, the driver, the recorder, or any workaround that made the rig run. Name an environment detail only when a reader needs it to reproduce or read a result: a repro that needs a specific setup (an account tier, a narrow window, a meeting with no calendar end), or a result that holds only under that setup. An adaptation always stays, because it changes what was tested ("a Google Meet call in place of a Zoom call"), but its rig reason does not ("the test machine has no Zoom"). The build under test (the deployed URL and commit, or the commit a local build came from) always stays. Environment details belong in the local summary (standalone) or `handback` (orchestrated).
 
+**Do not bring religious content into the post.** When you choose test material yourself, pick material with no religious content, and do not name, quote, or show religious texts, figures, or themes in posted text, a screenshot, or a video. The one exception is material that the Test Steps name: use it, and name it as the steps do.
+
 Never put a step result outside a `<details>` block. Be terse and matter-of-fact. When a step's failure is also a posted code finding, point to it in one line ("see the comment on `default.conf:192`") rather than restating it. Write no attribution line and no zone headers inside the section. `draft-review` adds them.
 
 ## Contribution
@@ -299,4 +301,5 @@ Stop and re-read the rule it breaks:
 - A deployed-build check handed to the local run orchestrator.
 - An unconfirmed verdict presented as confirmed.
 - Any posted sentence naming a confirmer, an agent, a scenario record, or a run directory.
+- Posted text, a screenshot, or a video that names or shows religious content that the Test Steps did not name.
 - A posted sentence naming the test machine, the rig, the audio setup, the driver, or a rig workaround, when no result or repro depends on it.

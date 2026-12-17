@@ -36,6 +36,8 @@ Empirical priority order, by how often each bites:
 | BatBadBut fix status per runtime | Medium | Each runtime's advisory, Flatt Security's write-up |
 | Agent-as-consumer guidance | Very fast (weeks to months, all sources 2026) | The named posts, plus a fresh search |
 | Telemetry practice of named tools | Medium | Each tool's analytics or telemetry docs page |
+| npm packaging behavior (`bin`, `files`, `engines`, lifecycle scripts, `script-shell`) | Medium (per npm major) | docs.npmjs.com `package.json`, `scripts`, `config` pages |
+| Proxy environment variable handling per runtime | Medium | curl `libcurl-env`, Go `net/http/httpproxy`, Node `process` / `NODE_USE_ENV_PROXY` docs |
 | POSIX XBD 12, XDG basedir, GNU Coding Standards, clig.dev | Slow (years) | pubs.opengroup.org, specifications.freedesktop.org/basedir/latest, gnu.org/prep/standards, clig.dev |
 
 ## Lineage: what the originators meant, and what changed
@@ -206,6 +208,12 @@ clig.dev and essentially every mature tool: **flags > environment variables > pr
 
 Prefix with the tool name (`TOOL_*`). Document each one. Treat them as part of the public interface: renaming one is a breaking change. Loading `.env` files implicitly from the current directory is project config and carries the trust problem above.
 
+Standard variables a CLI inherits whether it reads them or not:
+
+- **Proxies: `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, and their lowercase forms.** A CLI that makes network calls must honor them, or it fails behind every corporate proxy. Runtimes disagree on case and priority: curl reads only lowercase `http_proxy` for plain HTTP (the uppercase form is ignored because of httpoxy, CVE-2016-5385, where a CGI request header `Proxy:` becomes `HTTP_PROXY`), while Go's `httpproxy` reads both. `NO_PROXY` matching (leading dot, `*`, CIDR ranges, ports) also differs by implementation. Node's built-in `fetch` ignores these variables unless proxy support is turned on (`NODE_USE_ENV_PROXY=1` in recent versions). **VOLATILE**, and the per-runtime details here were not re-fetched for this pass.
+- **`TMPDIR`** (and `TMP` / `TEMP` on Windows): put scratch files there, never in a hard-coded `/tmp`. The atomic-replace rule below still puts the temp file beside its target, not in `TMPDIR`.
+- **`DEBUG` and `TOOL_DEBUG`:** see "Debug mode" below.
+
 ### Writing state safely
 
 - **Atomic replace:** write a temp file **in the same directory** as the target, `fsync` it, `rename` over the target, then `fsync` the directory. POSIX `rename` guarantees the name refers to either the old file or the new one. A temp file in `$TMPDIR` fails with `EXDEV` across filesystems, and the copy fallback is not atomic. On Windows, use `MoveFileEx` with `MOVEFILE_REPLACE_EXISTING` or `ReplaceFile`.
@@ -221,8 +229,19 @@ Prefix with the tool name (`TOOL_*`). Document each one. Treat them as part of t
 - **Tables:** no borders (Dickey). Box-drawing characters read badly in screen readers, break `grep` and `cut`, and break in non-UTF-8 terminals. Never encode meaning only in color. Pair color with a text marker (`error:`, `+`, `-`).
 - **`--version`:** the first line is `name version`, with the version after the last space (GNU 4.8.1). Use a constant name, not `argv[0]`. Packagers and scripts parse it.
 - **Errors:** `tool: message` (GNU 4.4). Put the most important information last (clig.dev). Name the input, the operation, and the remediation. Wording belongs to `content-design`.
+- **Error codes as a support surface.** A stable, documented code per error class (`tool: E4002: ...`, or a `code` field in JSON errors) lets a user search the docs and lets a script branch without matching text. The code is an addition to the message, never the whole message (`content-design`). Once published, a code is a contract: do not reuse or renumber it.
+- **Version in diagnostics.** Print the tool version in `--debug` output and in crash or unexpected-error output, so a bug report carries it without a second round trip. Do not add it to ordinary usage errors, where it is noise.
+- **Bug-report path.** On an unexpected error (not a usage error), print where to report it, ideally a URL that pre-fills an issue with the version, OS, and command name. Never put argument values, paths, or environment contents into that URL: they can hold secrets or personal data, and the URL lands in browser history and server logs.
+- **Links in output.** Print full URLs and `path:line:col` locations as plain text, so terminals and editors can make them clickable. Never print an opaque short link in place of the real destination. Add OSC 8 hyperlinks only when the stream is a TTY. The escape mechanics belong to `terminal-tui`.
 - **Deprecation:** warn on stderr (never stdout), keep the old form working for a stated period, name the replacement, and remove on a major version. A deprecation warning on stdout breaks the very scripts it warns.
 - **Typos:** "did you mean" suggestions (git `help.autoCorrect`, whose default only shows the suggestion; cobra; argparse in 3.15) help people. **Auto-running the guess** (`help.autoCorrect=immediate`) is dangerous for any destructive subcommand.
+
+### Debug mode
+
+- Offer one switch with two spellings: a flag (`--debug`, or clig.dev's `-d`) and an environment variable (`TOOL_DEBUG=1`). The variable reaches runs that a person does not start by hand: CI jobs, wrappers, editor integrations, and agents. In Node, the `debug` package's `DEBUG=tool:*` namespaces are a common convention.
+- Debug output goes to stderr, never stdout, so `tool --json --debug | jq` still parses.
+- Debug output must not print secrets (see "Credentials and secrets"). Redact headers, tokens, and environment dumps by default.
+- Keep `-v` / `--verbose` (more of the normal story) separate from debug (internals for a maintainer) when the tool has both.
 
 ## Help, documentation, and completions
 
@@ -312,6 +331,31 @@ Static musl builds run on any Linux, with slower `malloc` and DNS resolver diffe
 - **Never accept a secret as a flag value.** It is visible to every local user in `ps` and `/proc/<pid>/cmdline`, stored in shell history, printed in CI logs, and now recorded in coding-agent transcripts. docker's `--password-stdin` docs: it "prevents the password from ending up in the shell's history, or log-files."
 - **Channels in order of safety:** OS keychain or credential helper (git credential helpers, `docker-credential-osxkeychain`), a file with mode 0600, stdin, environment variable. The environment variable is disputed (Schools of thought).
 - **Do not print secrets in debug output**, including `--verbose` request dumps and environment dumps.
+
+## Spawning other programs: argument injection
+
+A CLI that passes user-supplied values into another program's argv (git, ssh, rsync, tar, curl, an editor) has an injection surface even with no shell involved. Spawning with an argv array stops shell injection. It does not stop **option injection**: a value that begins with `-` is parsed by the child as an option.
+
+- **The classic case:** a repository URL or ref of `--upload-pack=touch /tmp/pwned` passed to `git clone` or `git ls-remote` runs a command. Advisories of this shape hit several npm git wrappers (git-interface, git-pull-or-clone, ungit, simple-git). `ssh` has the same class through `-oProxyCommand=...` in a hostname.
+- **Fix 1: end options before untrusted operands.** Put `--` before every untrusted value. git also accepts `--end-of-options` (git 2.24 and later) for places where `--` already means "paths follow", such as before a revision.
+- **Fix 2: validate at the parse boundary.** Reject values that begin with `-` where an option is never valid (hostnames, refs, package names), or prefix paths with `./`. Parse into a typed value (`RepoUrl`, `GitRef`) so unchecked strings cannot reach the spawn site.
+- **Fix 3: keep the surface small.** Expose a fixed set of subcommands and options to the child, never a pass-through of arbitrary flags from config or input. A config key that names extra arguments for a child is the project-config trust problem from "Configuration".
+- On Windows, batch-file spawning adds a second parse (BatBadBut, under "Cross-platform").
+- Shell code has the same problem in another form. The shell-side rules (`--` before `$f`, `./*` globs) belong to `shell-scripting`.
+
+## Distributing a Node CLI
+
+**VOLATILE** (npm behavior changes per major). Native packaging, signing, and auto-update belong to `platform-release`. These are the npm-specific contract points.
+
+- **`bin` as an object:** `"bin": { "mytool": "./bin/mytool.js" }`. The string form names the command after the package, which couples the command to a scoped or renamed package name.
+- **Shebang:** `#!/usr/bin/env node`, never a hard-coded interpreter path. npm generates `.cmd` and `.ps1` shims on Windows, and the shims read this line.
+- **`files`:** an allow-list of what ships. Without it, tests, fixtures, and sometimes `.env` files get published. Check with `npm pack --dry-run`.
+- **`engines` plus a runtime check.** `engines.node` only warns unless the user sets `engine-strict`. So also check `process.versions.node` at startup, before importing code that uses newer syntax, and exit with a message that names the required version. A syntax error from an old runtime is not an error message.
+- **Dependency footprint is startup and install cost.** Each transitive dependency adds `npx` cold-start time, install size, and supply-chain surface (`security`). Prefer built-ins where they now suffice (`util.parseArgs`, `util.styleText`, `fetch`), but do not hand-roll a well-tested parser or a config loader to save one dependency.
+- **Pinning (`npm-shrinkwrap.json`, or bundling with a tool such as `ncc` or esbuild)** is disputed: it gives users the exact tree you tested, and it makes you the only path for their security fixes, because their `npm audit fix` cannot change a shrinkwrapped tree. Pick one deliberately.
+- **No uninstall hook since npm 7.** `preuninstall` and `postuninstall` scripts do not run. A tool that writes config, caches, or shell hooks needs its own cleanup command (`tool uninstall` or `--uninstall`) and must document the paths it writes.
+- **npm `scripts` run through `cmd.exe` on Windows** (the `script-shell` default). Single quotes are not quoting there, `;` is not a separator, and `VAR=x cmd` does not set a variable. Call `node script.js` for anything non-trivial, and build paths with `path.join`.
+- **Lifecycle scripts that edit shell rc files** (`postinstall` appending to `.bashrc`): never. Print the line, or expose an explicit `tool completion` command (`shell-scripting`).
 
 ## Startup latency
 
@@ -487,6 +531,11 @@ Each entry: pattern, trigger, consequence, fix.
 52. **Deprecation warning on stdout.** A script uses the old flag. The warning corrupts the script's data. stderr only.
 53. **Project config that can name an executable, with no trust step.** Clone a hostile repo, run the tool. Code execution. Gate executable config behind explicit trust.
 54. **Destructive command with no `--dry-run` and no confirmation path for scripts.** Automation needs to run it. Users either cannot automate or must bypass all safety. `--dry-run`, `--confirm=<name>`.
+55. **Untrusted value spawned as a child's argv with no `--`.** A repo URL or ref of `--upload-pack=...` passed to git. Command execution. `--` or `--end-of-options` before untrusted operands, reject leading `-`, parse into typed values.
+56. **Proxy variables ignored.** Corporate network. Every network call fails or times out. Honor `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and lowercase forms, and document which take priority.
+57. **Debug output on stdout, or with secrets.** `tool --json --debug | jq`, or a pasted debug log. Broken JSON, or a leaked token. stderr only, redacted by default.
+58. **No runtime version check in a Node CLI.** An old Node. A `SyntaxError` stack trace instead of an error message. Check `process.versions.node` before importing modern code.
+59. **Tool writes config or hooks with no removal path.** `npm uninstall` (no uninstall scripts since npm 7). Orphaned files and rc lines. A `tool uninstall` command and documented paths.
 
 ## Authorities
 
@@ -512,9 +561,9 @@ Each entry: pattern, trigger, consequence, fix.
 
 What the levels mean in this domain specifically.
 
-- **blocker**: a secret accepted as a flag value or printed in output; spawning a batch file or a shell with untrusted arguments; executing code named in project config without a trust step; a destructive command that prompts with no non-TTY path, or that runs without confirmation when it can destroy unrecoverable data; partial failure or an error count that exits 0 in a tool used in CI.
-- **major**: data and diagnostics mixed on stdout; a prompt reachable when stdin is not a TTY; Node `process.exit` after output, or a Rust or Python broken-pipe crash in a tool meant for pipelines; a wrapper that loses its child's exit status or signals; `exit(130)` in a tool users loop over; prefix abbreviation or a catch-all subcommand in a tool with script users; human output that scripts parse with no machine mode; non-atomic writes of config or state; machine output that varies with locale.
-- **minor**: color decided by the wrong stream; `NO_COLOR` empty-string handling; `--help` on stderr or with a non-zero status; an unparsable `--version`; default Rust stdout for bulk output; missing `--` handling; a pager or spinner when not interactive; static completions that drift; no config-origin display.
+- **blocker**: a secret accepted as a flag value or printed in output; spawning a batch file or a shell with untrusted arguments; passing untrusted values into a child program's argv where a leading `-` is parsed as an option (no `--`, no validation); executing code named in project config without a trust step; a destructive command that prompts with no non-TTY path, or that runs without confirmation when it can destroy unrecoverable data; partial failure or an error count that exits 0 in a tool used in CI.
+- **major**: data and diagnostics mixed on stdout; a prompt reachable when stdin is not a TTY; Node `process.exit` after output, or a Rust or Python broken-pipe crash in a tool meant for pipelines; a wrapper that loses its child's exit status or signals; `exit(130)` in a tool users loop over; prefix abbreviation or a catch-all subcommand in a tool with script users; human output that scripts parse with no machine mode; non-atomic writes of config or state; machine output that varies with locale; a network CLI that ignores proxy variables; debug output on stdout or with unredacted secrets.
+- **minor**: color decided by the wrong stream; no runtime version check in a Node CLI; no `files` allow-list in a published package; no removal path for files the tool writes; `NO_COLOR` empty-string handling; `--help` on stderr or with a non-zero status; an unparsable `--version`; default Rust stdout for bulk output; missing `--` handling; a pager or spinner when not interactive; static completions that drift; no config-origin display.
 - **nit**: help ordered alphabetically instead of by frequency; `-v` used for verbose when it collides with version expectations; inconsistent subcommand word order; table borders.
 - **insight**: structural observations. "Every flag here is read from `env::args()` in the function that uses it; there is no parse step, so there is no single place to validate input, generate help, or test the grammar." "The core prints and exits in nine places; returning a report value would give `--json`, `--dry-run`, and the exit-status table for free." "Three of these defects are one mistake: the tool decides human-versus-program once, from stdout, at startup."
 
@@ -522,4 +571,5 @@ What the levels mean in this domain specifically.
 
 **Source research**: `~/.claude/local/research-notes/cli-design-research.md`. Claims tagged VERIFIED (primary source fetched 2026-10-21), FOUND-UNVERIFIED, or INFERRED, with a gaps list. Read it before a refresh: it records that gnu.org and Medium refuse plain fetching but serve Playwright, that catb.org's HTTPS certificate is broken (use http), that `gh api .../tags` returned stale versions (use the package registries), and that consoledonottrack.com now serves spam.
 
+- **2026-12-17**: Audit against Liran Tal's "Node.js CLI Apps Best Practices" (41 practices, README fetched 2026-12-17). Added: argument injection into child argv, debug mode, error codes and version in diagnostics, bug-report path, links in output, proxy and `TMPDIR` variables, a "Distributing a Node CLI" section, anti-patterns 55 to 59, and severity entries. Rejected from that list: "`process.exit(1)` in error handlers" (truncates piped output, see anti-pattern 1) and a 0/1-only exit-code table. Recorded shrinkwrap as disputed. The new claims come from that README and from recollection. They were not re-fetched from primary sources (npm docs, curl and Go proxy docs, git release notes for `--end-of-options`), so `last-verified` stays at 2026-10-21 until a refresh verifies them.
 - **2026-10-21**: Initial version. Library versions verified against crates.io, proxy.golang.org, npm, PyPI. Rust broken-pipe and buffering state verified against rust-lang/rust issues and `stdio.rs`. Known gaps: Click `CliRunner` stderr separation, Windows console-handler threading and timeouts, whether Rust `Command` resets `SIGPIPE` in children, Python's SIGINT re-raise on uncaught `KeyboardInterrupt`, Chalk `FORCE_COLOR` levels, macOS config directories of `gh` and `platformdirs`, telemetry variable names of Next.js, Gatsby, and .NET, Bun `--compile` and self-upgrade commands, Windows symlink privilege and console code pages, startup benchmarks (none measured), response-file support across parsers, four unread agent-CLI sources.

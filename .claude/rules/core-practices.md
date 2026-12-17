@@ -105,6 +105,7 @@ Source: `security.md`. Agent: `security`.
 - **Authorization per operation**: check access on the specific resource, not once per session. `/users/123` must reject user 456.
 - **Fail closed**: when an auth check is uncertain, deny.
 - **Secrets**: never in source, logs, URLs, argv, error pages, bundles, or sourcemaps. Compare tokens in constant time.
+- **Option injection into a child process**: an argv array stops shell injection, not a value like `--upload-pack=...` that the child parses as an option. Put `--` (git: `--end-of-options`) before untrusted operands and reject a leading `-`. Source: `cli-design.md`, agent `cli-design`.
 - **Supply chain**: a lockfile diff that is only patch bumps, outside a dependency PR, is a delivery channel. A new `build.rs`, proc-macro, or `postinstall` is code that runs on every contributor's machine.
 
 ## Performance

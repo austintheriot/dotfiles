@@ -14,7 +14,7 @@ The empirical priority, by how often it bites: **stream discipline > exit status
 
 ## What to read
 
-- `~/.claude/rules/cli-design.md`: lineage and original intent, argument grammar, parser defaults, streams and buffering per runtime, SIGPIPE, exit status, interactivity, config and state writes, output as contract, help and completions, the functional-core section, testing, signals, cross-platform, secrets, startup, telemetry, agents as consumers, the schools-of-thought sections, the anti-pattern catalog, the severity rubric. **Read first.**
+- `~/.claude/rules/cli-design.md`: lineage and original intent, argument grammar, parser defaults, streams and buffering per runtime, SIGPIPE, exit status, interactivity, config and state writes, output as contract, help and completions, the functional-core section, testing, debug mode and the support surface, argument injection into child processes, Node CLI distribution, signals, cross-platform, secrets, startup, telemetry, agents as consumers, the schools-of-thought sections, the anti-pattern catalog, the severity rubric. **Read first.**
 - `~/.claude/rules/panel-contract.md`: output format, severity and confidence, mode handling, do-not-flag list.
 - The project's parser definition (clap derive structs, cobra commands, argparse setup), its `main`, and its transcript tests. The parser definition is the grammar contract, and `main` is where stream, exit, and signal decisions should live.
 - The project's README usage examples: they are contract, and users copy them into scripts.
@@ -50,7 +50,7 @@ When a runtime behavior is load-bearing (buffering, broken pipe, exit status), *
 6. **Check the machine contract.** Is there `--json` or a porcelain mode for anything scripts will read? Locale-independent, stably sorted, NUL-delimited where paths are listed, additive evolution? Is the human format declared unstable? Deprecations on stderr?
 7. **Check the functional-core shape.** Is argv, env, config, clock, and terminal state parsed at the edge into values? Does a core return a plan or report, and does the shell render and map to an exit code once? Or do IO, `isatty`, and `exit` happen deep in logic? Is there a `--dry-run`, and does it share the real path?
 8. **Check process lifetime.** Signal forwarding in wrappers, `exec` where possible, grandchildren holding pipes, PID 1 behavior if containerized, cleanup on Ctrl-C, atomic state writes, lockfiles for concurrent runs.
-9. **Check secrets and cross-platform.** No secrets in flags or output; Windows argv quoting, batch-file spawning, current-directory search, long paths, encoding.
+9. **Check secrets, spawned argv, and cross-platform.** No secrets in flags or output; untrusted values passed to a child's argv without `--` or `--end-of-options` (option injection); Windows argv quoting, batch-file spawning, current-directory search, long paths, encoding.
 10. **Check the tests.** Transcript tests that assert stdout, stderr, and status separately, with `NO_COLOR`, `COLUMNS`, `LC_ALL`, `TZ`, `HOME`, `XDG_*` pinned. Pipe-case tests present?
 
 ## Findings name the consumer and the breakage

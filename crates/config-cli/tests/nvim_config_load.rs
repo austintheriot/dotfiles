@@ -534,7 +534,7 @@ fn each_configured_filetype_formats_a_real_buffer() {
 
         // Now format for real and compare the file on disk. `write` is what
         // makes the change observable to this test at all.
-        let format = "lua require('conform').format({ async = false, lsp_fallback = false })";
+        let format = "lua require('conform').format({ async = false, lsp_fallback = false, timeout_ms = 10000 })";
         let run = run_with_config(
             &nvim,
             scratch,

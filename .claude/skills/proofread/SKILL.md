@@ -43,9 +43,13 @@ the source that produced it.
 | `annotation` | `general-purpose` | Every annotatable item is annotated as fully as a reader could use: references and citations (with the cited text where the document can carry it), hard constructions, dates in an unfamiliar system, abbreviations, names, foreign words, numbers and units, terms of art. Lists each item that carries no annotation or a thinner one than its siblings. When the document has no mechanism for a kind of annotation, the finding's layer is `feature` |
 | `rights` | `copyright-and-permissions` | Source citation, notices, attribution, licence statements on the copyright page |
 | `fidelity` | `general-purpose` | Adherence to the original document. Aligns the printed text with the witness the project file names (a source text, an OCR of the source, or scan images) and reports every difference no ruling covers: an omitted, added, repeated or transposed word or line; a changed word, number or name; a lost, merged or split paragraph; a heading whose wording, level or place changed; dropped apparatus (paragraph or verse numbers, page references, sigla, brackets); changed punctuation that changes the sense. Normalizations a ruling allows (marks added, spelling regularized, apparatus restyled) are not defects; the lens cites the ruling instead. Each difference names both readings and the witness location |
+| `parallel-sense` | `general-purpose` | Applies only when the document sets a text beside its translation (facing pages, parallel columns, interlinear lines) and also explains words of the text (glosses, a vocabulary block, a glossary). For each explained word, finds the word or phrase the translation uses for it in that passage. Reports each gloss that does not cover that sense: the gloss names other senses only, or the sense it gives contradicts the translation. When the translation is loose or idiomatic and no word maps to the glossed word, the lens says so and makes no finding. Severity `major` when a reader who compares the two columns sees the mismatch. The layer is the gloss data, and the fix adds the sense from a dictionary the project file names. The sweep checks every occurrence of the lemma, and then every gloss of the same kind (for example, all glosses that list only a physical sense where the text is abstract) |
 
-Default panel: all nine. `--lens` narrows it. The project file can add lenses (see below). Two
-lenses on one page are normal; the verification round merges duplicates.
+Default panel: all nine general lenses, plus `parallel-sense` when the document has a parallel
+translation and word glosses. `--lens` narrows it. The project file can add lenses (see below).
+Two lenses on one page are normal; the verification round merges duplicates. `parallel-sense`
+is a text lens: it reads the page texts of its own pages. A verifier for it belongs to the
+**sense** group and quotes a dictionary entry for each sense it confirms is missing.
 
 ## Project file
 
@@ -83,7 +87,7 @@ When the file does not exist, run the default panel with no project rules, and s
 
 Each lens reads the document in the form that suits its job:
 
-- **Text lenses** (`orthography`, `notes`, `reader`, and text-only project lenses) read the
+- **Text lenses** (`orthography`, `notes`, `reader`, `parallel-sense`, and text-only project lenses) read the
   extracted text. Text gives exact characters: a macron, an accent or a ligature is a code point,
   not a few pixels. It is also far cheaper than page images.
 - **Visual lenses** (`typography`, `structure`, `matter`) read the PDF itself with the Read tool
@@ -193,7 +197,7 @@ Verify each lens as soon as it reports, in a pipeline; do not wait for the slowe
 verifiers by the evidence they need, at most about 50 findings each:
 
 - **text**: exact characters, spelling, marks and note form (`orthography`, `notes`);
-- **sense**: meaning in context and the reader (`reader`, project sense lenses, `ocr`);
+- **sense**: meaning in context and the reader (`reader`, `parallel-sense`, project sense lenses, `ocr`);
 - **witness**: the source against the print (`fidelity`). The verifier reopens the witness at the
   cited place, and the scan image when the witness is an OCR text, before it confirms a difference;
 - **page**: images and the code that produced them (`typography`, `structure`, `matter`,
